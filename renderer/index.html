@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self'" />
+  <title>Hivemind</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="titlebar">
+    <div class="brand"><span class="logo"></span>Hivemind</div>
+    <div class="title-status" id="titleStatus"></div>
+  </header>
+  <div class="shell">
+    <aside class="rail">
+      <nav class="nav" id="nav">
+        <button data-view="dash"><span class="ico">◎</span>Mission Control</button>
+        <button data-view="terminal"><span class="ico">›_</span>Terminal</button>
+        <button data-view="brain"><span class="ico">✦</span>Brain</button>
+        <button data-view="accounts"><span class="ico">⚇</span>Accounts</button>
+      </nav>
+      <div class="rail-head">
+        <span>Chats</span>
+        <button class="icon-btn" id="newChat" title="New chat">＋</button>
+      </div>
+      <div class="threads" id="threads"></div>
+    </aside>
+    <main class="main" id="main"></main>
+  </div>
+  <div class="toast" id="toast"></div>
+  <div class="modal-back" id="modalBack"><div class="modal" id="modal"></div></div>
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,39 @@
+{
+  "name": "hivemind",
+  "productName": "Hivemind",
+  "version": "0.1.0",
+  "description": "One chat app for all your AI coding subscriptions, with a shared brain.",
+  "main": "src/main.js",
+  "author": "Hivemind",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check renderer/app.js && node test/hub.test.js",
+    "dist:win": "electron-builder --win portable --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.hivemind.desktop",
+    "productName": "Hivemind",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**",
+      "renderer/**",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "Hivemind-${version}-portable.exe"
+    }
+  }
+}
