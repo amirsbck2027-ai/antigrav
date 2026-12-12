@@ -8,7 +8,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.js && node --check src/webapps.js && node --check src/preload.js && node --check renderer/app.js && node test/hub.test.js",
+    "check": "node --check src/main.js && node --check src/github.js && node --check renderer/prism.js && node --check src/webapps.js && node --check src/preload.js && node --check renderer/app.js && node test/hub.test.js",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
     "release": "electron-builder --win nsis --x64 --publish always"
   },

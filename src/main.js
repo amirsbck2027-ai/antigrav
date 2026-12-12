@@ -11,6 +11,7 @@ const { readJson, writeJson, uid } = require('./store');
 const { fetchPlan, agyModels, poolOf } = require('./planlimits');
 const { WebApps } = require('./webapps');
 const { scan, syncShared } = require('./abilities');
+const { GitHub, gitInfo, gitCheckout, gitInit } = require('./github');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
 
@@ -20,6 +21,9 @@ let brain;
 let usage;
 let hub;
 let web;
+let github;
+// What agents get when GitHub is linked. The token lives in memory only.
+let ghSnap = { login: '', token: '' };
 const dataDir = () => app.getPath('userData');
 const configFile = () => path.join(dataDir(), 'config.json');
 
@@ -31,6 +35,8 @@ function loadConfig() {
   };
   config.agents = config.agents || [];
   config.settings = { ...DEFAULT_SETTINGS, ...(config.settings || {}) };
+  // The Prism look is the new default; switch existing installs to it once.
+  if (!config.prismLook) { config.theme = 'prism'; config.prismLook = true; }
   fs.mkdirSync(config.defaultWorkspace, { recursive: true });
 }
 
@@ -47,6 +53,18 @@ const DEFAULT_SETTINGS = {
   defaultApproval: 'auto_edit',
   shareSetup: true,
   autoUpdate: true,
+  githubForAgents: true,
+  userName: '',
+  accent: 'cobalt',
+  radius: 'balanced',
+  glow: 100,
+  horizon: 'balanced',
+  glyphs: true,
+  mascots: true,
+  motion: 'standard',
+  steps: 'default',
+  contrast: 'default',
+  font: 'google',
 };
 const SETTING_RULES = {
   sendKey: (v) => ['enter', 'mod-enter'].includes(v),
@@ -61,6 +79,18 @@ const SETTING_RULES = {
   defaultApproval: (v) => ['safe', 'auto_edit', 'full'].includes(v),
   shareSetup: (v) => typeof v === 'boolean',
   autoUpdate: (v) => typeof v === 'boolean',
+  githubForAgents: (v) => typeof v === 'boolean',
+  userName: (v) => typeof v === 'string' && v.length <= 40,
+  accent: (v) => ['model', 'cobalt', 'iris', 'amber', 'mono'].includes(v),
+  radius: (v) => ['sharp', 'balanced', 'soft'].includes(v),
+  glow: (v) => [0, 35, 70, 100].includes(v),
+  horizon: (v) => ['subtle', 'balanced', 'vivid'].includes(v),
+  glyphs: (v) => typeof v === 'boolean',
+  mascots: (v) => typeof v === 'boolean',
+  motion: (v) => ['off', 'subtle', 'standard', 'ultra'].includes(v),
+  steps: (v) => ['default', 'verbose'].includes(v),
+  contrast: (v) => ['default', 'strong'].includes(v),
+  font: (v) => ['google', 'system', 'mono'].includes(v),
 };
 
 function saveConfig() {
@@ -73,10 +103,11 @@ function send(channel, payload) {
 
 // Window chrome colors per theme (must match renderer/styles.css).
 const THEMES = {
+  prism: { bg: '#070708', side: '#070708', symbol: '#9aa0a8' },
   space: { bg: '#0d0e11', side: '#0d0e11', symbol: '#9aa0a8' },
   warm: { bg: '#1f1e1c', side: '#1f1e1c', symbol: '#a6a39a' },
 };
-const themeOf = () => THEMES[config.theme] || THEMES.space;
+const themeOf = () => THEMES[config.theme] || THEMES.prism;
 
 function createWindow() {
   const th = themeOf();
@@ -115,17 +146,102 @@ function openConsole(agent, command, hint) {
   const profileDir = path.join(dataDir(), 'profiles', agent.id);
   fs.mkdirSync(profileDir, { recursive: true });
   const extraEnv = provider.profileEnv(agent, profileDir);
-  const env = { ...process.env, ...extraEnv };
   const cli = resolveCli(provider, agent);
   const cmd = command.replace(/^\S+/, IS_WIN ? quoteCmd(cli) : cli);
-  const safe = (s) => String(s).replace(/[^\w .,:/()-]/g, '');
+  return openTerminal(agent.name, cmd, hint, extraEnv);
+}
+
+function openTerminal(title, cmd, hint, extraEnv = {}) {
+  const env = { ...process.env, ...extraEnv };
+  const safe = (s) => String(s).replace(/[^\w .,:/()@-]/g, '');
   if (IS_WIN) {
-    const line = `start "Hivemind - ${safe(agent.name)}" cmd /k "echo ${safe(hint)} & echo. & ${cmd}"`;
+    const line = `start "Hivemind - ${safe(title)}" cmd /k "echo ${safe(hint)} & echo. & ${cmd}"`;
     spawn(line, { shell: true, env, detached: true, windowsHide: false }).unref();
     return { ok: true };
   }
   const envStr = Object.entries(extraEnv).map(([k, v]) => `${k}="${v}"`).join(' ');
   return { ok: false, manual: `${envStr} ${cmd}`.trim() };
+}
+
+// ---- GitHub ----
+async function refreshGithub(force) {
+  const st = await github.status(force);
+  const token = st.signedIn && config.settings.githubForAgents ? await github.token() : '';
+  ghSnap = { login: st.signedIn ? st.login : '', token };
+  send('push:github', githubState());
+  return githubState();
+}
+function githubState() {
+  return { ...github.state, forAgents: !!config.settings.githubForAgents, agentsReady: !!ghSnap.token };
+}
+function githubEnv() {
+  if (!config.settings.githubForAgents || !ghSnap.token) return null;
+  return {
+    env: { GH_TOKEN: ghSnap.token, GITHUB_TOKEN: ghSnap.token },
+    note: `=== GITHUB ===\nThe user linked GitHub as @${ghSnap.login}. git and the gh CLI are signed in for you (GH_TOKEN is set). ` +
+      'Use them when the request needs GitHub: clone, branch, commit, push, pull requests, issues, Actions. ' +
+      'Push to a new branch unless the user names one, and never print the token.',
+  };
+}
+
+// ---- usage stats for the welcome card ----
+const dayKey = (t) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function stats({ range = '30d', project = '' } = {}) {
+  const now = Date.now();
+  const span = range === '7d' ? 7 : range === '30d' ? 30 : 0;
+  const from = span ? now - span * 864e5 : 0;
+  const all = hub.threads;
+  const projects = [...new Set(all.map((t) => t.workspace).filter(Boolean))];
+  const threads = all.filter((t) => !project || t.workspace === project);
+  let sessions = 0, messages = 0, input = 0, output = 0, cached = 0;
+  const days = new Set();
+  const byModel = {};
+  const byDay = {};
+  const heat = {};
+  let first = now;
+  for (const t of threads) {
+    let hit = false;
+    for (const m of t.messages) {
+      if (m.role !== 'user' && m.role !== 'assistant') continue;
+      const day = dayKey(m.t);
+      const u = m.usage || {};
+      const tok = (u.input || 0) + (u.output || 0);
+      if (m.role === 'assistant' && tok) heat[day] = (heat[day] || 0) + tok;
+      if (m.t < from) continue;
+      hit = true;
+      messages++;
+      days.add(day);
+      first = Math.min(first, m.t);
+      if (m.role !== 'assistant' || !tok) continue;
+      const name = m.model || (getProvider(m.provider) || {}).label || 'Unknown';
+      const x = (byModel[name] = byModel[name] || { name, input: 0, output: 0, cached: 0, provider: m.provider });
+      x.input += u.input || 0;
+      x.output += u.output || 0;
+      x.cached += u.cached || 0;
+      input += u.input || 0;
+      output += u.output || 0;
+      cached += u.cached || 0;
+      (byDay[day] = byDay[day] || {})[name] = (byDay[day][name] || 0) + tok;
+    }
+    if (hit) sessions++;
+  }
+  const tokens = input + output;
+  const models = Object.values(byModel).sort((a, b) => (b.input + b.output) - (a.input + a.output))
+    .map((x) => ({ ...x, share: tokens ? (x.input + x.output) / tokens : 0, cacheRate: x.input ? x.cached / x.input : 0 }));
+  const nDays = span || Math.min(90, Math.max(7, Math.ceil((now - first) / 864e5) + 1));
+  const series = [];
+  for (let i = nDays - 1; i >= 0; i--) { const d = dayKey(now - i * 864e5); series.push({ day: d, by: byDay[d] || {} }); }
+  const heatDays = [];
+  const start = new Date(now); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - start.getDay() - 7 * 23);
+  for (let t = start.getTime(); t <= now; t += 864e5) heatDays.push({ day: dayKey(t), tok: heat[dayKey(t)] || 0 });
+  return {
+    sessions, messages, tokens, input, output, cached,
+    cacheRate: input ? cached / input : null,
+    activeDays: days.size,
+    favorite: models[0] ? models[0].name : '',
+    models, series, heat: heatDays, projects,
+    accounts: config.agents.length,
+  };
 }
 
 function registerIpc() {
@@ -147,6 +263,7 @@ function registerIpc() {
     platform: process.platform,
     version: app.getVersion(),
     update: updateState,
+    github: github.state.checkedAt ? githubState() : null,
   }));
   h('update:check', () => checkForUpdates(true));
   h('update:install', () => {
@@ -347,6 +464,7 @@ function registerIpc() {
     if (patch.settings && typeof patch.settings === 'object') {
       for (const [k, v] of Object.entries(patch.settings)) if (SETTING_RULES[k] && SETTING_RULES[k](v)) config.settings[k] = v;
       planTimer();
+      if ('githubForAgents' in patch.settings) refreshGithub().catch(() => {});
       if (patch.settings.autoUpdate === true) checkForUpdates();
     }
     if (patch.theme && THEMES[patch.theme]) {
@@ -365,6 +483,26 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0];
   });
   h('shell:openPath', (p) => shell.openPath(p));
+  h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
+  h('stats:get', (opts) => stats(opts || {}));
+  h('sys:info', () => ({ host: os.hostname(), user: (() => { try { return os.userInfo().username; } catch { return ''; } })(), platform: process.platform }));
+
+  // ---- GitHub ----
+  h('github:status', (force) => refreshGithub(!!force));
+  h('github:login', () => {
+    for (const ms of [20000, 45000, 90000, 150000]) setTimeout(() => refreshGithub(true).catch(() => {}), ms);
+    return openTerminal('GitHub', `${quoteCmd(github.gh)} auth login --web --hostname github.com --git-protocol https`, 'Press Enter, then finish GitHub sign-in in the browser. Close this window when it says Logged in.');
+  });
+  h('github:logout', async () => { await github.logout(); return refreshGithub(true); });
+  h('github:setupGit', () => github.setupGit());
+  h('github:repos', () => github.repos(100));
+  h('github:clone', async ({ name }) => {
+    const r = await github.clone(String(name || '').trim(), config.defaultWorkspace);
+    return r;
+  });
+  h('git:info', (cwd) => gitInfo(cwd));
+  h('git:checkout', ({ cwd, branch, create }) => gitCheckout(cwd, String(branch || '').trim(), !!create));
+  h('git:init', (cwd) => gitInit(cwd));
 }
 
 // ---- auto update from GitHub Releases ----
@@ -441,7 +579,8 @@ app.whenReady().then(() => {
   loadConfig();
   brain = new Brain(config.brainDir);
   usage = new Usage(path.join(dataDir(), 'usage.json'));
-  hub = new Hub({ dataDir: dataDir(), brain, usage, getConfig: () => config });
+  github = new GitHub();
+  hub = new Hub({ dataDir: dataDir(), brain, usage, getConfig: () => config, githubEnv });
   hub.on('agents', (s) => send('push:agents', s));
   hub.on('msg', (m) => send('push:msg', m));
   hub.on('thread', () => send('push:threads', hub.threadList()));
@@ -468,6 +607,9 @@ app.whenReady().then(() => {
   setInterval(() => hub.pushStatus(), 30000);
   setTimeout(() => refreshPlans(), 1500);
   planTimer();
+  // GitHub sign-in can change outside the app, and gh tokens can rotate.
+  setTimeout(() => refreshGithub(true).catch(() => {}), 2500);
+  setInterval(() => refreshGithub(true).catch(() => {}), 10 * 60 * 1000);
 });
 
 let planIv = null;

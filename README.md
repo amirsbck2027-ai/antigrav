@@ -1,6 +1,10 @@
 # Hivemind
 
-One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigravity — with a **shared brain** so they work together instead of against each other.
+One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigravity, GitHub Copilot — with a **shared brain** so they work together instead of against each other, and GitHub linked for all of them.
+
+![welcome](docs/welcome.png)
+
+![model picker](docs/models.png)
 
 ![chat](docs/chat.png)
 
@@ -8,6 +12,12 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 
 ## What it does
 
+- **Prism look.** Deep black, a field of drifting code glyphs, an aurora horizon, and a glass text box with a glowing edge. Two pixel mascots (Ember and Iris) sit on the box, bounce while agents work and send a heart when a reply lands. Settings → Appearance tunes accent tone, corner radius, glow, horizon, glyphs, mascots, motion level, contrast and font.
+- **Welcome card.** "What's up next?" with Overview (sessions, messages, tokens, active days, cache hit rate, favorite model, activity heatmap), Models (tokens per day per model, in/out and cache per model) and Quotas (plan left for every linked account). Filter by project and by all / 30 days / 7 days.
+- **One model picker for every account.** The pill under the text box opens a list of all linked accounts with their model, plan use and state. Pick one, open its model list, slide the reasoning effort, see usage, or switch the main agent between Solo and Team.
+- **Context chips.** *This Computer*, the working folder (recent folders, choose, clone from GitHub) and the git branch (switch, new branch, open on GitHub, open a pull request). The permission chip switches the chat between Plan, Edit and Turbo.
+- **GitHub, linked for all agents.** Connect once through the official GitHub CLI. Clone your repositories from the app, and every coding account gets your GitHub sign-in for `git push` and `gh` (pull requests, issues, Actions). Claude Code gets permission for `git` and `gh` commands, and Codex's sandbox gets network access for them. Turn it off in Settings → GitHub.
+- **GitHub Copilot accounts.** Add your Copilot plan as an account (Copilot CLI). It chats, joins team mode and uses your GitHub sign-in.
 - **Many accounts, any mix.** Add 3 Claude accounts, 2 Codex, 4 Antigravity — each gets its own private login folder.
 - **One chat, many agents.** Pick who answers each message. Switch mid-chat: the next agent gets the conversation and the brain (handover).
 - **Shared brain.** A folder of markdown files (`project.md`, `decisions.md`, `tasks.md`, `notes.md`, `activity/`). Every agent reads it before each turn and writes back after. Point it at an Obsidian vault if you like.
@@ -35,11 +45,20 @@ Hivemind does not use any private API. It runs the official command-line tools t
 | Codex | `codex exec --json` | `npm i -g @openai/codex` | `CODEX_HOME` |
 | Antigravity | `agy --input-format stream-json --output-format stream-json` | PowerShell: `irm https://antigravity.google/cli/install.ps1 \| iex` | own home folder (best effort) |
 | Gemini | `gemini --output-format stream-json` | `npm i -g @google/gemini-cli` | own home folder |
+| GitHub Copilot | `copilot -p` (prompt in a file) | `npm i -g @github/copilot` | own home folder, or your GitHub CLI sign-in |
 | Custom | any CLI reading stdin | — | — |
 
 Your Google AI Pro/Ultra plan connects through **Antigravity CLI** (`agy`). Google switched off Gemini CLI for personal plans in June 2026; Gemini CLI still works with a paid Gemini API key or a Code Assist Standard/Enterprise license.
 
 Antigravity may keep sign-ins in the OS keyring (Windows Credential Manager), so separate logins for several Google accounts are not guaranteed. Use "Use the sign-in already on this PC" for the first one.
+
+## GitHub
+
+1. Install the GitHub CLI: `winget install --id GitHub.cli` (or from cli.github.com).
+2. **Accounts → Connect GitHub**. A console opens `gh auth login --web`; finish in the browser.
+3. Optional: **Settings → GitHub → Use GitHub sign-in for git** runs `gh auth setup-git`, so plain `git push` works too.
+
+Hivemind asks `gh auth token` for the token when an agent starts, keeps it in memory, and passes it as `GH_TOKEN` to that run. It is never written to disk.
 
 ## Install
 

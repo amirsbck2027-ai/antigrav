@@ -28,11 +28,14 @@ const config = {
     { id: 'a3', name: 'Gemini #1', provider: 'gemini', cliPath: fake('gemini'), approval: 'full', limits: {} },
     { id: 'a5', name: 'Antigravity #1', provider: 'antigravity', cliPath: fake('agy'), approval: 'auto_edit', limits: {} },
     { id: 'a4', name: 'Missing', provider: 'claude', cliPath: '/nope/claude', limits: {} },
+    { id: 'a6', name: 'Copilot #1', provider: 'copilot', cliPath: fake('copilot'), approval: 'auto_edit', useDefaultLogin: true, limits: {} },
   ],
 };
 const brain = new Brain(path.join(dir, 'brain'));
 const usage = new Usage(path.join(dir, 'usage.json'));
-const hub = new Hub({ dataDir: dir, brain, usage, getConfig: () => config });
+let ghOn = false;
+const githubEnv = () => (ghOn ? { env: { GH_TOKEN: 'tok123' }, note: '=== GITHUB ===\nThe user linked GitHub as @octo.' } : null);
+const hub = new Hub({ dataDir: dir, brain, usage, getConfig: () => config, githubEnv });
 
 function run(threadId, agentId, text) {
   return new Promise((resolve) => {
@@ -246,6 +249,25 @@ function run(threadId, agentId, text) {
   assert.strictEqual(hub.threadList().find((x) => x.id === tw.id).pinned, true);
   const dup = hub.duplicateThread(tw.id);
   assert.ok(dup.title.endsWith('(copy)') && !dup.pinned && dup.messages.length === hub.thread(tw.id).messages.length && !Object.keys(dup.sessions).length);
+
+  // GitHub: agents get the token and a note; Copilot reads its prompt from a file.
+  ghOn = true;
+  const t9 = hub.newThread({});
+  const m9 = await run(t9.id, 'a6', 'open a PR');
+  assert.strictEqual(m9.status, 'done', m9.error);
+  assert.ok(m9.text.includes('sawBrain=true'), m9.text);
+  assert.ok(m9.text.includes('sawGithub=true'), m9.text);
+  assert.ok(m9.text.includes('token=true'), m9.text);
+  assert.ok(m9.text.includes('tools=true'), m9.text);
+  assert.ok(!fs.readdirSync(path.join(dir, 'profiles', 'a6')).some((f) => f.startsWith('prompt-')), 'prompt file removed');
+  const { getProvider } = require('../src/providers');
+  const ca = getProvider('claude').buildArgs({ approval: 'auto_edit' }, { github: true });
+  assert.ok(ca.includes('--allowedTools'), 'claude gets git/gh permission');
+  const xa = getProvider('codex').buildArgs({ approval: 'auto_edit' }, { github: true });
+  assert.ok(xa.join(' ').includes('network_access=true'), 'codex sandbox gets network for git push');
+  const m10 = await run(t9.id, 'a1', 'hello');
+  assert.strictEqual(m10.status, 'done', m10.error);
+  ghOn = false;
 
   console.log('hub tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

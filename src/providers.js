@@ -38,9 +38,14 @@ const claude = {
   profileEnv(agent, profileDir) {
     return agent.useDefaultLogin ? {} : { CLAUDE_CONFIG_DIR: profileDir };
   },
-  buildArgs(agent, { resumeId } = {}) {
+  buildArgs(agent, { resumeId, github } = {}) {
     const mode = { safe: 'default', auto_edit: 'acceptEdits', full: 'bypassPermissions' }[agent.approval] || 'acceptEdits';
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode];
+    // Headless runs cannot answer permission prompts, so allow git and gh up front.
+    if (github && agent.approval !== 'full') {
+      const tools = agent.approval === 'safe' ? 'Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(gh pr view:*),Bash(gh issue view:*)' : 'Bash(git:*),Bash(gh:*)';
+      args.push('--allowedTools', process.platform === 'win32' ? `"${tools}"` : tools);
+    }
     if (agent.model) args.push('--model', agent.model);
     if (resumeId) args.push('--resume', resumeId);
     return args;
@@ -93,6 +98,7 @@ const claude = {
           usage: {
             input: (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0),
             output: u.output_tokens || 0,
+            cached: u.cache_read_input_tokens || 0,
           },
           cost: obj.total_cost_usd || 0,
         });
@@ -119,11 +125,15 @@ const codex = {
   profileEnv(agent, profileDir) {
     return agent.useDefaultLogin ? {} : { CODEX_HOME: profileDir };
   },
-  buildArgs(agent, { effort, images = [] } = {}) {
+  buildArgs(agent, { effort, images = [], github } = {}) {
     const args = ['exec', '--json', '--skip-git-repo-check'];
     if (agent.approval === 'safe') args.push('--sandbox', 'read-only');
     else if (agent.approval === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
-    else args.push('--full-auto');
+    else {
+      args.push('--full-auto');
+      // The workspace sandbox blocks the network; git push and gh need it.
+      if (github) args.push('-c', 'sandbox_workspace_write.network_access=true');
+    }
     if (agent.model) args.push('-m', agent.model);
     if (effort && /^(minimal|low|medium|high|xhigh)$/.test(effort)) args.push('-c', `model_reasoning_effort="${effort}"`);
     for (const img of images) args.push('-i', img);
@@ -168,7 +178,7 @@ const codex = {
       }
       case 'turn.completed': {
         const u = obj.usage || {};
-        ev.push({ kind: 'done', usage: { input: (u.input_tokens || 0), output: u.output_tokens || 0 }, cost: 0 });
+        ev.push({ kind: 'done', usage: { input: (u.input_tokens || 0), output: u.output_tokens || 0, cached: u.cached_input_tokens || 0 }, cost: 0 });
         return ev;
       }
       case 'turn.failed':
@@ -353,6 +363,42 @@ const gemini = {
   usageHint: 'Type /stats to see usage for this session/account.',
 };
 
+// ---------------- GitHub Copilot CLI ----------------
+// Uses a Copilot plan. Non-interactive mode takes the prompt as an argument, so Hivemind writes
+// the full prompt to a file and points Copilot at it (long prompts break Windows command lines).
+const copilot = {
+  id: 'copilot',
+  label: 'GitHub Copilot CLI',
+  defaultCli: 'copilot',
+  supportsResume: false,
+  plainText: true,
+  promptFile: true,
+  profileEnv(agent, profileDir) {
+    // Copilot keeps its sign-in under ~/.copilot. Separate homes give separate logins.
+    return agent.useDefaultLogin ? {} : { HOME: profileDir, USERPROFILE: profileDir, XDG_CONFIG_HOME: profileDir };
+  },
+  buildArgs(agent, { promptFile, github } = {}) {
+    const ask = `Your full instructions are in the file ${promptFile}. Read that file first, then do what it says.`;
+    const q = (s) => (process.platform === 'win32' ? `"${s}"` : s);
+    const args = ['-p', q(ask)];
+    if (agent.approval === 'full') args.push('--allow-all-tools');
+    else if (agent.approval === 'auto_edit') {
+      args.push('--allow-tool', 'write');
+      if (github) args.push('--allow-tool', q('shell(git)'), '--allow-tool', q('shell(gh)'));
+    }
+    if (agent.model) args.push('--model', agent.model);
+    return args;
+  },
+  parseLine() { return []; },
+  models: ['claude-sonnet-4.5', 'gpt-5', 'claude-haiku-4.5'],
+  efforts: [],
+  strengths: 'GitHub work: issues, pull requests, Actions, and code changes that end in a PR',
+  loginCommand: 'copilot',
+  loginHint: 'Type /login and finish GitHub sign-in in the browser. Then type /exit.',
+  usageCommand: 'copilot',
+  usageHint: 'Type /usage to see what this session used.',
+};
+
 // ---------------- Any other CLI ----------------
 // Prompt goes in on stdin, stdout is shown as the answer.
 const custom = {
@@ -395,7 +441,7 @@ const chatgptWeb = webProvider('chatgpt-web', 'ChatGPT app', 'chatgpt',
   'writing, research, ideas, explanations and reviews (web chat, cannot open or edit files)',
   'Choose Sign in. A small window opens once for your OpenAI account.');
 
-const PROVIDERS = { claude, codex, antigravity, gemini, 'gemini-web': geminiWeb, 'chatgpt-web': chatgptWeb, custom };
+const PROVIDERS = { claude, codex, antigravity, gemini, copilot, 'gemini-web': geminiWeb, 'chatgpt-web': chatgptWeb, custom };
 
 // Stderr lines that are never the real problem.
 const NOISE_RE = /256-color|YOLO mode is enabled|Ripgrep is not available|Loaded cached credentials|DeprecationWarning|ExperimentalWarning|--trace-deprecation|^\s*at .+\(.+:\d+:\d+\)$/i;

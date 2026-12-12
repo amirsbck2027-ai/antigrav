@@ -30,7 +30,7 @@ function killTree(child) {
 }
 
 class Hub extends EventEmitter {
-  constructor({ dataDir, brain, usage, getConfig }) {
+  constructor({ dataDir, brain, usage, getConfig, githubEnv }) {
     super();
     this.dataDir = dataDir;
     this.brain = brain;
@@ -43,6 +43,8 @@ class Hub extends EventEmitter {
     this.waiters = new Map(); // msgId -> resolve, for code that awaits a run
     this.team = new Team(this);
     this.web = null; // set by main.js: drives Gemini / ChatGPT web chats
+    // Returns { env, note } when agents may use GitHub, else null. Set by main.js.
+    this.githubEnv = githubEnv || (() => null);
     // Anything left "running" from a crash is not running now.
     for (const t of this.threads) {
       for (const m of t.messages) {
@@ -218,7 +220,7 @@ class Hub extends EventEmitter {
     return x || { text, label: null };
   }
 
-  send({ threadId, agentId, text, attachments = [], model, effort }) {
+  send({ threadId, agentId, text, attachments = [], model, effort, approval }) {
     const cfg = this.getConfig();
     const agent = cfg.agents.find((a) => a.id === agentId);
     if (!agent) throw new Error('Pick an agent first.');
@@ -261,7 +263,8 @@ class Hub extends EventEmitter {
       promptFiles = [];
     }
     const prompt = this.buildPrompt(agent, thread, ask, resumeId, promptFiles);
-    this.startRun(agent, thread, msg, prompt, { resumeId, model, effort, images: files.filter((f) => IMG_RE.test(f)), task: text });
+    const appr = ['safe', 'auto_edit', 'full'].includes(approval) ? approval : undefined;
+    this.startRun(agent, thread, msg, prompt, { resumeId, model, effort, approval: appr, images: files.filter((f) => IMG_RE.test(f)), task: text });
     return { ok: true, msgId: msg.id };
   }
 
@@ -284,17 +287,25 @@ class Hub extends EventEmitter {
     const threadId = thread.id;
     const run = { ...agent, model: opts.model || agent.model, approval: opts.approval || agent.approval };
     if (opts.effort && agent.provider === 'claude' && opts.effort === 'high') prompt += '\n\nultrathink';
-    const args = provider.buildArgs(run, { resumeId: opts.resumeId, effort: opts.effort, images: opts.images || [] });
+    if (run.model && !msg.model) msg.model = run.model;
+    const gh = this.githubEnv();
+    if (gh && gh.note) prompt = `${gh.note}\n\n${prompt}`;
     const profileDir = path.join(this.dataDir, 'profiles', agent.id);
     fs.mkdirSync(profileDir, { recursive: true });
-    const env = { ...process.env, ...provider.profileEnv(agent, profileDir), HIVEMIND_AGENT: agent.name };
+    let promptFile = null;
+    if (provider.promptFile) {
+      promptFile = path.join(profileDir, `prompt-${msg.id}.md`);
+      fs.writeFileSync(promptFile, prompt);
+    }
+    const args = provider.buildArgs(run, { resumeId: opts.resumeId, effort: opts.effort, images: opts.images || [], github: !!gh, promptFile });
+    const env = { ...process.env, ...provider.profileEnv(agent, profileDir), ...((gh && gh.env) || {}), HIVEMIND_AGENT: agent.name };
     const cli = provider.resolveCli ? provider.resolveCli(agent.cliPath || provider.defaultCli) : (agent.cliPath || provider.defaultCli);
     const cwd = thread.workspace && fs.existsSync(thread.workspace) ? thread.workspace : require('os').homedir();
     const text = opts.task || msg.taskTitle || '';
 
     const live = (this.live[agent.id] = {
       state: 'working', task: short(text, 200), threadId, startedAt: Date.now(), lastLine: 'starting…', touched: [], msg,
-      usage: { input: 0, output: 0, cost: 0 }, gotDone: false, stderr: '', raw: '',
+      usage: { input: 0, output: 0, cost: 0 }, gotDone: false, stderr: '', raw: '', promptFile,
     });
     this.brain.log(agent.name, `started in ${cwd}: "${short(text, 140)}"`);
     this.term(agent, threadId, 'info', `Started in ${cwd}`);
@@ -362,7 +373,7 @@ class Hub extends EventEmitter {
     });
 
     child.stdin.on('error', () => {});
-    const payload = provider.stdinPayload ? provider.stdinPayload(prompt) : prompt;
+    const payload = promptFile ? '' : provider.stdinPayload ? provider.stdinPayload(prompt) : prompt;
     if (provider.keepStdinOpen) {
       // Stream-input CLIs end the session when stdin closes, so close it after the turn's result.
       child.stdin.write(payload);
@@ -469,6 +480,7 @@ class Hub extends EventEmitter {
       case 'usage':
         live.usage.input += ev.usage.input;
         live.usage.output += ev.usage.output;
+        live.usage.cached = (live.usage.cached || 0) + (ev.usage.cached || 0);
         break;
       case 'limit': {
         const info = ev.info || {};
@@ -484,7 +496,7 @@ class Hub extends EventEmitter {
         live.gotDone = true;
         if (live.endInput) live.endInput();
         if (ev.sessionId) thread.sessions[agent.id] = ev.sessionId;
-        if (ev.usage) live.usage = { input: ev.usage.input || live.usage.input, output: ev.usage.output || live.usage.output, cost: ev.cost || 0 };
+        if (ev.usage) live.usage = { input: ev.usage.input || live.usage.input, output: ev.usage.output || live.usage.output, cached: ev.usage.cached || live.usage.cached || 0, cost: ev.cost || 0 };
         if (ev.isError) live.doneError = friendlyError(ev.errorText) || ev.errorText || 'The agent reported an error.';
         break;
     }
@@ -504,6 +516,8 @@ class Hub extends EventEmitter {
     msg.brain = applied;
     msg.usage = live.usage;
     msg.ms = Date.now() - msg.t;
+    if (!msg.model && agent.model) msg.model = agent.model;
+    if (live.promptFile) try { fs.rmSync(live.promptFile, { force: true }); } catch {}
     if (live.usage && (live.usage.input || live.usage.output)) this.usage.record(agent.id, live.usage);
 
     if (err) {

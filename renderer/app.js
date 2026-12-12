@@ -4,14 +4,14 @@ const S = {
   view: 'overview', threadId: null, thread: null, pick: null, termFilter: '', brainTab: 'graph', note: null, noteEdit: false, gq: '',
   gopt: { agents: true, activity: false, ghosts: true }, brainGraph: null,
   shown: '', tabX: null,
-  teamMode: {}, teamSel: {}, attach: [], modelSel: {}, caps: {}, modalClose: null,
+  teamMode: {}, teamSel: {}, attach: [], modelSel: {}, modeSel: {}, caps: {}, modalClose: null, sys: {}, github: null,
 };
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const main = () => $('#main');
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-document.documentElement.dataset.theme = localStorage.getItem('theme') || 'space';
+document.documentElement.dataset.theme = localStorage.getItem('theme') || 'prism';
 
 // ---------- helpers ----------
 const fmtTok = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0));
@@ -84,7 +84,7 @@ function openMenu(anchor, items, { above, at } = {}) {
       <span class="txt"><div>${it.html}</div>${it.sub ? `<div class="s">${it.sub}</div>` : ''}</span>
       ${it.checked ? `<span class="ck">${icon('check')}</span>` : ''}</button>`;
   }).join('');
-  m.classList.remove('show');
+  m.className = 'menu';
   void m.offsetWidth;
   m.classList.add('show');
   const r = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y } : anchor.getBoundingClientRect();
@@ -106,6 +106,7 @@ document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) 
 
 // ---------- theme ----------
 const THEMES = [
+  { id: 'prism', name: 'Obsidian Prism', desc: 'Deep black, aurora glow', bg: '#070708', side: '#0b0b0d', accent: '#2f71e3' },
   { id: 'space', name: 'Antigravity', desc: 'Near black, cool blue', bg: '#0d0e11', side: '#090a0c', accent: '#8ab4f8' },
   { id: 'warm', name: 'Claude', desc: 'Warm grey, clay orange', bg: '#1f1e1c', side: '#181816', accent: '#d97757' },
 ];
@@ -118,7 +119,7 @@ function setTheme(id) {
   restartSky();
   if (graphCtl) setTimeout(() => graphCtl && graphCtl.recolor(), 30);
 }
-function toggleTheme() { setTheme(document.documentElement.dataset.theme === 'warm' ? 'space' : 'warm'); }
+function toggleTheme() { const ids = THEMES.map((t) => t.id); setTheme(ids[(ids.indexOf(document.documentElement.dataset.theme) + 1) % ids.length]); }
 
 // ---------- sidebar ----------
 $('#mark').innerHTML = icon('logo', 18);
@@ -257,6 +258,9 @@ function render() {
   main().onclick = null;
   main().onchange = null;
   closeMenu();
+  document.body.dataset.view = S.view;
+  document.body.dataset.scene = '';
+  applyAccent();
   renderSide();
   ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts, settings: renderSettings }[S.view] || renderOverview)();
 }
@@ -336,7 +340,7 @@ function untilText(t) {
   return 'resets in ' + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${Math.max(1, m)}m`);
 }
 
-const PROV_SHORT = { claude: 'Claude', codex: 'ChatGPT', antigravity: 'Google', gemini: 'Google', 'gemini-web': 'Gemini', 'chatgpt-web': 'ChatGPT' };
+const PROV_SHORT = { claude: 'Claude', codex: 'ChatGPT', antigravity: 'Google', gemini: 'Google', copilot: 'GitHub', 'gemini-web': 'Gemini', 'chatgpt-web': 'ChatGPT' };
 
 // "5h", "Week", "Opus wk" from a window label.
 function winShort(w) {
@@ -564,7 +568,7 @@ function stepHtml(s, live) {
   const verb = s.type === 'command' ? 'Ran' : VERBS[s.name] || s.name;
   const obj = s.type === 'command' ? s.command : s.detail || '';
   const st = running ? '<span class="st"><span class="mini-spin"></span></span>' : s.isError ? '<span class="st faint">failed</span>' : '';
-  return `<details class="step ${s.isError ? 'err' : ''}"><summary><span class="chev">${icon('right', 12)}</span><span class="verb">${esc(verb)}</span><span class="obj">${esc(obj)}</span>${st}</summary>
+  return `<details class="step ${s.isError ? 'err' : ''}" ${setting('steps') === 'verbose' && !running ? 'open' : ''}><summary><span class="chev">${icon('right', 12)}</span><span class="verb">${esc(verb)}</span><span class="obj">${esc(obj)}</span>${st}</summary>
     ${running ? '' : `<pre>${esc(s.output || 'No output')}</pre>`}</details>`;
 }
 
@@ -668,11 +672,6 @@ function modelSel() {
   return (S.modelSel[k] = S.modelSel[k] || { model: '', effort: '' });
 }
 
-function pickerHtml() {
-  const a = agentById(S.pick);
-  return a ? `${avatar(a, 'sm')}<span>${esc(a.name)}</span>${icon('down', 14)}` : `<span>Choose account</span>${icon('down', 14)}`;
-}
-
 // One-line progress for a running team, kept in view above the input.
 function teamStrip(t) {
   const m = t.messages.filter((x) => x.role === 'team' && teamLive(x)).pop();
@@ -691,13 +690,25 @@ function teamBtnHtml(t) {
   return `<span class="faces tight">${faces}</span><span>${sel.ids.length} accounts</span>${icon('down', 14)}`;
 }
 
-function modelLabel() {
-  const a = cfgAgent(S.pick) || {};
+// ---------- composer pieces ----------
+const PROV_TAG = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', copilot: 'Copilot', 'gemini-web': 'Gemini app', 'chatgpt-web': 'ChatGPT app', custom: 'Custom' };
+const MODES = { safe: ['Plan', 'shield', 'Reads and plans. Changes nothing.'], auto_edit: ['Edit', 'edit', 'Edits files in the working folder.'], full: ['Turbo', 'bolt', 'Runs any command without asking. No sandbox.'] };
+const EFFORT_NAME = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' };
+const effortName = (a, e) => (!e ? '' : a && a.provider === 'claude' && e === 'high' ? 'Think hard' : EFFORT_NAME[e] || e);
+const acctBadge = (a) => `${initials(a.name)}${(String(a.name).match(/\d+/) || [''])[0]}`;
+const modeOf = (t) => (t && S.modeSel[t.id]) || (cfgAgent(S.pick) || {}).approval || 'auto_edit';
+const userName = () => (setting('userName') || (S.sys && S.sys.user) || 'there').split(/\s+/)[0];
+
+function pillHtml(t) {
+  if (isTeam(t)) return `<span class="mp-ic">${icon('team', 13)}</span>${teamBtnHtml(t)}`;
+  const a = agentById(S.pick);
+  if (!a) return `<span class="mp-ic">${icon('sparkle', 13)}</span><span class="mp-n">Choose a model</span>${icon('down', 14)}`;
+  const c = cfgAgent(a.id) || {};
   const m = modelSel();
-  if (isWeb(a)) return `${icon('globe', 14)}<span>${esc(provLabel(a.provider))}${(agentById(a.id) || {}).signedIn === false ? ' · sign in' : ''}</span>`;
-  const name = m.model || a.model || 'Default model';
-  const eff = m.effort ? ` · ${m.effort === 'high' && a.provider === 'claude' ? 'think hard' : m.effort}` : '';
-  return `${icon('cpu', 14)}<span>${esc(name)}${esc(eff)}</span>`;
+  const name = isWeb(a) ? provLabel(a.provider) : m.model || c.model || `${PROV_TAG[a.provider] || provLabel(a.provider)} default`;
+  const eff = effortName(a, m.effort);
+  const signIn = isWeb(a) && a.signedIn === false ? '<em class="mp-e warn">sign in</em>' : '';
+  return `<span class="mp-ic">${icon('sparkle', 13)}</span><span class="mp-acc" style="--c:${a.color}" title="${esc(a.name)} · ${esc(provLabel(a.provider))}">${esc(acctBadge(a))}</span><span class="mp-n">${esc(name)}</span>${eff ? `<em class="mp-e">${esc(eff)}</em>` : ''}${signIn}${icon('down', 14)}`;
 }
 
 // ---------- usage under the text box (like the Claude Code status line) ----------
@@ -787,39 +798,161 @@ function usageMenu(btn) {
   openMenu(btn, items, { above: true });
 }
 
-function composerHtml(t) {
+// ---------- context chips: where, which folder, which branch ----------
+S.git = {};
+function gitOf(ws) {
+  const c = S.git[ws];
+  if (!c || (!c.busy && Date.now() - c.t > 15000)) fetchGit(ws);
+  return c && c.info;
+}
+async function fetchGit(ws) {
+  if (!ws) return;
+  const prev = S.git[ws] || {};
+  if (prev.busy) return;
+  S.git[ws] = { ...prev, busy: true, t: Date.now() };
+  const info = await hive.call('git:info', ws).catch(() => null);
+  S.git[ws] = { t: Date.now(), info: info && !info.error ? info : { repo: false } };
+  if (S.thread && S.thread.workspace === ws) refreshCtx();
+}
+const wsName = (ws) => String(ws || '').split(/[\\/]/).filter(Boolean).pop() || ws || 'Folder';
+
+function ctxChipsHtml(t) {
+  const g = gitOf(t.workspace);
+  const label = !g ? '…' : g.repo ? g.branch || 'detached' : 'No git';
+  return `<button class="ctx" id="envBtn" title="Where agents run">${icon('monitor', 14)}<span>This Computer</span>${icon('down', 13)}</button>
+    <button class="ctx" id="wsBtn" title="Working folder: ${esc(t.workspace)}">${icon('folder', 14)}<span>${esc(wsName(t.workspace))}</span>${icon('down', 13)}</button>
+    <button class="ctx" id="gitBtn" title="${g && g.repo ? esc(g.root) + (g.github ? ' · github.com/' + esc(g.github) : '') : 'Git'}">${icon(g && g.github ? 'github' : 'branch', 14)}<span>${esc(label)}</span>${g && g.changed ? `<i class="dirty" title="${g.changed} changed files">${g.changed}</i>` : ''}${icon('down', 13)}</button>`;
+}
+
+function composerBoxHtml(t) {
   const a = agentById(S.pick);
   const team = isTeam(t);
   const busyHere = team ? teamRunning(t) : a && a.state === 'working' && a.threadId === t.id;
-  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Message ${a.name} (${provLabel(a.provider)})…` : `Ask ${a ? a.name : 'an account'} anything. Type / for skills and commands.`;
+  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Message ${a.name}…` : 'How can I help you today?';
+  const mode = MODES[modeOf(t)] || MODES.auto_edit;
   return `<div class="composer ${busyHere ? 'busy' : ''} ${team ? 'team' : ''}" id="composer">
-    <span class="c-sweep"></span><div class="slash-pop" id="slashPop"></div>
+    <span class="c-edge"></span><div class="slash-pop" id="slashPop"></div>
     ${team && busyHere ? teamStrip(t) : ''}
     ${S.attach.length ? `<div class="attach-row">${S.attach.map((f, i) => `<span class="file-chip" title="${esc(f)}">${icon('clip', 12)}${esc(baseName(f))}<button data-unattach="${i}" title="Remove">${icon('x', 11)}</button></span>`).join('')}</div>` : ''}
     <textarea id="draft" rows="1" placeholder="${esc(ph)}"></textarea>
     <div class="composer-bar">
-      <div class="mode-sw" id="modeSw"><span class="ms-ind"></span><button data-mode="solo" class="${team ? '' : 'on'}">Solo</button><button data-mode="team" class="${team ? 'on' : ''}">${icon('team', 13)}Team</button></div>
-      ${team ? `<button class="picker" id="teamBtn" title="Who works on this">${teamBtnHtml(t)}</button>`
-        : `<button class="picker" id="pickBtn" title="Who answers">${pickerHtml()}</button><button class="ws-btn" id="modelBtn" title="Model for this chat">${modelLabel()}</button>`}
-      <button class="ws-btn" id="wsBtn" title="Working folder: ${esc(t.workspace)}">${icon('folder', 14)}<span>${esc(t.workspace.split(/[\\/]/).filter(Boolean).pop() || t.workspace)}</span></button>
+      <button class="c-plus" id="plusBtn" title="Attach, skills, team mode">${icon('plus', 15)}</button>
+      <button class="mpill" id="modelBtn" title="Account, model and effort">${pillHtml(t)}</button>
       <span class="grow"></span>
-      <button class="icon-btn" id="attachBtn" title="Attach files or images">${icon('clip', 15)}</button>
+      ${team || isWeb(a) ? '' : `<button class="ctx flat mode-${modeOf(t)}" id="modeBtn" title="${esc(mode[2])}">${icon(mode[1], 13)}<span>${mode[0]}</span>${icon('down', 13)}</button>`}
       ${busyHere ? `<button class="send stop" id="stopBtn" title="Stop">${icon('stop', 14)}</button>` : `<button class="send idle" id="sendBtn" title="Send (Enter)">${icon('up', 16)}</button>`}
     </div></div>`;
 }
 
-const CHIPS = [
-  ['code', 'Explain this codebase', 'Read this project and explain how it is built: the main parts, how they connect, and where to start.'],
-  ['bug', 'Find and fix a bug', 'Run the tests, find what fails, and fix it. Explain the cause.'],
-  ['map', 'Plan a feature', 'Help me plan a new feature. Ask what I need, then write the plan into the brain as tasks.'],
-  ['book', 'Write the project brief', 'Look at this folder and write a short project brief for project.md in the brain: goal, stack, rules.'],
-];
-const TEAM_CHIPS = [
-  ['code', 'Build a feature together', 'Build this feature end to end: backend, frontend and tests. Split it so each member owns a part.'],
-  ['bug', 'Fix everything that fails', 'Run every test and the build. Split the failures between members, fix them, and make sure it all passes.'],
-  ['map', 'Review the whole codebase', 'Review this codebase. Each member takes different folders, finds bugs and risks, and fixes the small ones.'],
-  ['book', 'Write docs and tests', 'One member writes docs, one adds tests for untested code, one cleans up code smells.'],
-];
+function composerHtml(t) {
+  return `<div class="cwrap" id="cwrap"><div class="ctx-row"><div class="ctx-chips" id="ctxChips">${ctxChipsHtml(t)}</div><span class="grow"></span>
+    ${setting('mascots') !== false ? Prism.mascots() : ''}</div>${composerBoxHtml(t)}</div>`;
+}
+
+// ---------- welcome stats card ----------
+S.st = { tab: 'overview', range: '30d', project: '', more: false, data: null };
+const SERIES_COLORS = ['#5b8def', '#9bcf3c', '#9cc0ff', '#f08a4b', '#a78bfa', '#f2b33d', '#4fc3c7', '#e86a92', '#b8bcc4'];
+const pct1 = (x) => (x == null ? '—' : `${(x * 100).toFixed(1)}%`);
+const shortDay = (k) => new Date(k + 'T12:00:00').toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+function statsShell() {
+  const tabs = [['overview', 'Overview'], ['models', 'Models'], ['quotas', 'Quotas']];
+  return `<div class="s-tabs">${tabs.map(([k, l]) => `<button data-stab="${k}" class="${S.st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="s-body" id="sBody">${S.st.data || S.st.tab === 'quotas' ? statsBody() : '<div class="s-load"><span class="mini-spin"></span></div>'}</div>`;
+}
+async function loadStats() {
+  const d = await hive.call('stats:get', { range: S.st.range, project: S.st.project }).catch(() => null);
+  if (!d || d.error) return;
+  S.st.data = d;
+  const b = $('#sBody');
+  if (b) b.innerHTML = statsBody();
+}
+function statsFilters(d) {
+  const ranges = [['all', 'All'], ['30d', '30d'], ['7d', '7d']];
+  return `<div class="s-filters"><select class="s-proj" id="sProj"><option value="">All Projects</option>${(d.projects || []).map((p) => `<option value="${esc(p)}" ${p === S.st.project ? 'selected' : ''}>${esc(wsName(p))}</option>`).join('')}</select>
+    <div class="s-range">${ranges.map(([k, l]) => `<button data-srange="${k}" class="${S.st.range === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`;
+}
+function statsBody() {
+  const d = S.st.data;
+  if (S.st.tab === 'quotas') return quotasHtml();
+  if (!d) return '<div class="s-load"><span class="mini-spin"></span></div>';
+  if (S.st.tab === 'models') return statsFilters(d) + modelsHtml(d);
+  const tile = (k, v, sub) => `<div class="s-tile"><div class="k">${k}</div><div class="v">${v}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+  const max = Math.max(1, ...d.heat.map((x) => x.tok));
+  const cells = d.heat.map((x) => {
+    const lv = !x.tok ? 0 : Math.min(4, 1 + Math.floor((x.tok / max) * 3.999));
+    return `<i class="l${lv}" title="${esc(shortDay(x.day))}: ${fmtTok(x.tok)} tokens"></i>`;
+  }).join('');
+  const books = d.tokens / 200000;
+  const fun = !d.tokens ? 'No tokens counted yet. Send a message and the numbers start here.'
+    : books >= 1 ? `You've used ~${Math.round(books).toLocaleString()}× the tokens in The Three-Body Problem.`
+      : `You've used about ${Math.max(1, Math.round(books * 100))}% of the tokens in The Three-Body Problem.`;
+  return `${statsFilters(d)}<div class="s-grid">
+      ${tile('Sessions', d.sessions.toLocaleString())}
+      ${tile('Messages', d.messages.toLocaleString())}
+      ${tile('Total tokens', fmtTok(d.tokens), `${fmtTok(d.input)} in · ${fmtTok(d.output)} out`)}
+      ${tile('Active days', d.activeDays)}
+      ${tile('Cache hit rate', pct1(d.cacheRate), 'Claude and Codex report it')}
+      ${tile('Favorite model', esc(d.favorite || '—'), d.favorite ? '' : 'No runs yet')}
+    </div>
+    <div class="heat">${cells}</div>
+    <div class="s-fun">${esc(fun)}</div>
+    <div class="s-foot">Counts chats saved in Hivemind on this PC, across all ${S.agents.length} linked ${S.agents.length === 1 ? 'account' : 'accounts'}.</div>`;
+}
+function modelsHtml(d) {
+  if (!d.models.length) return '<div class="s-empty">No model usage in this range yet.</div><div class="s-foot">Counts chats saved in Hivemind on this PC.</div>';
+  const color = {};
+  d.models.forEach((m, i) => (color[m.name] = SERIES_COLORS[i % SERIES_COLORS.length]));
+  const W = 640, H = 170, L = 40, B = 22, T = 8;
+  const totals = d.series.map((s) => Object.values(s.by).reduce((a, b) => a + b, 0));
+  const top = Math.max(1, ...totals);
+  const ticks = 4;
+  const step = Math.pow(10, Math.floor(Math.log10(top / ticks)));
+  const unit = Math.ceil(top / ticks / step) * step;
+  const yMax = unit * ticks;
+  const n = d.series.length;
+  const bw = (W - L - 6) / n;
+  const y = (v) => T + (H - T - B) * (1 - v / yMax);
+  let bars = '';
+  d.series.forEach((s, i) => {
+    let acc = 0;
+    for (const m of d.models) {
+      const v = s.by[m.name] || 0;
+      if (!v) continue;
+      bars += `<rect x="${(L + i * bw + bw * 0.12).toFixed(1)}" y="${y(acc + v).toFixed(1)}" width="${(bw * 0.76).toFixed(1)}" height="${(y(acc) - y(acc + v)).toFixed(1)}" fill="${color[m.name]}" rx="1.5"><title>${esc(shortDay(s.day))} · ${esc(m.name)}: ${fmtTok(v)}</title></rect>`;
+      acc += v;
+    }
+  });
+  const pts = totals.map((v, i) => [L + i * bw + bw / 2, y(v)]);
+  const path = pts.map((p, i) => (i ? `L${p[0].toFixed(1)} ${p[1].toFixed(1)}` : `M${p[0].toFixed(1)} ${p[1].toFixed(1)}`)).join(' ');
+  const peak = totals.indexOf(top);
+  const grid = Array.from({ length: ticks + 1 }, (_, k) => `<line x1="${L}" x2="${W}" y1="${y(unit * k)}" y2="${y(unit * k)}" class="gl"/><text x="${L - 6}" y="${y(unit * k) + 3}" text-anchor="end">${fmtTok(unit * k)}</text>`).join('');
+  const every = Math.max(1, Math.round(n / 7));
+  const xl = d.series.map((s, i) => (i % every ? '' : `<text x="${L + i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(shortDay(s.day))}</text>`)).join('');
+  const rows = (S.st.more ? d.models : d.models.slice(0, 6)).map((m) => `<div class="m-row"><i style="background:${color[m.name]}"></i><span class="nm">${esc(m.name)}</span>
+    <span class="io">${fmtTok(m.input)} in · ${fmtTok(m.output)} out${m.cached ? ` · ${Math.round(m.cacheRate * 100)}% cache` : ''}</span><b>${(m.share * 100).toFixed(1)}%</b></div>`).join('');
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}">${grid}${bars}<path d="${path}" class="tl"/>${top > 0 ? `<circle cx="${pts[peak][0]}" cy="${pts[peak][1]}" r="3.5" class="pk"/>` : ''}${xl}</svg>
+    <div class="m-rows">${rows}</div>
+    ${d.models.length > 6 ? `<button class="s-more" data-smore="1">${S.st.more ? 'Show less' : `Show ${d.models.length - 6} more`}</button>` : ''}
+    <div class="s-foot">Counts chats saved in Hivemind on this PC.</div>`;
+}
+function quotasHtml() {
+  const rows = S.agents.map((a) => {
+    const p = a.usage.plan || {};
+    const ws = p.windows || [];
+    const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
+    const st = a.state === 'limited' || peak >= 100 ? ['At limit', 'bad'] : peak >= (setting('warnPct') || 80) ? ['Running low', 'warn'] : peak == null ? ['No data', ''] : ['Healthy', 'ok'];
+    const bars = ws.slice(0, 4).map((w) => {
+      const used = liveUsed(w);
+      return `<div class="q-win"><div class="q-l"><span>${esc(w.pool ? `${POOL_NAME[w.pool]} · ${winShort(w)}` : w.label)}</span><span class="${used >= 90 ? 'hot-t' : ''}">${100 - used}% · ${esc(w.resetText || untilText(w.resetsAt) || '')}</span></div>
+        <div class="q-bar"><span class="${used >= 100 ? 'full' : used >= 80 ? 'hot' : ''}" style="width:${Math.max(0, 100 - used)}%"></span></div></div>`;
+    }).join('');
+    return `<div class="q-acc"><div class="q-h">${avatar(a, 'sm')}<span class="n">${esc(a.name)}</span><span class="faint">${esc(PROV_TAG[a.provider] || provLabel(a.provider))}</span><span class="grow"></span><span class="q-st ${st[1]}">${st[0]}</span></div>
+      ${bars || `<div class="q-none">${esc(isWeb(a) ? `${p.today || 0} prompts today` : p.error || 'Plan numbers show after the first refresh.')}</div>`}</div>`;
+  }).join('');
+  return `<div class="q-head"><span>Plan quota remaining</span><span class="grow"></span><button class="btn sm ghost" data-qrefresh="1">${icon('refresh', 13)}Refresh</button></div>
+    <div class="q-list">${rows || '<div class="s-empty">No accounts linked yet.</div>'}</div>`;
+}
 
 function renderChat() {
   const t = S.thread;
@@ -827,28 +960,27 @@ function renderChat() {
   const draft = $('#draft') ? $('#draft').value : '';
   const empty = !t.messages.length;
   const team = isTeam(t);
+  document.body.dataset.scene = empty ? 'welcome' : 'chat';
   setTop(empty ? `<span class="grow"></span>${searchBtn()}` : `<span class="title" id="ctitle" title="Double-click to rename">${esc(t.title)}</span><span class="grow"></span>
     ${searchBtn()}<button class="icon-btn" id="chatMore" title="Chat options">${icon('more', 15)}</button>`, !empty);
   wireTop();
   if (empty) {
-    const words = (team ? 'What should the team build?' : 'What are we building today?').split(' ');
-    const chips = team ? TEAM_CHIPS : CHIPS;
-    main().innerHTML = `<div class="welcome ${team ? 'team' : ''}"><canvas class="sky" id="sky"></canvas><div class="col">
-      <h1><span class="mark">${icon(team ? 'team' : 'logo', 34)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
-      ${composerHtml(t)}
-      <div class="status-line" id="usageLine"></div>
-      <div class="chips">${chips.map(([ic, label], i) => `<button class="chip" data-chip="${i}" style="--i:${i}">${icon(ic, 14)}${esc(label)}</button>`).join('')}</div>
-      <div class="composer-hint" style="margin-top:18px">${team ? 'The lead splits the work, members build at the same time, then the lead checks it all fits.' : 'Every account reads the shared brain first and writes back what it learns.'}</div></div></div>`;
-    main().onclick = (e) => {
-      const c = e.target.closest('[data-chip]');
-      if (!c) return;
-      const d = $('#draft');
-      d.value = chips[+c.dataset.chip][2];
-      autoGrow(d);
-      syncSend();
-      d.focus();
+    const words = (team ? `What should the team build, ${userName()}?` : `What's up next, ${userName()}?`).split(' ');
+    main().innerHTML = `<div class="welcome ${team ? 'team' : ''}"><div class="w-top"><div class="col wide">
+      <h1 class="greet"><span class="mark">${icon(team ? 'team' : 'logo', 22)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
+      <div class="scard" id="scard">${statsShell()}</div></div></div>
+      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div>`;
+    main().onclick = async (e) => {
+      const tb = e.target.closest('[data-stab]');
+      if (tb) { S.st.tab = tb.dataset.stab; $$('#scard .s-tabs button').forEach((b) => b.classList.toggle('on', b === tb)); $('#sBody').innerHTML = statsBody(); return; }
+      const rg = e.target.closest('[data-srange]');
+      if (rg) { S.st.range = rg.dataset.srange; $$('[data-srange]').forEach((b) => b.classList.toggle('on', b === rg)); loadStats(); return; }
+      if (e.target.closest('[data-smore]')) { S.st.more = !S.st.more; $('#sBody').innerHTML = statsBody(); return; }
+      const q = e.target.closest('[data-qrefresh]');
+      if (q) { q.classList.add('spinning'); try { await call('usage:refresh'); } finally { q.classList.remove('spinning'); } if (S.st.tab === 'quotas') $('#sBody').innerHTML = statsBody(); }
     };
-    startSky($('#sky'));
+    main().onchange = (e) => { if (e.target.id === 'sProj') { S.st.project = e.target.value; loadStats(); } };
+    loadStats();
   } else {
     main().innerHTML = `<div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
       <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div>`;
@@ -863,6 +995,7 @@ function renderChat() {
   }
   enterIfNew('chat:' + t.id + (empty ? ':w' : ''));
   wireComposer(t);
+  syncMascots();
   const ct = $('#ctitle');
   if (ct) ct.ondblclick = renameThread;
   const cm = $('#chatMore');
@@ -879,7 +1012,7 @@ function renderChat() {
   autoGrow(d);
   syncSend();
   d.focus();
-  moveModeInd(true);
+  applyAccent();
   refreshUsageLine();
   scrollBottom();
 }
@@ -888,18 +1021,6 @@ function syncSend() {
   const d = $('#draft');
   const b = $('#sendBtn');
   if (b && d) b.classList.toggle('idle', !d.value.trim());
-}
-
-function moveModeInd(instant) {
-  const sw = $('#modeSw');
-  if (!sw) return;
-  const on = $('button.on', sw);
-  const ind = $('.ms-ind', sw);
-  if (!on || !ind) return;
-  if (instant) ind.style.transition = 'none';
-  ind.style.width = on.offsetWidth + 'px';
-  ind.style.transform = `translateX(${on.offsetLeft}px)`;
-  if (instant) { void ind.offsetWidth; ind.style.transition = ''; }
 }
 
 // ---------- slash menu ----------
@@ -981,55 +1102,360 @@ function planShort(a) {
   return w ? ` · ${Math.round(w.used)}% of ${w.label.replace(/ limit$/, '')}` : '';
 }
 
+// ---------- model popover: every linked account, its model, and effort ----------
 S.models = {};
-async function modelMenu(btn) {
-  const a = cfgAgent(S.pick);
-  if (!a) return;
-  if (isWeb(a)) {
-    const st = agentById(a.id) || {};
-    return openMenu(btn, [
-      { html: `${esc(provLabel(a.provider))} chat`, sub: 'Uses the model last picked on the site', info: true, run() {} },
-      'sep',
-      { lead: icon('login'), html: st.signedIn ? 'Switch account' : 'Sign in', sub: 'Opens a small sign-in window', run: () => webSignIn(a.id) },
-      { lead: icon('external'), html: 'Open this chat in browser', run: () => call('web:openExternal', { id: a.id, url: (S.thread && S.thread.sessions && S.thread.sessions[a.id]) || '' }) },
-    ]);
-  }
+function placeMenu(m, anchor, above) {
+  const r = anchor.getBoundingClientRect();
+  const mh = m.offsetHeight;
+  const mw = m.offsetWidth;
+  const up = above ? r.top - mh - 8 > 8 : r.bottom + mh > window.innerHeight - 8;
+  m.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.left)) + 'px';
+  m.style.top = Math.max(8, up ? r.top - mh - 8 : r.bottom + 6) + 'px';
+  m.style.transformOrigin = up ? 'bottom left' : 'top left';
+}
+function openPanel(anchor, draw, onClick, cls) {
+  const m = $('#menu');
+  m.className = `menu panel ${cls || ''}`;
+  m.innerHTML = draw();
+  void m.offsetWidth;
+  m.classList.add('show');
+  placeMenu(m, anchor, true);
+  m.onclick = onClick;
+  return { redraw() { m.innerHTML = draw(); placeMenu(m, anchor, true); }, el: m };
+}
+const closeMenuPanel = () => { const m = $('#menu'); m.classList.remove('show'); setTimeout(() => { if (!m.classList.contains('show')) m.className = 'menu'; }, 200); };
+
+async function agentModels(a) {
   const p = S.providers.find((x) => x.id === a.provider) || {};
-  const m = modelSel();
-  let list = p.models || [];
-  if (a.provider === 'antigravity') {
-    if (!S.models[a.id]) { btn.classList.add('loading'); S.models[a.id] = await hive.call('models:list', a.id).catch(() => null); btn.classList.remove('loading'); }
-    if (S.models[a.id] && S.models[a.id].models) list = S.models[a.id].models;
-  }
-  const pick = (x) => ({ html: esc(x), checked: m.model === x, run: () => { m.model = x; refreshComposer(); } });
-  let modelItems;
-  if (a.provider === 'antigravity') {
-    const plan = (agentById(a.id) || {}).usage.plan;
-    const pools = poolsOf(plan) || {};
-    const head = (k) => {
-      const ws = pools[k] || [];
+  if (a.provider !== 'antigravity') return p.models || [];
+  if (!S.models[a.id]) S.models[a.id] = await hive.call('models:list', a.id).catch(() => null);
+  return (S.models[a.id] && S.models[a.id].models) || p.models || [];
+}
+
+function modelPop(btn) {
+  const t = S.thread;
+  const P = { view: 'main', agent: null, list: [] };
+  const msel = (id) => (S.modelSel[`${S.threadId}:${id}`] = S.modelSel[`${S.threadId}:${id}`] || { model: '', effort: '' });
+  const back = (label) => `<button class="pm-back" data-back="1">${icon('back', 13)}<span>${esc(label)}</span></button>`;
+  const mainView = () => {
+    const team = isTeam(t);
+    const rows = S.agents.map((a) => {
+      const c = cfgAgent(a.id) || {};
+      const ms = msel(a.id);
+      const model = isWeb(a) ? provLabel(a.provider) : ms.model || c.model || 'Default model';
+      const ws = (a.usage.plan || {}).windows || [];
       const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
-      return { label: `${POOL_NAME[k]} models${peak != null ? ` · ${peak}% used` : ''}` };
+      const tag = a.state === 'limited' ? '<span class="pm-tag bad">At limit</span>' : a.state === 'working' ? '<span class="pm-tag live">Busy</span>'
+        : isWeb(a) && a.signedIn === false ? '<span class="pm-tag">Sign in</span>' : `<span class="pm-tag">${esc(PROV_TAG[a.provider] || provLabel(a.provider))}${peak != null ? ` · ${peak}%` : ''}</span>`;
+      const on = !team && a.id === S.pick;
+      const eff = effortName(a, ms.effort);
+      return `<div class="pm-row ${on ? 'on' : ''} ${a.state === 'limited' ? 'dim' : ''}" data-acc="${a.id}" role="button" tabindex="0">
+        <span class="pm-ic" style="--c:${a.color}">${on ? icon('sparkle', 13) : `<i style="background:${a.color}"></i>`}</span>
+        <span class="pm-txt"><span class="pm-n">${esc(model)}${eff ? ` <em>${esc(eff)}</em>` : ''}</span><span class="pm-who">${esc(a.name)}</span></span>${tag}
+        ${on ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}
+        ${!isWeb(a) && a.provider !== 'custom' ? `<button class="pm-more" data-models="${a.id}" title="Choose ${esc(a.name)}'s model">${icon('right', 12)}</button>` : ''}</div>`;
+    }).join('') || '<div class="pm-empty">No accounts linked yet.</div>';
+    const a = agentById(S.pick);
+    const p = (a && S.providers.find((x) => x.id === a.provider)) || {};
+    const levels = ['', ...(p.efforts || [])];
+    const cur = Math.max(0, levels.indexOf(a ? msel(a.id).effort : ''));
+    const off = team || !a || levels.length < 2;
+    const pos = off ? 100 : (cur / (levels.length - 1)) * 100;
+    return `<div class="pm-h">Model</div><div class="pm-list">${rows}</div>
+      <div class="pm-effort ${off ? 'off' : ''}"><div class="pe-h"><span>Reasoning effort</span><span class="pe-v">${off ? (team ? 'Per member' : 'Automatic') : esc(effortName(a, levels[cur]) || 'Default')}</span></div>
+        <div class="pe-track" id="peTrack" style="--p:${pos / 100}"><span class="pe-fill"></span><span class="pe-stars"></span>${off ? '' : '<span class="pe-knob"></span>'}</div></div>
+      <div class="pm-sep"></div>
+      <button class="pm-act" data-act="usage">${icon('gauge', 14)}<span>View usage</span>${icon('right', 12)}</button>
+      <button class="pm-act" data-act="agent">${icon('accounts', 14)}<span>Main agent</span><span class="pm-who">${team ? 'Team' : 'Solo'}</span>${icon('right', 12)}</button>`;
+  };
+  const modelsView = () => {
+    const a = agentById(P.agent) || {};
+    const c = cfgAgent(P.agent) || {};
+    const ms = msel(P.agent);
+    const row = (val, label, sub) => `<button class="pm-row ${ms.model === val ? 'on' : ''}" data-model="${esc(val)}"><span class="pm-txt"><span class="pm-n">${esc(label)}</span>${sub ? `<span class="pm-who">${esc(sub)}</span>` : ''}</span>${ms.model === val ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}</button>`;
+    const pools = a.provider === 'antigravity';
+    let list = P.list.map((x) => row(x, x, pools ? `${POOL_NAME[poolOf(x) || 'gemini']} pool` : ''));
+    if (P.loading) list = ['<div class="pm-empty"><span class="mini-spin"></span></div>'];
+    return `${back(a.name || 'Back')}<div class="pm-list">${row('', 'Account default', c.model || 'Whatever the CLI picks')}${list.join('')}
+      <button class="pm-row" data-model-other="1"><span class="pm-txt"><span class="pm-n">Other model…</span><span class="pm-who">Type any name the CLI accepts</span></span></button></div>`;
+  };
+  const agentView = () => {
+    const team = isTeam(t);
+    return `${back('Main agent')}<div class="pm-list">
+      <button class="pm-row ${team ? '' : 'on'}" data-mode="solo"><span class="pm-ic">${icon('chat', 13)}</span><span class="pm-txt"><span class="pm-n">Solo</span><span class="pm-who">One account answers. Switch any time; the next one gets the chat.</span></span>${team ? '' : `<span class="pm-ck">${icon('check', 13)}</span>`}</button>
+      <button class="pm-row ${team ? 'on' : ''}" data-mode="team"><span class="pm-ic">${icon('team', 13)}</span><span class="pm-txt"><span class="pm-n">Team</span><span class="pm-who">A lead plans, members build at the same time, the lead checks.</span></span>${team ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}</button>
+      ${team ? `<button class="pm-act" data-act="members">${icon('accounts', 14)}<span>Choose members and lead</span>${icon('right', 12)}</button>` : ''}</div>`;
+  };
+  const draw = () => (P.view === 'models' ? modelsView() : P.view === 'agent' ? agentView() : mainView());
+  const after = () => { closeMenuPanel(); refreshComposer(); };
+  const ctl = openPanel(btn, draw, async (e) => {
+    if (e.target.closest('[data-back]')) { P.view = 'main'; return ctl.redraw(); }
+    const mm = e.target.closest('[data-models]');
+    if (mm) {
+      e.stopPropagation();
+      P.view = 'models';
+      P.agent = mm.dataset.models;
+      const a = agentById(P.agent);
+      P.loading = a && a.provider === 'antigravity' && !S.models[a.id];
+      ctl.redraw();
+      P.list = await agentModels(a);
+      P.loading = false;
+      if (P.view === 'models') ctl.redraw();
+      return;
+    }
+    const acc = e.target.closest('[data-acc]');
+    if (acc) {
+      const wasTeam = isTeam(t);
+      S.pick = acc.dataset.acc;
+      S.teamMode[t.id] = false;
+      closeMenuPanel();
+      return wasTeam && !t.messages.length ? renderChat() : refreshComposer();
+    }
+    const md = e.target.closest('[data-model]');
+    if (md) { msel(P.agent).model = md.dataset.model; S.pick = P.agent; S.teamMode[t.id] = false; return after(); }
+    if (e.target.closest('[data-model-other]')) {
+      const a = agentById(P.agent) || {};
+      closeMenuPanel();
+      const v = await askBox('Model name', msel(P.agent).model || (cfgAgent(P.agent) || {}).model || '', a.provider === 'antigravity' ? 'Run agy models to see the exact names' : 'For example gpt-5-codex, opus or claude-sonnet-4.5');
+      if (v != null) { msel(P.agent).model = v.trim(); S.pick = P.agent; refreshComposer(); }
+      return;
+    }
+    const act = e.target.closest('[data-act]');
+    if (act) {
+      if (act.dataset.act === 'usage') { closeMenuPanel(); setTimeout(() => usageMenu($('#modelBtn')), 0); return; }
+      if (act.dataset.act === 'agent') { P.view = 'agent'; return ctl.redraw(); }
+      if (act.dataset.act === 'members') { closeMenuPanel(); setTimeout(() => teamMenu($('#modelBtn'), t), 0); return; }
+    }
+    const mo = e.target.closest('[data-mode]');
+    if (mo) {
+      const team = mo.dataset.mode === 'team';
+      if (team && S.agents.length < 2) { toast('Team mode needs at least two accounts.', true); return; }
+      const changed = team !== isTeam(t);
+      S.teamMode[t.id] = team;
+      closeMenuPanel();
+      if (changed) (t.messages.length ? refreshComposer() : renderChat());
+    }
+  }, 'pop-model');
+  // Effort slider: click or drag along the starry track.
+  ctl.el.onmousedown = (e) => {
+    const tr = e.target.closest('#peTrack');
+    if (!tr || tr.closest('.off')) return;
+    e.preventDefault();
+    const a = agentById(S.pick);
+    const p = S.providers.find((x) => x.id === a.provider) || {};
+    const levels = ['', ...(p.efforts || [])];
+    const setAt = (x) => {
+      const r = $('#peTrack').getBoundingClientRect();
+      const i = Math.round(Math.max(0, Math.min(1, (x - r.left) / r.width)) * (levels.length - 1));
+      if (msel(a.id).effort !== levels[i]) { msel(a.id).effort = levels[i]; ctl.redraw(); }
     };
-    const g = list.filter((x) => (poolOf(x) || 'gemini') === 'gemini');
-    const o = list.filter((x) => poolOf(x) === 'other');
-    modelItems = [...(g.length ? [head('gemini'), ...g.map(pick)] : []), ...(o.length ? [head('other'), ...o.map(pick)] : [])];
-  } else modelItems = list.map(pick);
-  const items = [
-    { label: 'Model' },
-    { html: `Account default${a.model ? ` (${esc(a.model)})` : ''}`, checked: !m.model, run: () => { m.model = ''; refreshComposer(); } },
-    ...modelItems,
-    { lead: icon('edit'), html: 'Other model…', sub: 'Type any model name the CLI accepts', run: async () => { const v = await askBox('Model name', m.model || a.model || '', a.provider === 'antigravity' ? 'Run agy models to see the exact names' : 'For example gpt-5-codex or opus'); if (v != null) { m.model = v.trim(); refreshComposer(); } } },
-  ];
-  if ((p.efforts || []).length) {
-    items.push('sep', { label: a.provider === 'claude' ? 'Thinking' : 'Reasoning effort' },
-      { html: 'Default', checked: !m.effort, run: () => { m.effort = ''; refreshComposer(); } },
-      ...p.efforts.map((e) => ({ html: a.provider === 'claude' && e === 'high' ? 'Think hard (ultrathink)' : esc(e), checked: m.effort === e, run: () => { m.effort = e; refreshComposer(); } })));
+    setAt(e.clientX);
+    const mv = (ev) => setAt(ev.clientX);
+    const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); refreshComposer(); };
+    document.addEventListener('mousemove', mv);
+    document.addEventListener('mouseup', up);
+  };
+}
+
+// ---------- context chip menus ----------
+function envMenu(btn) {
+  const sys = S.sys || {};
+  openMenu(btn, [
+    { label: 'Where agents run' },
+    { lead: icon('monitor'), html: 'This Computer', sub: esc(`${sys.host || 'This PC'} · your own sign-ins and tools`), checked: true, info: true, run() {} },
+    'sep',
+    { lead: icon('terminal'), html: 'Open the shared terminal', sub: 'Every command any account runs', run: () => go('terminal') },
+    { lead: icon('folder'), html: 'Open working folder', sub: esc(S.thread.workspace), run: () => call('shell:openPath', S.thread.workspace) },
+  ], { above: true });
+}
+
+async function setWorkspace(p) {
+  const t = S.thread;
+  if (!t || !p) return;
+  await call('thread:update', { id: t.id, patch: { workspace: p } });
+  t.workspace = p;
+  refreshComposer();
+}
+
+function wsMenu(btn) {
+  const t = S.thread;
+  const recent = [...new Set([t.workspace, ...S.threads.map((x) => x.workspace), S.config.defaultWorkspace].filter(Boolean))].slice(0, 7);
+  const gh = S.github || {};
+  openMenu(btn, [
+    { label: 'Working folder' },
+    ...recent.map((p) => ({ lead: icon('folder'), html: esc(wsName(p)), sub: esc(p), checked: p === t.workspace, run: () => setWorkspace(p) })),
+    'sep',
+    { lead: icon('plus'), html: 'Choose a folder…', run: async () => setWorkspace(await call('dialog:pickFolder', 'Working folder for this chat')) },
+    { lead: icon('github'), html: gh.signedIn ? 'Clone from GitHub…' : 'Connect GitHub to clone…', sub: gh.signedIn ? `@${esc(gh.login)}` : '', run: () => (gh.signedIn ? cloneDialog() : githubConnect()) },
+    { lead: icon('external'), html: 'Open in file manager', run: () => call('shell:openPath', t.workspace) },
+  ], { above: true });
+}
+
+function gitMenu(btn) {
+  const t = S.thread;
+  const ws = t.workspace;
+  const g = (S.git[ws] || {}).info;
+  const gh = S.github || {};
+  const refresh = () => { S.git[ws] = null; fetchGit(ws); };
+  if (!g || !g.repo) {
+    return openMenu(btn, [
+      { label: 'Git' },
+      { html: 'This folder is not a git repository', sub: g && g.noGit ? 'git is not installed' : esc(wsName(ws)), info: true, run() {} },
+      'sep',
+      ...(g && g.noGit ? [] : [{ lead: icon('branch'), html: 'Start git here', sub: 'git init', run: async () => { await call('git:init', ws); refresh(); toast('Git started in this folder.'); } }]),
+      { lead: icon('github'), html: gh.signedIn ? 'Clone from GitHub…' : 'Connect GitHub…', run: () => (gh.signedIn ? cloneDialog() : githubConnect()) },
+    ], { above: true });
   }
-  openMenu(btn, items, { above: true });
+  const branchItems = g.branches.slice(0, 10).map((b) => ({
+    lead: icon('branch'), html: esc(b), checked: b === g.branch,
+    run: async () => { if (b === g.branch) return; const r = await call('git:checkout', { cwd: ws, branch: b }); S.git[ws] = { t: Date.now(), info: r }; refreshCtx(); toast(`Switched to ${b}.`); },
+  }));
+  const gh2 = g.github;
+  openMenu(btn, [
+    { label: `Branches · ${g.changed ? `${g.changed} changed ${g.changed === 1 ? 'file' : 'files'}` : 'clean'}` },
+    ...branchItems,
+    { lead: icon('plus'), html: 'New branch…', run: async () => {
+      const name = await askBox('New branch', '', `Made from ${g.branch}. Agents commit on it.`);
+      if (!name || !name.trim()) return;
+      const r = await call('git:checkout', { cwd: ws, branch: name.trim(), create: true });
+      S.git[ws] = { t: Date.now(), info: r };
+      refreshCtx();
+      toast(`On new branch ${name.trim()}.`);
+    } },
+    'sep',
+    ...(gh2 ? [
+      { lead: icon('github'), html: 'Open on GitHub', sub: esc(gh2), run: () => call('shell:openExternal', `https://github.com/${gh2}/tree/${encodeURIComponent(g.branch)}`) },
+      { lead: icon('external'), html: 'Open a pull request', sub: `${esc(g.branch)} → default branch`, run: () => call('shell:openExternal', `https://github.com/${gh2}/compare/${encodeURIComponent(g.branch)}?expand=1`) },
+      { lead: icon('sparkle'), html: 'Ask the agent to push and open a PR', run: () => { const d = $('#draft'); d.value = `Commit the current changes on a new branch if needed, push it to GitHub and open a pull request with gh. Give me the link.`; autoGrow(d); syncSend(); d.focus(); } },
+    ] : [{ html: 'No GitHub remote', sub: esc(g.remote || 'origin is not set'), info: true, run() {} }]),
+    { lead: icon('refresh'), html: 'Refresh', run: refresh },
+  ], { above: true });
+}
+
+function plusMenu(btn) {
+  const t = S.thread;
+  openMenu(btn, [
+    { lead: icon('clip'), html: 'Attach files or images', sub: 'Or drop them on the text box', run: async () => addAttach(await call('attach:pick')) },
+    { lead: icon('slash'), html: 'Skills and commands', sub: 'From this account\'s install', run: () => { const d = $('#draft'); d.value = '/'; d.focus(); updateSlash(); } },
+    { lead: icon('team'), html: 'Team mode', sub: 'Several accounts on one request', checked: isTeam(t), run: () => {
+      if (!isTeam(t) && S.agents.length < 2) return toast('Team mode needs at least two accounts.', true);
+      S.teamMode[t.id] = !isTeam(t);
+      t.messages.length ? refreshComposer() : renderChat();
+    } },
+    { lead: icon('note'), html: 'New brain note', run: newNote },
+  ], { above: true });
+}
+
+function modeMenu(btn) {
+  const t = S.thread;
+  const c = cfgAgent(S.pick) || {};
+  const cur = modeOf(t);
+  openMenu(btn, [
+    { label: 'Permissions for this chat' },
+    ...Object.entries(MODES).map(([k, [label, ic, desc]]) => ({ lead: icon(ic), html: `${label}${k === (c.approval || 'auto_edit') ? ' <span class="faint">· account default</span>' : ''}`, sub: esc(desc), checked: cur === k, run: () => { S.modeSel[t.id] = k; refreshComposer(); } })),
+  ], { above: true });
+}
+
+// ---------- GitHub ----------
+async function githubConnect() {
+  const g = S.github || {};
+  if (g.installed === false) {
+    return modal(`<h2>Install GitHub CLI</h2><p class="sub">Hivemind signs in to GitHub through the official GitHub CLI, so your token stays in its secure store.</p>
+      <div class="notice">Open PowerShell and run <code>winget install --id GitHub.cli</code>, or download it from cli.github.com. Then come back and choose <b>Check again</b>.</div>
+      <div class="modal-actions"><button class="btn ghost" id="ghDl">${icon('external', 14)}Download page</button><button class="btn primary" id="ghAgain">Check again</button></div>`, (m) => {
+      $('#ghDl', m).onclick = () => call('shell:openExternal', 'https://cli.github.com/');
+      $('#ghAgain', m).onclick = async () => { S.github = await call('github:status', true); closeModal(); if (S.github.installed) githubConnect(); else toast('GitHub CLI still not found.', true); };
+    });
+  }
+  const r = await call('github:login');
+  if (r && r.manual) consoleResult(r);
+  else toast('Finish GitHub sign-in in the window that opened. Hivemind notices when you are in.');
+}
+
+async function ghAction(kind) {
+  if (kind === 'connect') return githubConnect();
+  if (kind === 'repos') return cloneDialog();
+  if (kind === 'refresh') { S.github = await call('github:status', true); toast(S.github.signedIn ? `GitHub: @${S.github.login}` : 'GitHub is not connected.'); return rerenderGithub(); }
+  if (kind === 'logout') {
+    if (!(await confirmBox('Sign out of GitHub?', 'This signs the GitHub CLI out on this PC. Agents lose GitHub access.', 'Sign out'))) return;
+    S.github = await call('github:logout');
+    return rerenderGithub();
+  }
+  if (kind === 'setupGit') { await call('github:setupGit'); toast('git now uses your GitHub sign-in for push and pull.'); }
+  if (kind === 'copilot') { go('accounts'); editAgent(null, 'copilot'); }
+}
+function rerenderGithub() {
+  if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
+  if (S.view === 'settings') { const el = $('#ghStatus'); if (el) el.innerHTML = githubStatusText(); }
+  refreshCtx();
+}
+function githubStatusText() {
+  const g = S.github;
+  if (!g) return 'Checking…';
+  if (g.installed === false) return 'GitHub CLI (gh) is not installed.';
+  if (!g.signedIn) return g.error ? esc(g.error) : 'Not connected.';
+  return `Signed in as <b>@${esc(g.login)}</b>${g.name ? ` (${esc(g.name)})` : ''} · ${g.agentsReady ? 'agents can use git and gh' : 'agents cannot use it'}`;
+}
+function githubCard() {
+  const g = S.github;
+  return `<div class="gh-card"><span class="gh-ic">${icon('github', 22)}</span><div class="gh-t"><div class="n">GitHub</div><div class="s">${githubStatusText()}</div></div><span class="grow"></span>
+    ${g && g.signedIn ? `<button class="btn sm ghost" data-gh="repos">${icon('download', 13)}Clone a repo</button><button class="btn sm ghost" data-gh="copilot">${icon('plus', 13)}Copilot account</button><button class="btn sm ghost" data-gh="logout">Sign out</button>`
+      : `<button class="btn sm primary" data-gh="connect">${icon('login', 13)}Connect GitHub</button>`}
+    <button class="icon-btn" data-gh="refresh" title="Check again">${icon('refresh', 14)}</button></div>`;
+}
+
+async function cloneDialog() {
+  modal(`<h2>Clone from GitHub</h2><p class="sub">Into ${esc(S.config.defaultWorkspace)}. This chat then works in it.</p>
+    <div class="form"><label class="field full"><input id="rq" placeholder="Filter, or type owner/repo" spellcheck="false"></label></div>
+    <div class="repo-list" id="rlist"><div class="explain"><span class="mini-spin"></span> Loading your repositories…</div></div>
+    <div class="modal-actions"><button class="btn ghost" id="rNo">Cancel</button></div>`, async (m) => {
+    $('#rNo', m).onclick = closeModal;
+    let repos = [];
+    const draw = () => {
+      const q = $('#rq', m).value.trim().toLowerCase();
+      const list = repos.filter((r) => !q || r.name.toLowerCase().includes(q) || r.desc.toLowerCase().includes(q)).slice(0, 60);
+      $('#rlist', m).innerHTML = list.map((r) => `<button class="repo" data-repo="${esc(r.name)}">${icon('github', 14)}<span class="rn">${esc(r.name)}${r.private ? ' <span class="pm-tag">Private</span>' : ''}</span><span class="rd">${esc(r.desc)}</span><span class="ra">${r.updated ? ago(r.updated) : ''}</span></button>`).join('')
+        || `<div class="explain">${/^[\w.-]+\/[\w.-]+$/.test(q) ? `Press Enter to clone <b>${esc(q)}</b>.` : 'No repositories match.'}</div>`;
+    };
+    $('#rq', m).oninput = draw;
+    $('#rq', m).onkeydown = (e) => { const v = e.target.value.trim(); if (e.key === 'Enter' && /^[\w.-]+\/[\w.-]+$/.test(v)) doClone(v); };
+    $('#rq', m).focus();
+    $('#rlist', m).onclick = (e) => { const b = e.target.closest('[data-repo]'); if (b) doClone(b.dataset.repo); };
+    try { repos = await call('github:repos'); draw(); } catch { $('#rlist', m).innerHTML = '<div class="explain">Could not list repositories. Type owner/repo and press Enter.</div>'; }
+  });
+}
+async function doClone(name) {
+  closeModal();
+  toast(`Cloning ${name}…`);
+  const r = await call('github:clone', { name });
+  if (S.view === 'chat' && S.thread) await setWorkspace(r.dir);
+  toast(r.existed ? `${name} was already cloned. This chat now works in it.` : `Cloned ${name}. This chat now works in it.`);
+}
+
+// ---------- wiring ----------
+function wireCtx(t) {
+  const e = $('#envBtn');
+  if (!e) return;
+  e.onclick = () => envMenu(e);
+  $('#wsBtn').onclick = () => wsMenu($('#wsBtn'));
+  $('#gitBtn').onclick = () => gitMenu($('#gitBtn'));
+}
+function refreshCtx() {
+  const el = $('#ctxChips');
+  if (!el || !S.thread) return;
+  const h = ctxChipsHtml(S.thread);
+  if (el._h === h) return;
+  el._h = h;
+  el.innerHTML = h;
+  wireCtx(S.thread);
+}
+function syncMascots() {
+  const mb = $('#mascots');
+  if (mb) mb.classList.toggle('busy', S.agents.some((a) => a.state === 'working'));
 }
 
 function wireComposer(t) {
+  wireCtx(t);
   const d = $('#draft');
   d.oninput = () => { autoGrow(d); syncSend(); updateSlash(); };
   d.onkeydown = (e) => {
@@ -1074,51 +1500,30 @@ function wireComposer(t) {
   if (sb) sb.onclick = sendMsg;
   const st = $('#stopBtn');
   if (st) st.onclick = () => (isTeam(t) ? call('team:stop', t.id) : call('agent:stop', S.pick));
-  $('#attachBtn').onclick = async () => addAttach(await call('attach:pick'));
-  $('#modeSw').onclick = (e) => {
-    const b = e.target.closest('[data-mode]');
-    if (!b) return;
-    const team = b.dataset.mode === 'team';
-    if (team === isTeam(t)) return;
-    if (team && S.agents.length < 2) { toast('Team mode needs at least two accounts.', true); return; }
-    S.teamMode[t.id] = team;
-    $$('#modeSw button').forEach((x) => x.classList.toggle('on', x === b));
-    moveModeInd();
-    setTimeout(() => (t.messages.length ? refreshComposer() : renderChat()), 200);
-  };
-  const pb = $('#pickBtn');
-  if (pb) pb.onclick = () => openMenu(pb, [{ label: 'Who should answer' }, ...S.agents.map((a) => ({
-    lead: avatar(a, 'sm'),
-    html: `${esc(a.name)}`,
-    sub: `${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''} · ${STATE_LABEL[a.state]}${planShort(a)}`,
-    checked: a.id === S.pick,
-    run: () => { S.pick = a.id; refreshComposer(); },
-  }))], { above: true });
-  const tb = $('#teamBtn');
-  if (tb) tb.onclick = () => teamMenu(tb, t);
-  const mb = $('#modelBtn');
-  if (mb) mb.onclick = () => modelMenu(mb);
-  $('#wsBtn').onclick = async () => {
-    const p = await call('dialog:pickFolder', 'Working folder for this chat');
-    if (p) { await call('thread:update', { id: t.id, patch: { workspace: p } }); t.workspace = p; refreshComposer(); }
-  };
+  $('#plusBtn').onclick = () => plusMenu($('#plusBtn'));
+  $('#modelBtn').onclick = () => modelPop($('#modelBtn'));
+  const mb = $('#modeBtn');
+  if (mb) mb.onclick = () => modeMenu(mb);
 }
 
 function refreshComposer() {
-  const c = $('.composer');
+  const c = $('#composer');
   if (!c || !S.thread) return;
   const d = $('#draft');
   const val = d ? d.value : '';
   const focused = document.activeElement === d;
-  c.outerHTML = composerHtml(S.thread);
-  const nc = $('.composer');
+  c.outerHTML = composerBoxHtml(S.thread);
+  const nc = $('#composer');
   nc.style.animation = 'none';
+  const chips = $('#ctxChips');
+  if (chips) { chips._h = ctxChipsHtml(S.thread); chips.innerHTML = chips._h; }
   wireComposer(S.thread);
   const nd = $('#draft');
   nd.value = val;
   autoGrow(nd);
   syncSend();
-  moveModeInd(true);
+  syncMascots();
+  applyAccent();
   if (focused) nd.focus();
   refreshUsageLine();
 }
@@ -1191,11 +1596,12 @@ async function sendMsg() {
     d.value = '';
     S.attach = [];
     try {
-      await call('chat:send', { threadId: S.threadId, agentId: S.pick, text, attachments: files, model: m.model, effort: m.effort });
+      await call('chat:send', { threadId: S.threadId, agentId: S.pick, text, attachments: files, model: m.model, effort: m.effort, approval: S.modeSel[t.id] });
     } catch { d.value = text; S.attach = files; refreshComposer(); return; }
   }
   S.thread = await call('thread:get', S.threadId);
   renderChat();
+  Prism.heart('ember');
   $$('.msgs > *').slice(-2).forEach((el, i) => { el.classList.add('pop-in'); el.style.animationDelay = `${i * 90}ms`; });
 }
 
@@ -1230,52 +1636,25 @@ function patchMsg(threadId, msg) {
 // Live "12s" counters for running work.
 setInterval(() => { for (const el of $$('[data-since]')) el.textContent = ago(+el.dataset.since); }, 1000);
 
-// ---------- welcome sky: a slow constellation, one node per thought ----------
-let skyRun = 0;
-function startSky(cv) {
-  if (!cv) return;
-  const run = ++skyRun;
-  const ctx = cv.getContext('2d');
-  const dpr = window.devicePixelRatio || 1;
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#8ab4f8';
-  let w = 0;
-  let h = 0;
-  const size = () => { w = cv.clientWidth; h = cv.clientHeight; cv.width = w * dpr; cv.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
-  size();
-  const N = Math.round(Math.min(70, (w * h) / 16000));
-  const pts = Array.from({ length: N }, () => ({ x: Math.random() * w, y: Math.random() * h, vx: (Math.random() - 0.5) * 0.18, vy: (Math.random() - 0.5) * 0.18, r: Math.random() * 1.3 + 0.5, p: Math.random() * 6.28 }));
-  const mouse = { x: -999, y: -999 };
-  cv.parentElement.addEventListener('mousemove', (e) => { const r = cv.getBoundingClientRect(); mouse.x = e.clientX - r.left; mouse.y = e.clientY - r.top; });
-  window.addEventListener('resize', size);
-  const frame = () => {
-    if (run !== skyRun || !cv.isConnected) { window.removeEventListener('resize', size); return; }
-    ctx.clearRect(0, 0, w, h);
-    for (const p of pts) {
-      p.x += p.vx; p.y += p.vy; p.p += 0.02;
-      if (p.x < -20) p.x = w + 20; if (p.x > w + 20) p.x = -20;
-      if (p.y < -20) p.y = h + 20; if (p.y > h + 20) p.y = -20;
-    }
-    ctx.strokeStyle = accent;
-    for (let i = 0; i < pts.length; i++) {
-      for (let j = i + 1; j < pts.length; j++) {
-        const a = pts[i];
-        const b = pts[j];
-        const d = Math.hypot(a.x - b.x, a.y - b.y);
-        if (d < 130) { ctx.globalAlpha = (1 - d / 130) * 0.16; ctx.lineWidth = 0.7; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
-      }
-      const a = pts[i];
-      const md2 = Math.hypot(a.x - mouse.x, a.y - mouse.y);
-      if (md2 < 170) { ctx.globalAlpha = (1 - md2 / 170) * 0.35; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(mouse.x, mouse.y); ctx.stroke(); }
-    }
-    ctx.fillStyle = accent;
-    for (const p of pts) { ctx.globalAlpha = 0.35 + Math.sin(p.p) * 0.2; ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, 6.29); ctx.fill(); }
-    ctx.globalAlpha = 1;
-    if (!REDUCED) requestAnimationFrame(frame);
-  };
-  frame();
-  requestAnimationFrame(() => cv.classList.add('on'));
+// ---------- backdrop: glyph field and aurora ----------
+let glyphCtl = null;
+let glyphKey = '';
+function startGlyphs(force) {
+  const st = (S.config && S.config.settings) || {};
+  const motion = REDUCED && (st.motion || 'standard') === 'standard' ? 'off' : st.motion || 'standard';
+  const key = `${st.glyphs !== false}|${motion}|${document.documentElement.dataset.theme}|${st.accent}`;
+  if (!force && key === glyphKey) return;
+  glyphKey = key;
+  glyphCtl = Prism.glyphs($('#glyphs'), { motion, on: st.glyphs !== false });
 }
-function restartSky() { const cv = $('#sky'); if (cv) startSky(cv); }
+function restartSky() { startGlyphs(true); }
+// "Follow model": the accent takes the color of the account you are talking to.
+function applyAccent() {
+  const r = document.documentElement;
+  const a = agentById(S.pick);
+  if (setting('accent') === 'model' && a && S.view === 'chat') r.style.setProperty('--accent', a.color);
+  else r.style.removeProperty('--accent');
+}
 
 // ---------- terminal ----------
 function termLine(e, fresh) {
@@ -1629,7 +2008,8 @@ function renderAccounts() {
   main().innerHTML = `<div class="page"><div class="page-in">
     <div class="page-head"><div><h1>Accounts</h1><p>Each row is one subscription login. Add as many of each kind as you have.</p></div><span class="grow"></span>
       <button class="btn primary" id="addAgent">${icon('plus', 14)}Add account</button></div>
-    <div class="notice">Coding accounts run the official tools that come with your plans: <b>Claude Code</b>, <b>Codex CLI</b> and <b>Antigravity CLI</b>.
+    ${githubCard()}
+    <div class="notice">Coding accounts run the official tools that come with your plans: <b>Claude Code</b>, <b>Codex CLI</b>, <b>Antigravity CLI</b> and <b>GitHub Copilot CLI</b>.
       <b>Gemini app</b> and <b>ChatGPT app</b> accounts use the normal web chats, signed in inside Hivemind.
       Every account keeps its own sign-in, so two accounts of the same kind never share a login.</div>
     ${S.agents.length ? `<div class="panel"><table class="table">
@@ -1656,6 +2036,7 @@ function renderAccounts() {
   main().onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.dataset.gh) return ghAction(b.dataset.gh);
     if (b.dataset.themePick) setTheme(b.dataset.themePick);
     if (b.dataset.abil) showAbilities(b.dataset.abil);
     if (b.dataset.websign) webSignIn(b.dataset.websign);
@@ -1684,6 +2065,7 @@ const SETUP = {
   codex: 'Install with <code>npm i -g @openai/codex</code>. Works with ChatGPT Plus and Pro plans. After adding, choose <b>Sign in</b>.',
   antigravity: 'Antigravity has two quota pools: one for Gemini models and one for Claude and GPT models. Hivemind shows both and picks the pool from the model you choose.<br>Install on Windows: open PowerShell and run <code>irm https://antigravity.google/cli/install.ps1 | iex</code>. Then choose <b>Sign in</b> and pick Google with the account that has your AI Pro or Ultra plan.<br>Your first Google account should use the sign-in already on this PC. Extra Google accounts get their own folder, but Antigravity may keep sign-ins in Windows Credential Manager, so test that each one shows the right plan.',
   gemini: 'Google switched off Gemini CLI for personal Google plans. Use <b>Antigravity CLI</b> for AI Pro or Ultra. Gemini CLI still works with a paid Gemini API key (set <code>GEMINI_API_KEY</code>) or a Code Assist Standard or Enterprise license.',
+  copilot: 'Uses your GitHub Copilot plan. Install with <code>npm i -g @github/copilot</code>. Choose <b>Use the sign-in already on this PC</b> to use the GitHub CLI sign-in, or choose <b>Sign in</b> and type <code>/login</code>. Hivemind writes each prompt to a file and points Copilot at it.',
   custom: 'Any command-line tool that reads a prompt from standard input and prints a reply.',
   'gemini-web': 'The normal Gemini chat at gemini.google.com, with the limits of your Google AI plan (not Antigravity). After adding, sign in on the page that opens. Nothing to install.',
   'chatgpt-web': 'The normal ChatGPT chat at chatgpt.com. Its messages do not use Codex limits. After adding, sign in on the page that opens. Nothing to install.',
@@ -1784,11 +2166,12 @@ async function webSignOut(id) {
 }
 
 // ---------- settings ----------
-const SET_SECTIONS = [['general', 'General', 'gear'], ['appearance', 'Appearance', 'theme'], ['usage', 'Usage and limits', 'gauge'], ['team', 'Team mode', 'team'], ['accounts', 'New accounts', 'accounts'], ['brain', 'Brain', 'brain'], ['updates', 'Updates', 'download'], ['data', 'Data', 'inbox'], ['keys', 'Shortcuts', 'keyboard']];
-function segCtl(key, opts) {
+const SET_SECTIONS = [['general', 'General', 'gear'], ['appearance', 'Appearance', 'theme'], ['github', 'GitHub', 'github'], ['usage', 'Usage and limits', 'gauge'], ['team', 'Team mode', 'team'], ['accounts', 'New accounts', 'accounts'], ['brain', 'Brain', 'brain'], ['updates', 'Updates', 'download'], ['data', 'Data', 'inbox'], ['keys', 'Shortcuts', 'keyboard']];
+function segCtl(key, opts, raw) {
   const v = setting(key);
-  return `<div class="seg sm" data-set="${key}"><span class="seg-ind"></span>${opts.map(([val, label]) => `<button data-v='${JSON.stringify(val)}' class="${v === val ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>`;
+  return `<div class="seg sm" data-set="${key}"><span class="seg-ind"></span>${opts.map(([val, label]) => `<button data-v='${JSON.stringify(val)}' class="${v === val ? 'on' : ''}">${raw ? label : esc(label)}</button>`).join('')}</div>`;
 }
+const ACCENTS = [['model', 'Follow model', 'conic-gradient(#e8774f, #8f7cf0, #2f71e3, #9bcf3c, #e8774f)'], ['cobalt', 'Cobalt', '#2f71e3'], ['iris', 'Iris', '#8f7cf0'], ['amber', 'Amber', '#f2a93b'], ['mono', 'Monochrome', '#d6d8dc']];
 function toggleCtl(key) {
   return `<button class="switch ${setting(key) ? 'on' : ''}" data-tog="${key}" role="switch" aria-checked="${!!setting(key)}"><i></i></button>`;
 }
@@ -1819,9 +2202,28 @@ function renderSettings() {
             <div class="themes">${THEMES.map((t) => `<button class="theme-card ${theme === t.id ? 'on' : ''}" data-theme-pick="${t.id}">
               <div class="sw" style="background:${t.bg}"><span class="bar" style="background:${t.side}"></span><i></i><u></u><b style="background:${t.accent}"></b></div>
               <div class="nm">${t.name}</div><div class="ds">${t.desc}</div></button>`).join('')}</div></div>
-          ${setRow('Density', 'Compact fits more on screen.', segCtl('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']]))}
+          ${setRow('Your name', 'Used in the greeting.', `<input class="set-in" id="sName" maxlength="40" value="${esc(setting('userName') || '')}" placeholder="${esc((S.sys && S.sys.user) || 'Your name')}">`)}
+          ${setRow('Contrast', '', segCtl('contrast', [['default', 'Default'], ['strong', 'Strong']]))}
+          ${setRow('Font', '', segCtl('font', [['google', 'Google Sans'], ['system', 'System'], ['mono', 'Mono']]))}
           ${setRow('Text size', '', segCtl('fontSize', [[12.5, 'Small'], [13.5, 'Default'], [14.5, 'Large'], [15.5, 'Larger']]))}
-          ${setRow('Reduce motion', 'Turns off most animations.', toggleCtl('reduceMotion'))}
+          ${setRow('Density', 'Compact fits more on screen.', segCtl('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']]))}
+          ${setRow('Conversation steps', 'Verbose opens every step an agent took.', segCtl('steps', [['default', 'Default'], ['verbose', 'Verbose']]))}
+        </div>
+        <h4 class="set-sub">Prism</h4><div class="set-card">
+          ${setRow('Accent tone', 'Active controls, focus rings and charts. Follow model takes the color of the account you are talking to.', segCtl('accent', ACCENTS.map(([k, l, c]) => [k, `<i class="dot" style="background:${c}"></i>${l}`]), true))}
+          ${setRow('Corner radius', 'Composer, cards and popovers.', segCtl('radius', [['sharp', 'Sharp'], ['balanced', 'Balanced'], ['soft', 'Soft']]))}
+          ${setRow('Ambient glow', 'Strength of the aurora and the edge glow on the text box.', segCtl('glow', [[0, '0%'], [35, '35%'], [70, '70%'], [100, '100%']]))}
+          ${setRow('Dark horizon', 'Brightness and reach of the aurora behind the chat.', segCtl('horizon', [['subtle', 'Subtle'], ['balanced', 'Balanced'], ['vivid', 'Vivid']]))}
+          ${setRow('Glyph field', 'Drifting code glyphs behind the chat.', toggleCtl('glyphs'))}
+          ${setRow('Mascots', 'Ember and Iris sit on the text box, bounce while agents work and send hearts.', toggleCtl('mascots'))}
+          ${setRow('Motion level', 'Springs, streaming text and scene animations.', segCtl('motion', [['off', 'Off'], ['subtle', 'Subtle'], ['standard', 'Standard'], ['ultra', 'Ultra']]))}
+        </div></section>
+        <section id="sec-github"><h3>GitHub</h3><div class="set-card">
+          ${setRow('Account', `<span id="ghStatus">${githubStatusText()}</span>`, S.github && S.github.signedIn ? '<button class="btn sm ghost" data-gh="logout">Sign out</button><button class="btn sm" data-gh="refresh">Check</button>' : '<button class="btn sm primary" data-gh="connect">Connect GitHub</button>')}
+          ${setRow('Let agents use GitHub', 'Every coding account gets your GitHub sign-in for git push and the gh CLI: pull requests, issues, Actions. Claude and Codex get permission for git and gh commands.', toggleCtl('githubForAgents'))}
+          ${setRow('Use GitHub sign-in for git', 'Sets git to push and pull with your GitHub CLI sign-in (gh auth setup-git).', '<button class="btn sm" data-gh="setupGit">Set up</button>')}
+          ${setRow('Clone a repository', `Into ${esc(S.config.defaultWorkspace)}`, '<button class="btn sm" data-gh="repos">Clone…</button>')}
+          ${setRow('GitHub Copilot', 'Add your Copilot plan as an account. It joins chats and team mode like the others.', '<button class="btn sm" data-gh="copilot">Add Copilot account</button>')}
         </div></section>
         <section id="sec-usage"><h3>Usage and limits</h3><div class="set-card">
           ${setRow('Show usage under the text box', 'Like the Claude Code status line: plan use and reset time for the account you are talking to.', toggleCtl('composerUsage'))}
@@ -1855,6 +2257,7 @@ function renderSettings() {
   enterIfNew('settings');
   requestAnimationFrame(() => $$('.settings .seg').forEach(moveSeg));
   hive.call('brain:summary').then((b) => { if (b && b.dir) { S.brainDir = b.dir; const el = $('#sBrainDir'); if (el) el.textContent = b.dir; } });
+  $('#sName').onchange = (e) => saveSetting('userName', e.target.value.trim().slice(0, 40));
   const body = $('#setBody');
   const scroller = $('.settings');
   $('#setNav').onclick = (e) => { const b = e.target.closest('[data-sec]'); if (b) $(`#sec-${b.dataset.sec}`).scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); };
@@ -1872,6 +2275,7 @@ function renderSettings() {
     if (th) { setTheme(th.dataset.themePick); $$('.theme-card').forEach((x) => x.classList.toggle('on', x === th)); return; }
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.dataset.gh) { await ghAction(b.dataset.gh); if (['logout', 'refresh'].includes(b.dataset.gh)) renderSettings(); return; }
     if (b.id === 'sWs') { const p = await call('dialog:pickFolder', 'Default working folder'); if (p) { S.config = await call('config:set', { defaultWorkspace: p }); renderSettings(); } }
     if (b.id === 'sRefresh') { b.classList.add('spinning'); try { await call('usage:refresh'); toast('Plan limits updated.'); } finally { b.classList.remove('spinning'); } }
     if (b.id === 'sAcc') go('accounts');
@@ -1908,7 +2312,17 @@ function applySettings() {
   const r = document.documentElement;
   r.dataset.density = st.density || 'comfortable';
   r.style.setProperty('--fs', (st.fontSize || 13.5) + 'px');
-  r.classList.toggle('calm', !!st.reduceMotion);
+  r.dataset.accent = st.accent || 'cobalt';
+  r.dataset.radius = st.radius || 'balanced';
+  r.dataset.horizon = st.horizon || 'balanced';
+  r.dataset.contrast = st.contrast || 'default';
+  r.dataset.font = st.font || 'google';
+  r.dataset.motion = st.motion || 'standard';
+  r.style.setProperty('--glow', String((st.glow ?? 100) / 100));
+  r.classList.toggle('calm', st.motion === 'off' || !!st.reduceMotion);
+  r.classList.toggle('no-glyphs', st.glyphs === false);
+  applyAccent();
+  startGlyphs();
 }
 
 // ---------- command palette ----------
@@ -1999,11 +2413,22 @@ function scheduleOverview() {
 hive.on('push:agents', (agents) => {
   S.agents = agents;
   renderSide();
+  syncMascots();
   if (S.view === 'overview') scheduleOverview();
   if (S.view === 'chat') refreshComposer();
   if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
 });
-hive.on('push:msg', ({ threadId, msg }) => { maybeNotify(threadId, msg); patchMsg(threadId, msg); });
+hive.on('push:msg', ({ threadId, msg }) => {
+  const was = lastStatus[msg.id];
+  maybeNotify(threadId, msg);
+  patchMsg(threadId, msg);
+  if (was === 'running' && msg.status === 'done' && threadId === S.threadId) {
+    Prism.heart('iris');
+    const ws = S.thread && S.thread.workspace;
+    if (ws) { S.git[ws] = null; fetchGit(ws); }
+  }
+});
+hive.on('push:github', (g) => { S.github = g; rerenderGithub(); });
 hive.on('push:threads', (threads) => {
   S.threads = threads;
   renderSide();
@@ -2072,7 +2497,9 @@ window.addEventListener('resize', moveNavInd);
 (async function boot() {
   const st = await call('state:get');
   Object.assign(S, st);
+  S.sys = (await hive.call('sys:info').catch(() => null)) || {};
   applySettings();
+  if (!S.github) hive.call('github:status').then((g) => { if (g && !g.error) { S.github = g; rerenderGithub(); } });
   if (S.config.theme && S.config.theme !== document.documentElement.dataset.theme) {
     document.documentElement.dataset.theme = S.config.theme;
     localStorage.setItem('theme', S.config.theme);
