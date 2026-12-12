@@ -16,6 +16,10 @@ process.stdin.on('end', () => {
         { id: '2', agent: 'Claude #1', title: 'B', details: 'b', after: [] },
         { id: '3', agent: 'Claude #1', title: 'C', details: 'c', after: [] },
       ] }) + '\n```';
+    } else if (team === 'plan' && style === 'direct') {
+      text = `Yes, all tasks are done. sawRule=${/do NOT plan and do not start the team/.test(input)}\n\nHIVEMIND-ANSWERED`;
+    } else if (team === 'plan' && style === 'untagged') {
+      text = 'Yes, everything is finished.';
     } else if (team === 'plan' && style === 'noplan') {
       text = 'Me just do it. No list.';
     } else if (team === 'plan' && style === 'loose') {

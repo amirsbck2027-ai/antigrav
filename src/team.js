@@ -13,6 +13,9 @@ const { stamp } = require('./brain');
 const MAX_TASKS = 8;
 const MAX_FIX_ROUNDS = 2;
 const FENCE_RE = /```[a-z-]*\s*([\s\S]*?)```/gi;
+// The lead ends a reply with this line when the request is only a question for it to answer.
+const DIRECT_TAG = 'HIVEMIND-ANSWERED';
+const DIRECT_RE = /^[ \t>*_`]*HIVEMIND-ANSWERED[ \t*_`.]*$/im;
 const PLAN_BLOCK_RE = /```(?:hivemind-plan|json)?\s*[\[{][\s\S]*?"(?:tasks|agent|member|assignee)"[\s\S]*?```/gi;
 
 function clip(s, n) {
@@ -129,6 +132,16 @@ function balance(tasks, members, usable, makeId) {
     });
   }
   return tasks;
+}
+
+// A short question or chat line that needs no project work, like "are you done?" or "thanks".
+// Used as a backup when the lead answers without the tag, so the team does not start for nothing.
+const WORK_RE = /\b(fix|build|make|add|create|implement|write|rewrite|change|update|remove|delete|deploy|test|run|install|refactor|rename|move|set ?up|setup|port|migrate|generate|design|improve|optimi[sz]e|clean|finish|continue|redo|code|ship|merge|edit|replace|convert|upgrade|debug|split|translate)\b/i;
+function simpleAsk(goal) {
+  const s = String(goal || '').trim();
+  if (!s || s.length > 160 || s.split('\n').length > 2 || /```/.test(s)) return false;
+  if (WORK_RE.test(s)) return false;
+  return /\?\s*$/.test(s) || /^(hi|hey|hello|yo|thanks|thank you|thx|ok|okay|cool|nice|great|good job|well done)\b/i.test(s);
 }
 
 // Used when the lead gives no plan at all: the lead builds, everyone else checks.
@@ -273,7 +286,9 @@ class Team {
       'Members work at the same time, so give work that touches the same files to the same member, or make a task wait with "after".',
       'Match tasks to strengths and to how much plan quota each member has left. You may give tasks to yourself too.',
       `Use these exact member names in "agent": ${members.map((a) => JSON.stringify(a.name)).join(', ')}.`,
-      'Reply with a short plan for the user, then end with exactly one block like this (the block is code: keep it exact and complete, even in a short reply style):',
+      'First read the request. If it is only a question or a chat line that needs no project work (for example "are you done?", "what changed?", "how does X work?" or "thanks"), do NOT plan and do not start the team:',
+      `answer it yourself, short and clear (you may look at the project to answer), then end your reply with the line ${DIRECT_TAG} on its own.`,
+      'Otherwise reply with a short plan for the user, then end with exactly one block like this (the block is code: keep it exact and complete, even in a short reply style):',
       '```hivemind-plan',
       '{"tasks":[{"id":"1","agent":"<member name>","title":"<short title>","details":"<what to do and which files>","after":[]}]}',
       '```',
@@ -322,6 +337,21 @@ class Team {
     if (!planMsg || run.stopped) return;
     if (planMsg.status === 'error') throw new Error(`${lead.name} could not plan: ${planMsg.error}`);
     let raw = parsePlan(planMsg.text);
+    const tagged = DIRECT_RE.test(planMsg.text || '');
+    // A simple question: the lead already answered it, so the team does not start.
+    if (planMsg.status === 'done' && (tagged || (!raw && simpleAsk(team.goal)))) {
+      const answer = stripPlan(String(planMsg.text || '').replace(DIRECT_RE, '')).trim() || 'Done.';
+      planMsg.text = answer;
+      planMsg.team = { ...planMsg.team, phase: 'answer' };
+      hub.saveThreads();
+      hub.emit('msg', { threadId: thread.id, msg: planMsg });
+      team.direct = true;
+      team.tasks = [];
+      team.summary = clip(answer, 4000);
+      team.status = 'done';
+      this.event(run, `${lead.name} answered directly. No team work needed.`);
+      return;
+    }
     planMsg.text = stripPlan(planMsg.text) || 'Plan ready.';
     hub.emit('msg', { threadId: thread.id, msg: planMsg });
     if (!raw) {
@@ -534,4 +564,4 @@ class Team {
   }
 }
 
-module.exports = { Team, parsePlan, stripPlan, balance, autoSplit, matchMember };
+module.exports = { Team, parsePlan, stripPlan, balance, autoSplit, matchMember, simpleAsk };

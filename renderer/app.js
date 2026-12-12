@@ -629,6 +629,7 @@ const baseName = (f) => String(f).split(/[\\/]/).pop();
 function teamTag(m) {
   if (!m.team) return '';
   if (m.team.phase === 'plan') return `<div class="team-tag lead">${icon('crown', 12)}Lead · Planning</div>`;
+  if (m.team.phase === 'answer') return `<div class="team-tag lead">${icon('crown', 12)}Lead · Answer</div>`;
   if (m.team.phase === 'review') return `<div class="team-tag lead">${icon('crown', 12)}Lead · Final review</div>`;
   return `<div class="team-tag">${icon('team', 12)}Task #${esc(m.team.taskId)} · ${esc(m.team.taskTitle || '')}</div>`;
 }
@@ -639,6 +640,12 @@ const teamLive = (m) => ['planning', 'running', 'reviewing'].includes(m.status);
 const dur = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 
 function teamHtml(m) {
+  // The lead answered a simple question itself, so no team work ran.
+  if (m.direct) {
+    return `<div class="team-card done direct" data-mid="${m.id}">
+    <div class="tc-head"><span class="tc-orb">${icon('team', 16)}</span><div class="tc-tt"><div class="t">Team run</div>
+      <div class="s"><span>${esc(m.leadName)} answered, so the team did not start</span>${m.ended ? ` · ${dur(m.ended - m.t)}` : ''}</div></div></div></div>`;
+  }
   const tasks = m.tasks || [];
   const fin = tasks.filter((t) => ['done', 'error', 'stopped'].includes(t.status)).length;
   const pct = m.status === 'done' ? 100 : m.status === 'planning' ? 6 : m.status === 'reviewing' ? 92 : tasks.length ? 10 + (fin / tasks.length) * 78 : 10;

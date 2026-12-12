@@ -40,7 +40,7 @@ function slimMsg(m) {
   if (m.role === 'team') {
     return {
       id: m.id, role: 'team', status: m.status, goal: clip(m.goal, 400), leadName: m.leadName, leadId: m.leadId, round: m.round || 0,
-      members: m.members, summary: clip(m.summary, 1500), error: m.error,
+      members: m.members, summary: clip(m.summary, 1500), error: m.error, direct: !!m.direct,
       events: (m.events || []).slice(-6),
       tasks: (m.tasks || []).map((t) => ({ id: t.id, title: t.title, agentName: t.agentName, agentId: t.agentId, color: t.color, status: t.status, check: !!t.check, fix: !!t.fix })),
     };

@@ -158,12 +158,12 @@ function run(threadId, agentId, text, extra = {}) {
   assert.strictEqual(parsePlan('ok {"tasks":[{"id":"1","agent":"x","title":"y {z}"}]} done')[0].title, 'y {z}');
   assert.strictEqual(stripPlan('Hi\n```hivemind-plan\n{"tasks":[{"agent":"x","title":"y"}]}\n```'), 'Hi');
 
-  const teamRun = (ids, lead, style) => new Promise((resolve) => {
+  const teamRun = (ids, lead, style, text = 'build it') => new Promise((resolve) => {
     const th = hub.newThread({});
     process.env.FAKE_TEAM = style;
     const on = ({ msg }) => { if (msg.role === 'team' && ['done', 'error', 'stopped'].includes(msg.status)) { hub.off('msg', on); delete process.env.FAKE_TEAM; resolve({ tm: msg, th: hub.thread(th.id) }); } };
     hub.on('msg', on);
-    hub.team.start({ threadId: th.id, agentIds: ids, leadId: lead, text: 'build it' });
+    hub.team.start({ threadId: th.id, agentIds: ids, leadId: lead, text });
   });
   // Lead keeps all work: tasks move so every member works.
   let r = await teamRun(['a1', 'a2', 'a3'], 'a1', 'selfish');
@@ -176,6 +176,24 @@ function run(threadId, agentId, text, extra = {}) {
   assert.strictEqual(r.th.messages.filter((m) => m.team && m.team.phase === 'plan').length, 2, 'asked twice');
   assert.deepStrictEqual(r.tm.tasks.map((x) => x.agentId), ['a1', 'a2', 'a6']);
   assert.deepStrictEqual(r.tm.tasks[1].after, ['1']);
+  // A simple question: the lead answers it and the team does not start.
+  r = await teamRun(['a1', 'a2'], 'a1', 'direct', 'are u done?');
+  assert.strictEqual(r.tm.status, 'done', JSON.stringify(r.tm));
+  assert.ok(r.tm.direct && r.tm.tasks.length === 0, JSON.stringify(r.tm));
+  let ans = r.th.messages.filter((m) => m.team && m.team.teamId === r.tm.id);
+  assert.strictEqual(ans.length, 1, 'only the lead ran');
+  assert.strictEqual(ans[0].team.phase, 'answer');
+  assert.ok(/^Yes, all tasks are done\. sawRule=true$/.test(ans[0].text), ans[0].text);
+  assert.ok(/sawRule=true/.test(r.tm.summary));
+  // No tag, but the question is plainly simple: still no team run and no second ask.
+  r = await teamRun(['a1', 'a2'], 'a1', 'untagged', 'are you done?');
+  assert.ok(r.tm.direct && r.tm.status === 'done', JSON.stringify(r.tm));
+  assert.strictEqual(r.th.messages.filter((m) => m.team && m.team.teamId === r.tm.id).length, 1);
+  // A real job without a plan still gets split, even if the lead forgot the block.
+  r = await teamRun(['a1', 'a2'], 'a1', 'untagged', 'fix the login bug?');
+  assert.ok(!r.tm.direct && r.tm.tasks.length >= 2, JSON.stringify(r.tm));
+  const { simpleAsk } = require('../src/team');
+  assert.deepStrictEqual(['are u done?', 'thanks!', 'what changed?', 'build it', 'can you add tests?', 'are u done? '.repeat(20)].map(simpleAsk), [true, true, true, false, false, false]);
   // Loose JSON plan with "member" names; idle lead checks the work.
   r = await teamRun(['a1', 'a2', 'a3'], 'a1', 'loose');
   assert.strictEqual(r.tm.status, 'done', JSON.stringify(r.tm));

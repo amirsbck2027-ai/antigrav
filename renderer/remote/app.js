@@ -395,7 +395,7 @@
     if (m.role === 'team') return teamHtml(m);
     const a = agent(m.agentId);
     const run = m.status === 'running';
-    const tag = m.team ? `<span class="tag">${m.team.phase === 'plan' ? `${icon('crown', 11)}Lead · plan` : m.team.phase === 'review' ? `${icon('crown', 11)}Lead · review` : `#${esc(m.team.taskId)} ${esc(m.team.taskTitle || '')}`}</span>` : '';
+    const tag = m.team ? `<span class="tag">${m.team.phase === 'plan' ? `${icon('crown', 11)}Lead · plan` : m.team.phase === 'answer' ? `${icon('crown', 11)}Lead · answer` : m.team.phase === 'review' ? `${icon('crown', 11)}Lead · review` : `#${esc(m.team.taskId)} ${esc(m.team.taskTitle || '')}`}</span>` : '';
     return `<div class="m a ${run ? 'run' : ''} ${m.error ? 'err' : ''}" data-id="${m.id}" style="--c:${m.color || (a && a.color) || '#8ea3d4'}">
       <div class="a-h">${logo(m.provider || (a && a.provider))}<b>${esc(m.agentName || '')}</b>${tag}</div>
       ${m.steps && m.steps.length ? `<div class="steps">${m.steps.map((s) => `<div class="stp ${s.done ? 'ok' : 'go'} ${s.err ? 'bad' : ''}"><i></i>${esc(s.label)}</div>`).join('')}</div>` : ''}
@@ -404,6 +404,7 @@
   }
 
   function teamHtml(m) {
+    if (m.direct) return `<div class="m team done" data-id="${m.id}"><div class="tc"><div class="tc-h"><span class="orb">${icon('team', 15)}</span><div><b>Team run</b><small>${esc(m.leadName)} answered, so the team did not start</small></div></div></div></div>`;
     const live = ['planning', 'running', 'reviewing'].includes(m.status);
     const done = m.tasks.filter((t) => t.status === 'done').length;
     const pct = m.tasks.length ? Math.round((done / m.tasks.length) * 100) : m.status === 'planning' ? 8 : 100;
