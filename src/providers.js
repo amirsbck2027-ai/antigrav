@@ -193,8 +193,92 @@ const codex = {
   usageHint: 'Type /status to see the official plan limits for this account.',
 };
 
+// ---------------- Google Antigravity CLI (agy) ----------------
+// Google's replacement for Gemini CLI on personal plans (AI Pro / Ultra).
+// Runs one turn with stream-json in and out; the prompt goes in as one JSON line on stdin.
+function agyToolCommand(name, p) {
+  if (!/command|shell|terminal|bash|exec/i.test(name || '')) return null;
+  return p.command || p.CommandLine || p.commandLine || p.cmd || null;
+}
+
+const antigravity = {
+  id: 'antigravity',
+  label: 'Antigravity CLI',
+  defaultCli: 'agy',
+  supportsResume: true,
+  keepStdinOpen: true,
+  profileEnv(agent, profileDir) {
+    // agy keeps settings under <home>/.gemini. Sign-in may live in the OS keyring, so
+    // separate homes are best-effort for extra accounts.
+    return agent.useDefaultLogin ? {} : { HOME: profileDir, USERPROFILE: profileDir };
+  },
+  resolveCli(cli) {
+    if (cli !== 'agy' || process.platform !== 'win32' || !process.env.LOCALAPPDATA) return cli;
+    const p = require('path').join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
+    return require('fs').existsSync(p) ? p : cli;
+  },
+  buildArgs(agent, { resumeId }) {
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json'];
+    if (agent.approval === 'full') args.push('--dangerously-skip-permissions');
+    else args.push('--mode', agent.approval === 'safe' ? 'plan' : 'accept-edits');
+    if (agent.model) args.push('--model', agent.model);
+    if (resumeId) args.push('--conversation', resumeId);
+    return args;
+  },
+  stdinPayload(prompt) {
+    return JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n';
+  },
+  parseLine(obj) {
+    const ev = [];
+    if (!obj || typeof obj !== 'object') return ev;
+    if (obj.event === 'init') {
+      const i = obj.init || {};
+      ev.push({ kind: 'session', sessionId: obj.conversation_id, model: i.model });
+    } else if (obj.event === 'step_update') {
+      const s = obj.step_update || {};
+      if (s.subagent_info) return ev;
+      const id = `agy-${s.step_index}`;
+      if (s.step_type === 'agent_response') {
+        if (s.thinking_delta) ev.push({ kind: 'thinking', text: s.thinking_delta });
+        if (s.text_delta) ev.push({ kind: 'text', text: s.text_delta, delta: true });
+      } else if (s.step_type === 'tool') {
+        const t = s.tool_info || {};
+        const name = t.name || s.tool_name || 'tool';
+        const p = t.parameters || {};
+        const cmd = agyToolCommand(name, p);
+        if (cmd) ev.push({ kind: 'command', id, command: String(cmd) });
+        else ev.push({ kind: 'tool', id, name, detail: toolDetail(p), touched: touchedFrom(p) });
+        if (s.state === 'DONE' && (t.output != null || t.error)) {
+          ev.push({ kind: 'output', id, text: String(t.output != null ? t.output : (t.error && t.error.message) || ''), isError: !!t.error });
+        }
+      }
+    } else if (obj.event === 'result') {
+      const r = obj.result || {};
+      const u = r.usage || {};
+      const bad = r.status && r.status !== 'SUCCESS';
+      const errMsg = r.error && (r.error.message || r.error);
+      ev.push({
+        kind: 'done',
+        sessionId: r.conversation_id,
+        isError: !!bad,
+        errorText: bad ? String(errMsg || `Antigravity ended with status ${r.status}`) : '',
+        usage: { input: u.input_tokens || 0, output: (u.output_tokens || 0) + (u.thinking_tokens || 0) },
+        cost: 0,
+      });
+    } else if (obj.event === 'error' || obj.error) {
+      ev.push({ kind: 'error', text: String((obj.error && obj.error.message) || obj.message || obj.error) });
+    }
+    return ev;
+  },
+  loginCommand: 'agy',
+  loginHint: 'Pick Google sign-in and finish in the browser. Then type /quit.',
+  usageCommand: 'agy usage',
+  usageHint: 'Shows the official Antigravity quota for this account. Type agy and then /usage for more.',
+};
+
 // ---------------- Google Gemini CLI ----------------
-// Uses your Google account (Google AI Pro / Ultra, the same plan family as Antigravity).
+// Personal Google plans no longer work here (Google moved them to Antigravity CLI).
+// Still works with a paid Gemini API key or a Code Assist Standard/Enterprise license.
 const gemini = {
   id: 'gemini',
   label: 'Gemini CLI',
@@ -273,10 +357,29 @@ const custom = {
   usageHint: '',
 };
 
-const PROVIDERS = { claude, codex, gemini, custom };
+const PROVIDERS = { claude, codex, antigravity, gemini, custom };
+
+// Stderr lines that are never the real problem.
+const NOISE_RE = /256-color|YOLO mode is enabled|Ripgrep is not available|Loaded cached credentials|DeprecationWarning|ExperimentalWarning|--trace-deprecation|^\s*at .+\(.+:\d+:\d+\)$/i;
+
+function cleanOutput(text) {
+  return String(text || '').split(/\r?\n/).filter((l) => l.trim() && !NOISE_RE.test(l)).join('\n').trim();
+}
+
+// Turns known CLI failures into a short, clear message. Returns null if unknown.
+function friendlyError(text) {
+  const t = String(text || '');
+  if (/no longer supported for Gemini Code Assist|migrate to the Antigravity/i.test(t)) {
+    return 'Google ended Gemini CLI for personal Google plans. Add this Google account as an Antigravity CLI account instead (Accounts → Add account → Antigravity CLI). Gemini CLI still works with a paid Gemini API key.';
+  }
+  if (/authentication required|not (signed|logged) in|please (log|sign) ?in|run .*\/login|invalid api key|unauthorized/i.test(t)) {
+    return 'This account is not signed in. Open Accounts and choose Sign in.';
+  }
+  return null;
+}
 
 function getProvider(id) {
   return PROVIDERS[id] || custom;
 }
 
-module.exports = { PROVIDERS, getProvider, LIMIT_RE, short };
+module.exports = { PROVIDERS, getProvider, LIMIT_RE, short, cleanOutput, friendlyError };

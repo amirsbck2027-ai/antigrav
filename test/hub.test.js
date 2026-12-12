@@ -22,6 +22,7 @@ const config = {
     { id: 'a1', name: 'Claude #1', provider: 'claude', cliPath: fake('claude'), approval: 'auto_edit', limits: { tokens5h: 1000 } },
     { id: 'a2', name: 'Codex #1', provider: 'codex', cliPath: fake('codex'), approval: 'auto_edit', limits: {} },
     { id: 'a3', name: 'Gemini #1', provider: 'gemini', cliPath: fake('gemini'), approval: 'full', limits: {} },
+    { id: 'a5', name: 'Antigravity #1', provider: 'antigravity', cliPath: fake('agy'), approval: 'auto_edit', limits: {} },
     { id: 'a4', name: 'Missing', provider: 'claude', cliPath: '/nope/claude', limits: {} },
   ],
 };
@@ -75,6 +76,26 @@ function run(threadId, agentId, text) {
   assert.strictEqual(m3.status, 'done', m3.error);
   assert.ok(m3.text.startsWith('Gemini ok'), m3.text);
   assert.strictEqual(m3.steps[0].command, 'dir');
+
+  const ag = await run(t.id, 'a5', 'hi');
+  assert.strictEqual(ag.status, 'done', ag.error);
+  assert.ok(ag.text.startsWith('Antigravity ok sawBrain=true resumed=false mode=accept-edits'), ag.text);
+  assert.strictEqual(ag.steps.length, 2, JSON.stringify(ag.steps));
+  assert.strictEqual(ag.steps[0].command, 'git status');
+  assert.strictEqual(ag.steps[0].output, 'clean');
+  assert.strictEqual(ag.steps[1].name, 'write_to_file');
+  assert.strictEqual(ag.usage.input, 40);
+  assert.strictEqual(hub.thread(t.id).sessions.a5, 'conv-9');
+  const agb = await run(t.id, 'a5', 'again');
+  assert.ok(agb.text.includes('resumed=true'), 'agy resumes its conversation');
+
+  process.env.FAKE_DEAD = '1';
+  const m3d = await run(t.id, 'a3', 'hi');
+  delete process.env.FAKE_DEAD;
+  assert.strictEqual(m3d.status, 'error');
+  assert.ok(/Antigravity CLI account/.test(m3d.error), m3d.error);
+  assert.ok(!/256-color|YOLO/.test(m3d.errorDetail), 'noise removed');
+  assert.ok(m3d.errorDetail.includes('x'.repeat(900)), 'full detail kept');
 
   const m4 = await run(t.id, 'a4', 'hi');
   assert.strictEqual(m4.status, 'error');

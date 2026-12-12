@@ -1,6 +1,6 @@
 # Hivemind
 
-One desktop chat app for all your AI coding plans — Claude Code, Codex, Gemini — with a **shared brain** so they work together instead of against each other.
+One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigravity — with a **shared brain** so they work together instead of against each other.
 
 ![chat](docs/chat.png)
 
@@ -8,7 +8,7 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Gemini
 
 ## What it does
 
-- **Many accounts, any mix.** Add 3 Claude accounts, 2 Codex, 4 Gemini — each gets its own private login folder.
+- **Many accounts, any mix.** Add 3 Claude accounts, 2 Codex, 4 Antigravity — each gets its own private login folder.
 - **One chat, many agents.** Pick who answers each message. Switch mid-chat: the next agent gets the conversation and the brain (handover).
 - **Shared brain.** A folder of markdown files (`project.md`, `decisions.md`, `tasks.md`, `notes.md`, `activity/`). Every agent reads it before each turn and writes back after. Point it at an Obsidian vault if you like.
 - **Live view.** Agents see what the others are doing right now and which files they touch, so they don't clash.
@@ -24,10 +24,13 @@ Hivemind does not use any private API. It runs the official command-line tools t
 |---|---|---|---|
 | Claude Code | `claude -p --output-format stream-json` | `npm i -g @anthropic-ai/claude-code` | `CLAUDE_CONFIG_DIR` |
 | Codex | `codex exec --json` | `npm i -g @openai/codex` | `CODEX_HOME` |
+| Antigravity | `agy --input-format stream-json --output-format stream-json` | PowerShell: `irm https://antigravity.google/cli/install.ps1 \| iex` | own home folder (best effort) |
 | Gemini | `gemini --output-format stream-json` | `npm i -g @google/gemini-cli` | own home folder |
 | Custom | any CLI reading stdin | — | — |
 
-Google Antigravity has no command-line tool, so your Google AI Pro/Ultra plan is used through **Gemini CLI** with the same Google account.
+Your Google AI Pro/Ultra plan connects through **Antigravity CLI** (`agy`). Google switched off Gemini CLI for personal plans in June 2026; Gemini CLI still works with a paid Gemini API key or a Code Assist Standard/Enterprise license.
+
+Antigravity may keep sign-ins in the OS keyring (Windows Credential Manager), so separate logins for several Google accounts are not guaranteed. Use "Use the sign-in already on this PC" for the first one.
 
 ## Install
 

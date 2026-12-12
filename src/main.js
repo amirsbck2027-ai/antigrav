@@ -37,16 +37,24 @@ function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
+// Window chrome colors per theme (must match renderer/styles.css).
+const THEMES = {
+  space: { bg: '#0d0e11', side: '#0d0e11', symbol: '#9aa0a8' },
+  warm: { bg: '#1f1e1c', side: '#1f1e1c', symbol: '#a6a39a' },
+};
+const themeOf = () => THEMES[config.theme] || THEMES.space;
+
 function createWindow() {
+  const th = themeOf();
   win = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 980,
     minHeight: 620,
-    backgroundColor: '#1f1e1c',
+    backgroundColor: th.bg,
     title: 'Hivemind',
     titleBarStyle: 'hidden',
-    titleBarOverlay: IS_WIN ? { color: '#1f1e1c', symbolColor: '#a6a39a', height: 47 } : undefined,
+    titleBarOverlay: IS_WIN ? { color: th.bg, symbolColor: th.symbol, height: 47 } : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -63,13 +71,18 @@ function createWindow() {
 }
 
 // Open a real console window with this account's env, so the user signs in with the official CLI.
+function resolveCli(provider, agent) {
+  const cli = agent.cliPath || provider.defaultCli;
+  return provider.resolveCli ? provider.resolveCli(cli) : cli;
+}
+
 function openConsole(agent, command, hint) {
   const provider = getProvider(agent.provider);
   const profileDir = path.join(dataDir(), 'profiles', agent.id);
   fs.mkdirSync(profileDir, { recursive: true });
   const extraEnv = provider.profileEnv(agent, profileDir);
   const env = { ...process.env, ...extraEnv };
-  const cli = agent.cliPath || provider.defaultCli;
+  const cli = resolveCli(provider, agent);
   const cmd = command.replace(/^\S+/, IS_WIN ? quoteCmd(cli) : cli);
   const safe = (s) => String(s).replace(/[^\w .,:/()-]/g, '');
   if (IS_WIN) {
@@ -173,7 +186,7 @@ function registerIpc() {
   h('agent:check', (id) => new Promise((resolve) => {
     const a = config.agents.find((x) => x.id === id);
     const p = getProvider(a.provider);
-    const cli = a.cliPath || p.defaultCli;
+    const cli = resolveCli(p, a);
     const profileDir = path.join(dataDir(), 'profiles', a.id);
     fs.mkdirSync(profileDir, { recursive: true });
     const env = { ...process.env, ...p.profileEnv(a, profileDir) };
@@ -214,6 +227,14 @@ function registerIpc() {
   // ---- misc ----
   h('config:set', (patch) => {
     if (patch.defaultWorkspace) config.defaultWorkspace = patch.defaultWorkspace;
+    if (patch.theme && THEMES[patch.theme]) {
+      config.theme = patch.theme;
+      const th = themeOf();
+      if (win && !win.isDestroyed()) {
+        win.setBackgroundColor(th.bg);
+        if (IS_WIN && win.setTitleBarOverlay) win.setTitleBarOverlay({ color: th.bg, symbolColor: th.symbol });
+      }
+    }
     saveConfig();
     return config;
   });

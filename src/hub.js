@@ -3,7 +3,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
-const { getProvider, LIMIT_RE, short } = require('./providers');
+const { getProvider, LIMIT_RE, short, cleanOutput, friendlyError } = require('./providers');
 const { readJson, writeJson, uid } = require('./store');
 
 const IS_WIN = process.platform === 'win32';
@@ -188,7 +188,7 @@ class Hub extends EventEmitter {
     const profileDir = path.join(this.dataDir, 'profiles', agent.id);
     fs.mkdirSync(profileDir, { recursive: true });
     const env = { ...process.env, ...provider.profileEnv(agent, profileDir), HIVEMIND_AGENT: agent.name };
-    const cli = agent.cliPath || provider.defaultCli;
+    const cli = provider.resolveCli ? provider.resolveCli(agent.cliPath || provider.defaultCli) : (agent.cliPath || provider.defaultCli);
     const cwd = thread.workspace && fs.existsSync(thread.workspace) ? thread.workspace : require('os').homedir();
 
     const live = (this.live[agentId] = {
@@ -246,8 +246,13 @@ class Hub extends EventEmitter {
       else if (live.spawnError) err = live.spawnError;
       else if (live.doneError) err = live.doneError;
       else if (code !== 0 && code != null) {
-        err = `Exited with code ${code}. ${short(live.stderr || live.raw, 600)}`;
+        const out = cleanOutput(live.stderr || live.raw);
         if (IS_WIN && /is not recognized|cannot find the path|cannot find the file/i.test(live.stderr)) err = `"${cli}" not found. Install it or set the full path in Accounts.`;
+        else {
+          const friendly = friendlyError(out);
+          err = friendly || (out ? out.split('\n').slice(-1)[0] : `Exited with code ${code}.`);
+          msg.errorDetail = clip(`Exited with code ${code}.\n\n${out}`, 6000);
+        }
       } else if (!msg.text && !msg.steps.length && live.raw && !provider.plainText && !agent.plainOutput) {
         msg.text = live.raw.trim();
       }
@@ -255,7 +260,12 @@ class Hub extends EventEmitter {
     });
 
     child.stdin.on('error', () => {});
-    child.stdin.end(prompt);
+    const payload = provider.stdinPayload ? provider.stdinPayload(prompt) : prompt;
+    if (provider.keepStdinOpen) {
+      // Stream-input CLIs end the session when stdin closes, so close it after the turn's result.
+      child.stdin.write(payload);
+      live.endInput = () => { try { child.stdin.end(); } catch {} };
+    } else child.stdin.end(payload);
     return { ok: true, msgId: msg.id };
   }
 
@@ -296,12 +306,15 @@ class Hub extends EventEmitter {
         this.term(agent, thread.id, 'command', ev.command);
         break;
       }
-      case 'tool':
+      case 'tool': {
+        const same = ev.id && msg.steps.find((s) => s.id === ev.id);
+        if (same) { if (ev.detail) same.detail = ev.detail; break; }
         msg.steps.push({ type: 'tool', id: ev.id || uid(), name: ev.name, detail: ev.detail, output: null });
         live.lastLine = `${ev.name} ${ev.detail || ''}`;
         for (const f of ev.touched || []) if (!live.touched.includes(f)) live.touched.push(f);
         this.term(agent, thread.id, 'tool', `${ev.name} ${ev.detail || ''}`);
         break;
+      }
       case 'output': {
         const step = msg.steps.find((s) => s.id === ev.id);
         if (step) {
@@ -321,14 +334,16 @@ class Hub extends EventEmitter {
         break;
       }
       case 'error':
-        msg.error = ev.text;
+        msg.error = friendlyError(ev.text) || ev.text;
+        if (msg.error !== ev.text) msg.errorDetail = clip(ev.text, 6000);
         this.term(agent, thread.id, 'error', ev.text);
         break;
       case 'done':
         live.gotDone = true;
+        if (live.endInput) live.endInput();
         if (ev.sessionId) thread.sessions[agent.id] = ev.sessionId;
         if (ev.usage) live.usage = { input: ev.usage.input || live.usage.input, output: ev.usage.output || live.usage.output, cost: ev.cost || 0 };
-        if (ev.isError) live.doneError = ev.errorText || 'The agent reported an error.';
+        if (ev.isError) live.doneError = friendlyError(ev.errorText) || ev.errorText || 'The agent reported an error.';
         break;
     }
     this.pushStatusSoon();
