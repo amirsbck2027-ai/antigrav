@@ -390,10 +390,10 @@ function webProvider(id, label, site, strengths, hint) {
 }
 const geminiWeb = webProvider('gemini-web', 'Gemini app', 'gemini',
   'research, writing, ideas, long documents and second opinions (web chat, cannot open or edit files)',
-  'Open Web apps and sign in to Gemini with this Google account.');
+  'Choose Sign in. A small window opens once for your Google account.');
 const chatgptWeb = webProvider('chatgpt-web', 'ChatGPT app', 'chatgpt',
   'writing, research, ideas, explanations and reviews (web chat, cannot open or edit files)',
-  'Open Web apps and sign in to ChatGPT with this account.');
+  'Choose Sign in. A small window opens once for your OpenAI account.');
 
 const PROVIDERS = { claude, codex, antigravity, gemini, 'gemini-web': geminiWeb, 'chatgpt-web': chatgptWeb, custom };
 

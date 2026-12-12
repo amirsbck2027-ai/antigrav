@@ -130,6 +130,8 @@ class Hub extends EventEmitter {
         state, task: l.task || '', threadId: l.threadId || null, startedAt: l.startedAt || null,
         lastLine: l.lastLine || '', touched: (l.touched || []).slice(-10), lastError: l.lastError || '',
         usage: u,
+        // Web chats: true / false once the page was looked at, null before that.
+        signedIn: this.web && this.web.signed && a.id in this.web.signed ? !!this.web.signed[a.id] : null,
       };
     });
   }
@@ -391,12 +393,13 @@ class Hub extends EventEmitter {
           live.lastLine = short(t.trim().split('\n').pop(), 140);
           if (!pushTimer) pushTimer = setTimeout(() => { pushTimer = null; this.emit('msg', { threadId: thread.id, msg }); this.pushStatusSoon(); }, 120);
         },
-        onStatus: (s) => { live.lastLine = s; this.pushStatusSoon(); },
+        onStatus: (s) => { live.lastLine = s; msg.note = s; this.emit('msg', { threadId: thread.id, msg }); this.pushStatusSoon(); },
       });
     } catch (e) {
       r = { error: e.message || String(e) };
     }
     clearTimeout(pushTimer);
+    delete msg.note;
     if (r.text != null) msg.text = r.text;
     if (r.url) thread.sessions[agent.id] = r.url;
     if (r.sent) this.usage.notePrompt(agent);
@@ -517,7 +520,7 @@ class Hub extends EventEmitter {
       const lim = this.usage.data.limits[agent.id];
       if (lim && (lim.source === 'error' || lim.source === 'web')) this.usage.clearLimit(agent.id);
       this.brain.log(agent.name, `finished: ${short((text || '').replace(/\s+/g, ' '), 160) || '(no text)'}`);
-      this.live[agent.id] = { state: 'idle', lastLine: short((text || '').split('\n').pop(), 140) };
+      this.live[agent.id] = { state: 'idle', lastLine: short((text || '').split('\n').filter((l) => l.trim() && !/^\s*(```|BRAIN:)/.test(l)).pop() || '', 140) };
     }
     this.term(agent, thread.id, err ? 'error' : 'info', err || `Finished in ${Math.max(1, Math.round(msg.ms / 1000))}s`);
     thread.updated = Date.now();

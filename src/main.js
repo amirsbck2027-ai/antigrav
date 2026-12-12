@@ -209,24 +209,12 @@ function registerIpc() {
     if (!a || !getProvider(a.provider).web) throw new Error('That is not a web chat account.');
     return a;
   };
-  h('web:show', ({ id, bounds }) => web.show(webAgent(id), bounds));
-  h('web:hide', () => (web.hide(), { ok: true }));
-  h('web:nav', ({ id, action, url }) => web.nav(webAgent(id), action, url));
-  h('web:paste', ({ id, text }) => web.paste(webAgent(id), String(text || '')));
-  h('web:pasteBrain', (id) => {
-    const a = webAgent(id);
-    return web.paste(a, brain.context({ agent: a, others: hub.othersWorking(a.id) }) + '\n\n=== MY QUESTION ===\n');
+  h('web:signIn', async (id) => {
+    const r = await web.signIn(webAgent(id));
+    hub.pushStatus();
+    return r;
   });
-  h('web:saveReply', async (id) => {
-    const a = webAgent(id);
-    const r = await web.lastReply(a);
-    if (!r.text) return { error: 'No reply on the page yet.' };
-    const title = `${a.name} ${new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.')}`;
-    brain.write(`pages/${title}.md`, `# ${title}\n\nFrom [[${a.name}]] · ${r.url}\n\n${r.text}\n`);
-    brain.log(a.name, `saved a web reply to [[${title}]]`);
-    send('push:brain');
-    return { name: `pages/${title}.md` };
-  });
+  h('web:openExternal', ({ id, url }) => web.openExternal(webAgent(id), url));
   h('web:signOut', (id) => web.signOut(webAgent(id)));
 
   // ---- models ----
@@ -286,7 +274,7 @@ function registerIpc() {
   h('agent:login', (id) => {
     const a = config.agents.find((x) => x.id === id);
     const p = getProvider(a.provider);
-    if (p.web) return { web: true };
+    if (p.web) { web.signIn(a).then(() => hub.pushStatus()); return { web: true }; }
     if (!p.loginCommand) return { error: 'This provider has no sign-in step.' };
     const profileDir = path.join(dataDir(), 'profiles', a.id);
     fs.mkdirSync(profileDir, { recursive: true });
@@ -304,7 +292,7 @@ function registerIpc() {
   h('agent:check', (id) => new Promise((resolve) => {
     const a = config.agents.find((x) => x.id === id);
     const p = getProvider(a.provider);
-    if (p.web) return resolve({ ok: true, text: `${p.label}: nothing to install. Sign in on the Web apps screen.` });
+    if (p.web) return web.check(a).then(resolve, (e) => resolve({ ok: false, text: e.message }));
     const cli = resolveCli(p, a);
     const profileDir = path.join(dataDir(), 'profiles', a.id);
     fs.mkdirSync(profileDir, { recursive: true });
@@ -467,9 +455,13 @@ app.whenReady().then(() => {
   web = new WebApps({
     getWin: () => win,
     onPrompt: (id) => { const a = config.agents.find((x) => x.id === id); if (a) { usage.notePrompt(a); hub.pushStatus(); } },
+    onSignedIn: (id) => { send('push:web', { id, signedIn: true }); hub.pushStatus(); },
   });
-  web.onNav = (s) => send('push:web', s);
   hub.web = web;
+  // Open the web chats in the background, so the first message is quick and sign-in state shows.
+  setTimeout(() => {
+    for (const a of config.agents.filter((x) => getProvider(x.provider).web)) web.look(a, 20000).then(() => hub.pushStatus(), () => {});
+  }, 4000);
   win.webContents.once('did-finish-load', setupUpdates);
   // Usage windows roll over time, so refresh the numbers now and then.
   setInterval(() => hub.pushStatus(), 30000);

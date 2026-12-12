@@ -1,10 +1,10 @@
-// Gemini and ChatGPT web chats inside Hivemind.
-// Each web account gets its own browser session (cookies kept on disk), so two Google or two
-// OpenAI accounts never mix. The same page is shown on the Web apps screen and is also typed
-// into by Hivemind when that account gets a chat turn or a team task.
+// Gemini and ChatGPT web chats, used from Hivemind's own chat box.
+// Each web account gets its own hidden browser session (cookies kept on disk), so two Google or
+// two OpenAI accounts never mix. The page is never shown in the app: Hivemind types the prompt
+// into it and reads the answer back. Only the sign-in step opens a small window with the site.
 // Sites change their pages often. All selectors live in SITES so they are easy to fix.
 
-const { WebContentsView, session, shell } = require('electron');
+const { BaseWindow, WebContentsView, session, shell } = require('electron');
 
 const SITES = {
   gemini: {
@@ -111,13 +111,14 @@ function chromeUA(ua) {
 }
 
 class WebApps {
-  constructor({ getWin, getAgents, onPrompt }) {
-    this.getWin = getWin;
-    this.getAgents = getAgents;
+  constructor({ getWin, onPrompt, onSignedIn } = {}) {
+    this.getWin = getWin || (() => null);
     this.onPrompt = onPrompt || (() => {});
-    this.views = new Map(); // agentId -> { view, site, agent }
-    this.shown = null;
-    this.runs = new Map(); // agentId -> { stop }
+    this.onSignedIn = onSignedIn || (() => {});
+    this.views = new Map(); // agentId -> { view, site }
+    this.logins = new Map(); // agentId -> sign-in window
+    this.signed = {}; // agentId -> true / false, from the last look at the page
+    this.runs = new Map(); // agentId -> { stopped }
   }
 
   siteOf(agent) {
@@ -151,81 +152,119 @@ class WebApps {
       const m = typeof message === 'string' ? message : e && e.message;
       if (m === SENT_TAG && !this.runs.has(agent.id)) this.onPrompt(agent.id);
     });
-    const sendNav = () => this.navState(agent.id);
-    wc.on('did-navigate', sendNav);
-    wc.on('did-navigate-in-page', sendNav);
-    wc.on('page-title-updated', sendNav);
     wc.loadURL(site.home).catch(() => {});
     v = { view, site, agentId: agent.id };
     this.views.set(agent.id, v);
+    this.park(v);
     return v;
   }
 
-  navState(id) {
-    const v = this.views.get(id);
-    if (!v || v.view.webContents.isDestroyed()) return null;
-    const wc = v.view.webContents;
-    const s = { id, url: wc.getURL(), title: wc.getTitle(), canBack: wc.navigationHistory ? wc.navigationHistory.canGoBack() : wc.canGoBack(), canForward: wc.navigationHistory ? wc.navigationHistory.canGoForward() : wc.canGoForward(), loading: wc.isLoading() };
-    if (this.onNav) this.onNav(s);
-    return s;
-  }
-
-  // ---------- showing the page on the Web apps screen ----------
-  show(agent, bounds) {
+  // Keep the hidden page in the main window but far off screen, so the site still thinks it is
+  // visible and keeps drawing and streaming. Nobody sees it.
+  park(v) {
     const win = this.getWin();
-    if (!win || win.isDestroyed()) return;
-    const v = this.get(agent);
-    if (this.shown && this.shown !== agent.id) this.hide();
-    const r = { x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.max(1, Math.round(bounds.width)), height: Math.max(1, Math.round(bounds.height)) };
-    if (this.shown !== agent.id) win.contentView.addChildView(v.view);
-    v.view.setBounds(r);
-    this.shown = agent.id;
-    return this.navState(agent.id);
-  }
-
-  hide() {
-    const win = this.getWin();
-    const v = this.shown && this.views.get(this.shown);
-    if (v && win && !win.isDestroyed()) { try { win.contentView.removeChildView(v.view); } catch {} }
-    this.shown = null;
-  }
-
-  nav(agent, action, url) {
-    const v = this.get(agent);
-    const wc = v.view.webContents;
-    const h = wc.navigationHistory || wc;
-    if (action === 'back' && h.canGoBack()) h.goBack();
-    else if (action === 'forward' && h.canGoForward()) h.goForward();
-    else if (action === 'reload') wc.reload();
-    else if (action === 'home') wc.loadURL(v.site.home).catch(() => {});
-    else if (action === 'open' && url) wc.loadURL(url).catch(() => {});
-    else if (action === 'external') shell.openExternal(wc.getURL());
-    return this.navState(agent.id);
+    if (!win || win.isDestroyed() || v.view.webContents.isDestroyed() || this.views.get(v.agentId) !== v) return;
+    try {
+      win.contentView.addChildView(v.view, 0);
+      v.view.setBounds({ x: -6000, y: 0, width: 1200, height: 900 });
+    } catch {}
   }
 
   async exec(wc, code) {
     return wc.executeJavaScript(`${PAGE_LIB}; (${code})`, true);
   }
 
-  // Put text into the page's message box without sending it.
-  async paste(agent, text) {
+  // Read the page: is the message box there, and is someone signed in?
+  async look(agent, waitMs = 0) {
     const v = this.get(agent);
     const wc = v.view.webContents;
-    const ok = await this.exec(wc, `window.__hive.focus(${JSON.stringify(v.site)})`).catch(() => false);
-    if (!ok) throw new Error(`Could not find the ${v.site.name} message box. Sign in first.`);
-    await wc.insertText(text);
-    return { ok: true };
+    const S = JSON.stringify(v.site);
+    await this.waitLoaded(wc);
+    const end = Date.now() + waitMs;
+    let st = null;
+    for (;;) {
+      st = await this.exec(wc, `window.__hive.state(${S})`).catch(() => null);
+      if ((st && st.hasInput) || v.site.loginRe.test(wc.getURL()) || Date.now() >= end) break;
+      await sleep(400);
+    }
+    const login = v.site.loginRe.test(wc.getURL());
+    const r = { ready: !!(st && st.hasInput) && !login, guest: !!(st && st.signIn), url: wc.getURL() };
+    this.signed[agent.id] = r.ready && !r.guest;
+    return r;
   }
 
-  async lastReply(agent) {
+  async check(agent) {
+    const site = this.siteOf(agent);
+    const r = await this.look(agent, 20000);
+    if (!r.ready) return { ok: false, text: `Not signed in to ${site.name}. Choose Sign in.` };
+    if (r.guest) return { ok: true, text: `${site.name} works without sign-in, with the free limits. Choose Sign in to use your plan.` };
+    return { ok: true, text: `Signed in to ${site.name}. Ready to chat.` };
+  }
+
+  // A small window with the real sign-in page. It is the only time the site is shown.
+  // It closes by itself once the account is in. Resolves when the window closes.
+  signIn(agent) {
+    const open = this.logins.get(agent.id);
+    if (open) { if (!open.win.isDestroyed()) { open.win.show(); open.win.focus(); } return open.done; }
     const v = this.get(agent);
-    const st = await this.exec(v.view.webContents, `window.__hive.state(${JSON.stringify(v.site)})`).catch(() => null);
-    return { text: (st && st.text) || '', url: v.view.webContents.getURL(), title: v.view.webContents.getTitle() };
+    const site = v.site;
+    const wc = v.view.webContents;
+    const win = new BaseWindow({
+      width: 1040, height: 780, minWidth: 420, minHeight: 520,
+      title: `Sign in to ${site.name} · ${agent.name}`, autoHideMenuBar: true, backgroundColor: '#15161a',
+    });
+    const main = this.getWin();
+    try { if (main && !main.isDestroyed()) main.contentView.removeChildView(v.view); } catch {}
+    win.contentView.addChildView(v.view);
+    const fit = () => { const [width, height] = win.getContentSize(); v.view.setBounds({ x: 0, y: 0, width, height }); };
+    fit();
+    win.on('resize', fit);
+    if (!this.runs.has(agent.id) && (!wc.getURL() || site.chatRe.test(wc.getURL()))) wc.loadURL(site.home).catch(() => {});
+    // Known to be signed out: close as soon as the account is in.
+    let wasOut = this.signed[agent.id] === false ? true : null;
+    let busy = false;
+    const iv = setInterval(async () => {
+      if (busy || win.isDestroyed()) return;
+      busy = true;
+      try {
+        const r = await this.look(agent);
+        const inNow = r.ready && !r.guest;
+        if (wasOut === null) wasOut = !inNow;
+        else if (inNow && wasOut) {
+          wasOut = false;
+          this.onSignedIn(agent.id);
+          setTimeout(() => { if (!win.isDestroyed()) win.close(); }, 1200);
+        }
+      } catch {} finally { busy = false; }
+    }, 1500);
+    let finish;
+    const done = new Promise((r) => (finish = r));
+    win.on('close', () => {
+      clearInterval(iv);
+      try { win.contentView.removeChildView(v.view); } catch {}
+      this.park(v);
+    });
+    win.on('closed', () => {
+      this.logins.delete(agent.id);
+      finish({ signedIn: !!this.signed[agent.id] });
+    });
+    this.logins.set(agent.id, { win, done });
+    return done;
+  }
+
+  // Open a chat (or the site) in the normal browser.
+  openExternal(agent, url) {
+    const site = this.siteOf(agent);
+    shell.openExternal(url && site.chatRe.test(url) ? url : site.home);
+    return { ok: true };
   }
 
   forget(agentId) {
     const v = this.views.get(agentId);
-    if (this.shown === agentId) this.hide();
+    const l = this.logins.get(agentId);
+    if (l && !l.win.isDestroyed()) l.win.close();
+    const main = this.getWin();
+    try { if (v && main && !main.isDestroyed()) main.contentView.removeChildView(v.view); } catch {}
     if (v && !v.view.webContents.isDestroyed()) v.view.webContents.close();
     this.views.delete(agentId);
   }
@@ -263,16 +302,30 @@ class WebApps {
       }
       await this.waitLoaded(wc);
       // Wait for the message box (pages load in steps).
-      let st = null;
-      const end = Date.now() + 25000;
-      while (Date.now() < end) {
-        st = await this.exec(wc, `window.__hive.state(${S})`).catch(() => null);
-        if (st && st.hasInput) break;
-        if (site.loginRe.test(wc.getURL())) break;
-        await sleep(400);
+      const ready = async (ms) => {
+        const end = Date.now() + ms;
+        let st = null;
+        for (;;) {
+          st = await this.exec(wc, `window.__hive.state(${S})`).catch(() => null);
+          if ((st && st.hasInput) || site.loginRe.test(wc.getURL()) || Date.now() >= end || job.stopped) break;
+          await sleep(400);
+        }
+        return st && st.hasInput && !site.loginRe.test(wc.getURL()) ? st : null;
+      };
+      let st = await ready(25000);
+      if (!st && !job.stopped) {
+        // Not signed in: show the sign-in window, wait for it, then carry on with the same prompt.
+        this.signed[agent.id] = false;
+        onStatus(`sign in to ${site.name} in the window that opened…`);
+        await this.signIn(agent);
+        if (job.stopped) return { error: 'Stopped by you.' };
+        await wc.loadURL(target).catch(() => {});
+        await this.waitLoaded(wc);
+        st = await ready(25000);
       }
-      if (!st || !st.hasInput || site.loginRe.test(wc.getURL())) {
-        return { error: `Not signed in to ${site.name}. Open Web apps, pick ${agent.name}, and sign in.` };
+      if (!st) {
+        this.signed[agent.id] = false;
+        return { error: `Not signed in to ${site.name}. Choose Sign in on ${agent.name}, then send again.` };
       }
       if (job.stopped) return { error: 'Stopped by you.' };
       const before = st.count;
@@ -311,12 +364,11 @@ class WebApps {
         if (seen && !s.busy && same >= 3 && last) break;
         if (!seen && !s.busy && Date.now() - sentAt > 120000) break;
       }
-      if (!seen) return { url: wc.getURL(), sent: true, error: `${site.name} did not answer. Open Web apps to see the page.` };
+      if (!seen) return { url: wc.getURL(), sent: true, error: `${site.name} did not answer. Try again, or open this chat in your browser.` };
       return { text: last, url: wc.getURL(), sent: true };
     } finally {
       this.runs.delete(agent.id);
       wc.executeJavaScript('window.__hiveAuto = false').catch(() => {});
-      this.navState(agent.id);
     }
   }
 }

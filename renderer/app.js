@@ -127,12 +127,10 @@ $('#newChat').onclick = () => newChat();
 
 function renderSide() {
   const working = S.agents.filter((a) => a.state === 'working').length;
-  const webCount = S.agents.filter((a) => isWeb(a)).length;
   const nav = [
     ['overview', 'overview', 'Overview', working ? `${working} working` : '', !!working],
     ['terminal', 'terminal', 'Terminal', '', false],
     ['brain', 'brain', 'Brain', '', false],
-    ['web', 'globe', 'Web apps', webCount ? String(webCount) : '', false],
     ['accounts', 'accounts', 'Accounts', S.agents.length ? String(S.agents.length) : '', false],
     ['settings', 'gear', 'Settings', '', false],
   ];
@@ -260,8 +258,7 @@ function render() {
   main().onchange = null;
   closeMenu();
   renderSide();
-  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts, web: renderWeb, settings: renderSettings }[S.view] || renderOverview)();
-  webSync();
+  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts, settings: renderSettings }[S.view] || renderOverview)();
 }
 
 // Plays the page-enter animation only when the page itself changes, not on live refresh.
@@ -408,8 +405,8 @@ function cardInner(a) {
       <div>${meter('Last 7 days', a.usage.d7)}${a.usage.d7.cost ? `<div class="limit-note ok">$${a.usage.d7.cost.toFixed(2)} est.</div>` : ''}</div></div>
       ${a.usage.plan && a.usage.plan.error ? `<div class="plan-err">${icon('alert', 13)}<span>Plan limits: ${esc(a.usage.plan.error)}</span></div>` : ''}`}
     <div class="card-foot">
-      <span class="t">${isWeb(a) ? `${provLabel(a.provider)} · web chat` : `${a.usage.h5.runs} ${a.usage.h5.runs === 1 ? 'run' : 'runs'} · ${fmtTok(a.usage.h5.tokens)} tokens in 5h`}</span><span class="grow"></span>
-      ${isWeb(a) ? `<button class="icon-btn" data-webopen="${a.id}" title="Open the ${esc(provLabel(a.provider))} page">${icon('globe', 14)}</button>` : ''}
+      <span class="t">${isWeb(a) ? `${provLabel(a.provider)} · ${a.signedIn === false ? 'not signed in' : 'chat here'}` : `${a.usage.h5.runs} ${a.usage.h5.runs === 1 ? 'run' : 'runs'} · ${fmtTok(a.usage.h5.tokens)} tokens in 5h`}</span><span class="grow"></span>
+      ${isWeb(a) && a.signedIn === false ? `<button class="btn sm" data-websign="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
       ${a.state === 'working' ? `<button class="icon-btn" data-stop="${a.id}" title="Stop">${icon('stop', 14)}</button>` : ''}
       ${a.threadId ? `<button class="btn sm ghost" data-open="${a.threadId}">${icon('chat', 14)}Open chat</button>` : `<button class="btn sm ghost" data-chat="${a.id}">${icon('chat', 14)}New chat</button>`}
       <button class="icon-btn" data-more="${a.id}" title="More">${icon('more', 15)}</button></div>`;
@@ -486,7 +483,7 @@ function renderOverview() {
     if (t.dataset.chat) newChat(t.dataset.chat);
     if (t.dataset.stop) call('agent:stop', t.dataset.stop);
     if (t.dataset.more) agentMenu(t, t.dataset.more);
-    if (t.dataset.webopen) openWeb(t.dataset.webopen);
+    if (t.dataset.websign) webSignIn(t.dataset.websign);
   };
   if (enterIfNew('overview')) countUp(main());
 }
@@ -515,10 +512,14 @@ function agentMenu(anchor, id) {
   const a = agentById(id);
   if (isWeb(a)) {
     return openMenu(anchor, [
-      { lead: icon('globe'), html: `Open ${esc(provLabel(a.provider))}`, sub: 'Sign in or chat in the real page', run: () => openWeb(id) },
+      { lead: icon('chat'), html: 'New chat', run: () => newChat(id) },
+      { lead: icon('login'), html: a.signedIn ? 'Switch account' : 'Sign in', sub: 'Opens a small sign-in window', run: () => webSignIn(id) },
+      { lead: icon('check'), html: 'Check connection', run: async () => { const r = await call('agent:check', id); toast(r.text); } },
+      { lead: icon('external'), html: `Open ${esc(provLabel(a.provider))} in browser`, run: () => call('web:openExternal', { id }) },
       ...(a.state === 'limited' ? [{ lead: icon('refresh'), html: 'Clear limit flag', run: () => call('agent:clearLimit', id) }] : []),
       'sep',
       { lead: icon('edit'), html: 'Edit account', run: () => editAgent(cfgAgent(id)) },
+      { lead: icon('x'), html: '<span class="bad-t">Sign out</span>', sub: 'Clears this account\'s cookies', run: () => webSignOut(id) },
     ]);
   }
   openMenu(anchor, [
@@ -636,7 +637,7 @@ function msgHtml(m) {
     ${m.thinking ? `<div class="steps"><details class="step"><summary><span class="chev">${icon('right', 12)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
     ${m.steps.length ? `<div class="steps">${m.steps.map((s) => stepHtml(s, running)).join('')}</div>` : ''}
     ${m.text ? `<div class="body ${running ? 'streaming' : ''}">${md(m.text)}</div>` : ''}
-    ${running ? `<div class="working-line"><span class="orb"></span><span class="shimmer">${m.text ? 'Writing' : m.steps.length ? 'Working' : 'Reading the brain'}</span><span class="secs" data-since="${m.t}">${ago(m.t)}</span></div>` : ''}
+    ${running ? `<div class="working-line"><span class="orb"></span><span class="shimmer">${m.text ? 'Writing' : m.note ? esc(m.note.charAt(0).toUpperCase() + m.note.slice(1)) : m.steps.length ? 'Working' : 'Reading the brain'}</span><span class="secs" data-since="${m.t}">${ago(m.t)}</span></div>` : ''}
     ${m.brain && m.brain.length ? `<div class="saved">${m.brain.map((b) => `<div class="s">${icon('brain', 14)}<span><b>${KIND[b.kind] || b.kind}</b> saved to brain · ${esc(b.text.slice(0, 120))}</span></div>`).join('')}</div>` : ''}
     ${m.error ? errHtml(m) : ''}
     ${!running && !m.error && (secs || tok) ? `<div class="a-foot">${[secs, tok].filter(Boolean).join(' · ')}</div>` : ''}
@@ -693,7 +694,7 @@ function teamBtnHtml(t) {
 function modelLabel() {
   const a = cfgAgent(S.pick) || {};
   const m = modelSel();
-  if (isWeb(a)) return `${icon('globe', 14)}<span>${esc(provLabel(a.provider))}</span>`;
+  if (isWeb(a)) return `${icon('globe', 14)}<span>${esc(provLabel(a.provider))}${(agentById(a.id) || {}).signedIn === false ? ' · sign in' : ''}</span>`;
   const name = m.model || a.model || 'Default model';
   const eff = m.effort ? ` · ${m.effort === 'high' && a.provider === 'claude' ? 'think hard' : m.effort}` : '';
   return `${icon('cpu', 14)}<span>${esc(name)}${esc(eff)}</span>`;
@@ -790,7 +791,7 @@ function composerHtml(t) {
   const a = agentById(S.pick);
   const team = isTeam(t);
   const busyHere = team ? teamRunning(t) : a && a.state === 'working' && a.threadId === t.id;
-  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Ask ${a.name} anything. It answers in the real ${provLabel(a.provider)}.` : `Ask ${a ? a.name : 'an account'} anything. Type / for skills and commands.`;
+  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Message ${a.name} (${provLabel(a.provider)})…` : `Ask ${a ? a.name : 'an account'} anything. Type / for skills and commands.`;
   return `<div class="composer ${busyHere ? 'busy' : ''} ${team ? 'team' : ''}" id="composer">
     <span class="c-sweep"></span><div class="slash-pop" id="slashPop"></div>
     ${team && busyHere ? teamStrip(t) : ''}
@@ -984,7 +985,15 @@ S.models = {};
 async function modelMenu(btn) {
   const a = cfgAgent(S.pick);
   if (!a) return;
-  if (isWeb(a)) return openWeb(a.id);
+  if (isWeb(a)) {
+    const st = agentById(a.id) || {};
+    return openMenu(btn, [
+      { html: `${esc(provLabel(a.provider))} chat`, sub: 'Uses the model last picked on the site', info: true, run() {} },
+      'sep',
+      { lead: icon('login'), html: st.signedIn ? 'Switch account' : 'Sign in', sub: 'Opens a small sign-in window', run: () => webSignIn(a.id) },
+      { lead: icon('external'), html: 'Open this chat in browser', run: () => call('web:openExternal', { id: a.id, url: (S.thread && S.thread.sessions && S.thread.sessions[a.id]) || '' }) },
+    ]);
+  }
   const p = S.providers.find((x) => x.id === a.provider) || {};
   const m = modelSel();
   let list = p.models || [];
@@ -1635,7 +1644,7 @@ function renderAccounts() {
         <td><div class="row-actions">
           <button class="btn sm ghost" data-check="${a.id}">Test</button>
           ${a.provider !== 'custom' && !isWeb(a) ? `<button class="btn sm ghost" data-abil="${a.id}" title="Skills, commands, MCP servers">${icon('sparkle', 13)}Skills</button>` : ''}
-          ${isWeb(a) ? `<button class="btn sm" data-webopen="${a.id}">${icon('globe', 14)}Open</button>` : a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
+          ${isWeb(a) ? `<button class="btn sm" data-websign="${a.id}">${icon('login', 14)}Sign in</button>` : a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
           <button class="icon-btn" data-edit="${a.id}" title="Edit">${icon('edit', 14)}</button>
           <button class="icon-btn" data-del="${a.id}" title="Remove">${icon('trash', 14)}</button></div></td></tr>`;
       }).join('')}</tbody></table></div>` : '<div class="panel"><div class="empty-state"><h2>No accounts yet</h2><p>Add one to get started.</p></div></div>'}
@@ -1649,7 +1658,7 @@ function renderAccounts() {
     if (!b) return;
     if (b.dataset.themePick) setTheme(b.dataset.themePick);
     if (b.dataset.abil) showAbilities(b.dataset.abil);
-    if (b.dataset.webopen) openWeb(b.dataset.webopen);
+    if (b.dataset.websign) webSignIn(b.dataset.websign);
     if (b.dataset.edit) editAgent(cfgAgent(b.dataset.edit));
     if (b.dataset.del && await confirmBox('Remove this account?', 'Its sign-in folder stays on disk, so you can add it back later.', 'Remove')) {
       await call('agent:delete', b.dataset.del);
@@ -1751,121 +1760,27 @@ function editAgent(a, kind) {
       if (i >= 0) S.config.agents[i] = saved; else S.config.agents.push(saved);
       closeModal();
       const web = /-web$/.test(saved.provider);
-      toast(isNew ? (web ? `${saved.name} added. Sign in on the page.` : `${saved.name} added. Choose Sign in to connect it.`) : 'Saved.');
-      if (isNew && web) { await new Promise((r) => setTimeout(r, 150)); return openWeb(saved.id); }
+      toast(isNew ? (web ? `${saved.name} added. Sign in in the window that opens.` : `${saved.name} added. Choose Sign in to connect it.`) : 'Saved.');
+      if (isNew && web) { S.pick = saved.id; render(); return webSignIn(saved.id, true); }
       render();
     };
   });
 }
 
-// ---------- web apps (Gemini app, ChatGPT app) ----------
-// The real page is a native view laid over #webFrame by the main process. Menus and dialogs
-// are drawn by this page, so the view hides while one is open.
-S.webId = null; S.webNav = {}; S.webShown = false;
-function overlayOpen() {
-  return $('#menu').classList.contains('show') || $('#modalBack').classList.contains('show') || $('#palBack').classList.contains('show');
+// ---------- web chats (Gemini app, ChatGPT app) ----------
+// The site is never shown in the app. You chat here; Hivemind types into a hidden page.
+// Sign-in is the one step that opens the real site, in its own small window.
+async function webSignIn(id, quiet) {
+  const a = cfgAgent(id);
+  if (!a) return;
+  if (!quiet) toast(`Sign in to ${provLabel(a.provider)} in the window that opened. It closes by itself.`);
+  const r = await call('web:signIn', id);
+  if (r && r.signedIn) toast(`${a.name} is ready. Chat with it here.`);
 }
-function webSync() {
-  const f = $('#webFrame');
-  const want = S.view === 'web' && S.webId && f && !overlayOpen();
-  if (want) {
-    const r = f.getBoundingClientRect();
-    const key = `${S.webId}:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`;
-    if (S.webShown === key) return;
-    S.webShown = key;
-    hive.call('web:show', { id: S.webId, bounds: { x: r.x, y: r.y, width: r.width, height: r.height } }).then((n) => { if (n && n.id) setWebNav(n); });
-  } else if (S.webShown) {
-    S.webShown = false;
-    hive.call('web:hide');
-  }
-}
-new MutationObserver(() => webSync()).observe($('#menu'), { attributes: true, attributeFilter: ['class'] });
-new MutationObserver(() => webSync()).observe($('#modalBack'), { attributes: true, attributeFilter: ['class'] });
-new MutationObserver(() => webSync()).observe($('#palBack'), { attributes: true, attributeFilter: ['class'] });
-window.addEventListener('resize', () => webSync());
-
-function openWeb(id) {
-  S.webId = id;
-  go('web');
-}
-function setWebNav(n) {
-  S.webNav[n.id] = n;
-  if (S.view !== 'web' || n.id !== S.webId) return;
-  const b = $('#wBack'); const f = $('#wFwd'); const u = $('#wUrl'); const fr = $('#webFrame');
-  if (b) b.disabled = !n.canBack;
-  if (f) f.disabled = !n.canForward;
-  if (u) u.textContent = (n.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
-  if (fr) fr.classList.toggle('loading', !!n.loading);
-}
-
-const WEB_KINDS = [
-  { id: 'gemini-web', name: 'Gemini app', desc: 'gemini.google.com with your Google One AI plan. Uses the chat limits of the Gemini app, not Antigravity.', color: '#8ab4f8' },
-  { id: 'chatgpt-web', name: 'ChatGPT app', desc: 'chatgpt.com with your ChatGPT plan. Normal chat messages, separate from Codex usage.', color: '#8fb996' },
-];
-function addWebAccount(kind) {
-  go('accounts');
-  editAgent(null, kind);
-}
-
-function renderWeb() {
-  const list = S.agents.filter(isWeb);
-  setTop(`<span class="title">Web apps</span><span class="grow"></span>${searchBtn()}`, true);
-  wireTop();
-  if (!list.length) {
-    main().innerHTML = `<div class="page"><div class="page-in narrow">
-      <div class="page-head"><div><h1>Web apps</h1><p>Use the normal Gemini and ChatGPT chats with the plans you already have. They join chats and teams like any other account.</p></div></div>
-      <div class="web-kinds stagger">${WEB_KINDS.map((k, i) => `<button class="web-kind" data-addweb="${k.id}" style="--i:${i}"><span class="wk-ic" style="color:${k.color};background:color-mix(in srgb, ${k.color} 14%, transparent)">${icon('globe', 20)}</span>
-        <span class="wk-t"><b>${k.name}</b><span>${k.desc}</span></span><span class="btn sm">${icon('plus', 13)}Add</span></button>`).join('')}</div>
-      <div class="notice">Each web account keeps its own sign-in, so you can add several Google or OpenAI accounts. Hivemind types into the real page for you and reads the answer back, so the plan limits are the same as in your browser. Web chats cannot open or change files, so in a team they get writing, research and review work.</div>
-    </div></div>`;
-    main().onclick = (e) => { const b = e.target.closest('[data-addweb]'); if (b) addWebAccount(b.dataset.addweb); };
-    enterIfNew('web-empty');
-    return;
-  }
-  if (!list.some((a) => a.id === S.webId)) S.webId = list[0].id;
-  const a = agentById(S.webId);
-  const n = S.webNav[a.id] || {};
-  main().innerHTML = `<div class="web">
-    <div class="web-bar">
-      <div class="web-tabs">${list.map((x) => `<button class="web-tab ${x.id === a.id ? 'on' : ''}" data-wtab="${x.id}">${avatar(x, 'xs')}<span>${esc(x.name)}</span>${x.state === 'working' ? '<span class="busy"></span>' : ''}</button>`).join('')}
-        <button class="web-tab add" id="wAdd" title="Add a web account">${icon('plus', 13)}</button></div>
-      <span class="grow"></span>
-    </div>
-    <div class="web-tools">
-      <button class="icon-btn" id="wBack" title="Back" ${n.canBack ? '' : 'disabled'}>${icon('back', 15)}</button>
-      <button class="icon-btn" id="wFwd" title="Forward" ${n.canForward ? '' : 'disabled'}>${icon('forward', 15)}</button>
-      <button class="icon-btn" id="wReload" title="Reload">${icon('refresh', 14)}</button>
-      <button class="icon-btn" id="wHome" title="New chat on this site">${icon('home', 14)}</button>
-      <div class="web-url"><span class="lock">${icon('shield', 12)}</span><span id="wUrl">${esc((n.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '') || 'loading…')}</span></div>
-      <button class="btn sm ghost" id="wBrain" title="Put the shared brain into the message box, then type your question">${icon('brain', 14)}Add brain context</button>
-      <button class="btn sm ghost" id="wSave" title="Save the last answer on the page as a brain note">${icon('save', 14)}Save reply</button>
-      <button class="icon-btn" id="wMore" title="More">${icon('more', 15)}</button>
-    </div>
-    <div class="web-frame ${n.loading !== false ? 'loading' : ''}" id="webFrame"><div class="wf-hint"><span class="mini-spin"></span>Loading ${esc(provLabel(a.provider))}…</div></div>
-  </div>`;
-  enterIfNew('web');
-  const id = a.id;
-  const navTo = (action) => hive.call('web:nav', { id, action }).then((r) => r && r.id && setWebNav(r));
-  $('#wBack').onclick = () => navTo('back');
-  $('#wFwd').onclick = () => navTo('forward');
-  $('#wReload').onclick = () => navTo('reload');
-  $('#wHome').onclick = () => navTo('home');
-  $('#wAdd').onclick = () => openMenu($('#wAdd'), WEB_KINDS.map((k) => ({ lead: icon('globe'), html: `Add ${k.name}`, run: () => addWebAccount(k.id) })));
-  $('#wBrain').onclick = async () => { await call('web:pasteBrain', id); toast('Brain context added. Type your question and send.'); };
-  $('#wSave').onclick = async () => { const r = await call('web:saveReply', id); toast('Saved to the brain.'); S.lastSaved = r.name; };
-  $('#wMore').onclick = () => openMenu($('#wMore'), [
-    { lead: icon('external'), html: 'Open in browser', run: () => navTo('external') },
-    { lead: icon('chat'), html: 'New Hivemind chat with this account', run: () => newChat(id) },
-    { lead: icon('edit'), html: 'Edit account', sub: 'Name, daily prompt limit', run: () => editAgent(cfgAgent(id)) },
-    'sep',
-    { lead: icon('login'), html: '<span class="bad-t">Sign out</span>', sub: 'Clears this account\'s cookies', run: async () => { if (await confirmBox('Sign out of this web account?', 'Its cookies and saved site data are removed from Hivemind.', 'Sign out')) { await call('web:signOut', id); S.webShown = false; renderWeb(); } } },
-  ]);
-  main().onclick = (e) => { const t = e.target.closest('[data-wtab]'); if (t && t.dataset.wtab !== S.webId) { S.webId = t.dataset.wtab; S.webShown = false; renderWeb(); } };
-  S.webShown = false;
-  requestAnimationFrame(webSync);
-  if (S.webRO) S.webRO.disconnect();
-  S.webRO = new ResizeObserver(() => webSync());
-  S.webRO.observe($('#webFrame'));
+async function webSignOut(id) {
+  if (!(await confirmBox('Sign out of this web account?', 'Its cookies and saved site data are removed from Hivemind.', 'Sign out'))) return;
+  await call('web:signOut', id);
+  toast('Signed out.');
 }
 
 // ---------- settings ----------
@@ -1888,7 +1803,7 @@ function renderSettings() {
   setTop(`<span class="grow"></span>${searchBtn()}`);
   wireTop();
   const theme = document.documentElement.dataset.theme;
-  const keys = [['New chat', `${MOD} N`], ['New team chat', `${MOD} ⇧ N`], ['Search and commands', `${MOD} K`], ['Overview, Terminal, Brain, Web apps, Accounts', `${MOD} 1 – 5`], ['Settings', `${MOD} ,`], ['Send message', setting('sendKey') === 'mod-enter' ? `${MOD} Enter` : 'Enter'], ['New line', setting('sendKey') === 'mod-enter' ? 'Enter' : '⇧ Enter'], ['Close a dialog', 'Esc']];
+  const keys = [['New chat', `${MOD} N`], ['New team chat', `${MOD} ⇧ N`], ['Search and commands', `${MOD} K`], ['Overview, Terminal, Brain, Accounts', `${MOD} 1 – 4`], ['Settings', `${MOD} ,`], ['Send message', setting('sendKey') === 'mod-enter' ? `${MOD} Enter` : 'Enter'], ['New line', setting('sendKey') === 'mod-enter' ? 'Enter' : '⇧ Enter'], ['Close a dialog', 'Esc']];
   main().innerHTML = `<div class="page settings"><div class="page-in">
     <div class="page-head"><div><h1>Settings</h1><p>How Hivemind looks, behaves and watches your plans.</p></div></div>
     <div class="set-wrap">
@@ -2011,7 +1926,6 @@ function paletteItems() {
     { g: 'Go to', ic: 'overview', t: 'Overview', k: `${MOD} 1`, run: () => go('overview') },
     { g: 'Go to', ic: 'terminal', t: 'Terminal', k: `${MOD} 2`, run: () => go('terminal') },
     { g: 'Go to', ic: 'brain', t: 'Brain', k: `${MOD} 3`, run: () => go('brain') },
-    { g: 'Go to', ic: 'globe', t: 'Web apps', hint: 'Gemini and ChatGPT chats', k: `${MOD} 4`, run: () => go('web') },
     { g: 'Go to', ic: 'accounts', t: 'Accounts', k: `${MOD} 5`, run: () => go('accounts') },
     { g: 'Go to', ic: 'gear', t: 'Settings', k: `${MOD} ,`, run: () => go('settings') },
     ...S.agents.map((a) => ({ g: 'Chat with', ic: 'chat', t: a.name, hint: `${provLabel(a.provider)} · ${STATE_LABEL[a.state]}`, run: () => newChat(a.id) })),
@@ -2071,7 +1985,7 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'k' || k === 'p') { e.preventDefault(); $('#palBack').classList.contains('show') ? closePalette() : openPalette(); }
   else if (k === 'n') { e.preventDefault(); newChat(null, e.shiftKey); }
-  else if (['1', '2', '3', '4', '5'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'web', 'accounts'][+k - 1]); }
+  else if (['1', '2', '3', '4'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'accounts'][+k - 1]); }
   else if (k === ',') { e.preventDefault(); go('settings'); }
 });
 
@@ -2088,10 +2002,6 @@ hive.on('push:agents', (agents) => {
   if (S.view === 'overview') scheduleOverview();
   if (S.view === 'chat') refreshComposer();
   if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
-  if (S.view === 'web') {
-    const ids = agents.filter(isWeb).map((a) => a.id + a.state + a.name).join();
-    if (ids !== S.webIds) { S.webIds = ids; if (!overlayOpen()) renderWeb(); }
-  }
 });
 hive.on('push:msg', ({ threadId, msg }) => { maybeNotify(threadId, msg); patchMsg(threadId, msg); });
 hive.on('push:threads', (threads) => {
@@ -2121,7 +2031,7 @@ hive.on('push:brain', () => {
   }, 400);
 });
 hive.on('push:update', (u) => { S.update = u; renderFoot(); const el = $('#sUpd'); if (el) el.textContent = updateText(); });
-hive.on('push:web', (n) => setWebNav(n));
+hive.on('push:web', (n) => { const a = n && n.signedIn && agentById(n.id); if (a) toast(`${a.name} signed in.`); });
 
 // Desktop notice when a run ends while the window is in the background.
 const lastStatus = {};
