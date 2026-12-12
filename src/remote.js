@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
+const { RelayLink, newRoom, newKey: newRelayKey } = require('./relay-client');
 
 const UI_DIR = path.join(__dirname, '..', 'renderer', 'remote');
 const SHARED = path.join(__dirname, '..', 'renderer');
@@ -89,7 +90,40 @@ class Remote {
     c.remote = c.remote || {};
     if (!c.remote.key) { c.remote.key = newKey(); this.saveConfig(); }
     if (!c.remote.port) c.remote.port = 7788;
+    if (!c.remote.relayRoom || !c.remote.relayKey) { c.remote.relayRoom = newRoom(); c.remote.relayKey = newRelayKey(); this.saveConfig(); }
     return c.remote;
+  }
+
+  // ---------- relay: reach the phone from anywhere ----------
+  relayPair() {
+    const r = this.cfg();
+    return `${String(r.relayUrl || '').replace(/\/+$/, '')}/#r=${r.relayRoom}&k=${r.relayKey}`;
+  }
+
+  startRelay() {
+    const r = this.cfg();
+    this.stopRelay();
+    if (!r.relayOn || !r.relayUrl || !(this.server && this.server.listening)) return;
+    this.link = new RelayLink({ url: r.relayUrl, room: r.relayRoom, key: r.relayKey, route: (m, p, b) => this.route(m, p, b), onChange: () => this.onChange() });
+    this.link.start();
+  }
+
+  stopRelay() {
+    if (this.link) { const l = this.link; this.link = null; l.stop(); }
+  }
+
+  setRelay({ on, url }) {
+    const r = this.cfg();
+    if (typeof url === 'string') {
+      const u = url.trim().replace(/\/+$/, '');
+      if (u && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(u)) throw new Error('Use the relay address, like https://hivemind-relay.you.workers.dev');
+      r.relayUrl = u;
+    }
+    if (typeof on === 'boolean') r.relayOn = on;
+    this.saveConfig();
+    this.startRelay();
+    this.onChange();
+    return this.status();
   }
 
   status() {
@@ -98,8 +132,11 @@ class Remote {
     const k = encodeURIComponent(r.key);
     const urls = on ? lanUrls(r.port).map((u) => ({ ...u, pair: `${u.url}/?k=${k}` })) : [];
     if (this.tunnel.url) urls.unshift({ kind: 'tunnel', name: 'Anywhere (Cloudflare)', url: this.tunnel.url, pair: `${this.tunnel.url}/?k=${k}` });
+    const l = this.link;
+    if (on && l && l.state === 'on') urls.unshift({ kind: 'relay', name: 'Anywhere (relay)', url: r.relayUrl, pair: this.relayPair() });
     return {
-      on, port: r.port, urls, error: this.error, clients: this.clients.size, lastSeen: this.lastSeen,
+      on, port: r.port, urls, error: this.error, clients: this.clients.size + (l ? l.phoneCount : 0), lastSeen: this.lastSeen,
+      relay: { on: !!r.relayOn, url: r.relayUrl || '', state: l ? l.state : 'off', error: l ? l.error : '', phones: l ? l.phoneCount : 0 },
       tunnel: { ...this.tunnel }, cloudflared: this.cloudflared || null,
     };
   }
@@ -120,6 +157,7 @@ class Remote {
       srv.listen(r.port, '0.0.0.0', () => { this.server = srv; resolve(); });
     });
     this.findCloudflared();
+    this.startRelay();
     this.onChange();
     return this.status();
   }
@@ -127,6 +165,7 @@ class Remote {
   stop(keepSetting) {
     if (!keepSetting) { this.cfg().on = false; this.saveConfig(); }
     this.stopTunnel();
+    this.stopRelay();
     for (const c of this.clients) { try { c.end(); } catch {} }
     this.clients.clear();
     if (this.server) { try { this.server.close(); } catch {} }
@@ -137,8 +176,12 @@ class Remote {
 
   // New key: every paired phone must scan again.
   rotate() {
-    this.cfg().key = newKey();
+    const r = this.cfg();
+    r.key = newKey();
+    r.relayRoom = newRoom();
+    r.relayKey = newRelayKey();
     this.saveConfig();
+    if (this.link) this.startRelay();
     for (const c of this.clients) { try { c.end(); } catch {} }
     this.clients.clear();
     this.onChange();
@@ -276,15 +319,9 @@ class Remote {
     this.lastSeen = Date.now();
 
     if (req.method === 'GET') {
-      if (pathName === '/api/state') return this.json(res, 200, this.state());
       if (pathName === '/api/events') return this.events(req, res);
-      const m = /^\/api\/thread\/([\w-]+)$/.exec(pathName);
-      if (m) {
-        const t = this.hub.thread(m[1]);
-        if (!t) return this.json(res, 404, { error: 'Chat not found.' });
-        return this.json(res, 200, { id: t.id, title: t.title, workspace: t.workspace, team: t.team || null, messages: t.messages.slice(-60).map(slimMsg) });
-      }
-      return this.json(res, 404, { error: 'Not found' });
+      const r = await this.route('GET', pathName, {});
+      return this.json(res, r.status, r.body);
     }
     if (req.method !== 'POST') return this.json(res, 405, { error: 'Method not allowed' });
     // JSON only, and from this page: stops other sites from posting with the cookie.
@@ -294,10 +331,27 @@ class Remote {
     try { originHost = origin ? new URL(origin).host : ''; } catch { originHost = '?'; }
     if (origin && originHost !== req.headers.host) return this.json(res, 403, { error: 'Bad origin' });
     const body = await this.body(req);
+    const r = await this.route('POST', pathName, body);
+    return this.json(res, r.status, r.body);
+  }
+
+  // One request from a paired phone, over the home network or the relay.
+  async route(method, p, body) {
+    if (method === 'GET') {
+      if (p === '/api/state') return { status: 200, body: this.state() };
+      const m = /^\/api\/thread\/([\w-]+)$/.exec(p);
+      if (m) {
+        const t = this.hub.thread(m[1]);
+        if (!t) return { status: 404, body: { error: 'Chat not found.' } };
+        return { status: 200, body: { id: t.id, title: t.title, workspace: t.workspace, team: t.team || null, messages: t.messages.slice(-60).map(slimMsg) } };
+      }
+      return { status: 404, body: { error: 'Not found' } };
+    }
+    if (method !== 'POST') return { status: 405, body: { error: 'Method not allowed' } };
     try {
-      return this.json(res, 200, this.action(pathName, body));
+      return { status: 200, body: this.action(p, body && typeof body === 'object' ? body : {}) };
     } catch (e) {
-      return this.json(res, 400, { error: e.message || String(e) });
+      return { status: 400, body: { error: e.message || String(e) } };
     }
   }
 
@@ -370,13 +424,14 @@ class Remote {
   }
 
   broadcast(ev, data) {
+    if (this.link && this.link.state === 'on') this.link.event(ev, data);
     if (!this.clients.size) return;
     const line = `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const c of this.clients) { try { c.write(line); } catch {} }
   }
 
   broadcastSoon(what) {
-    if (!this.clients.size || this.soon) return;
+    if ((!this.clients.size && !(this.link && this.link.phoneCount)) || this.soon) return;
     this.soon = setTimeout(() => { this.soon = null; if (what === 'agents') this.broadcast('agents', this.agents()); }, 400);
   }
 }

@@ -23,12 +23,143 @@
   const agent = (id) => S.agents.find((a) => a.id === id);
   const vib = (n = 8) => { try { navigator.vibrate && navigator.vibrate(n); } catch {} };
 
+  // ---------- transport ----------
+  // Two ways to reach the computer: straight over the home network (this page came from the
+  // computer itself), or through the Hivemind relay, encrypted end to end with the key from the QR code.
+  const RELAY = (() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    if (h.get('r') && h.get('k')) {
+      const c = { room: h.get('r'), key: h.get('k') };
+      localStorage.setItem('relay', JSON.stringify(c));
+      history.replaceState(null, '', location.pathname); // keep the key out of the address bar and history
+      return c;
+    }
+    try { const c = JSON.parse(localStorage.getItem('relay') || 'null'); if (c && c.room && c.key) return c; } catch {}
+    return null;
+  })();
+
   async function api(path, body) {
+    if (RELAY) return relay.call(body ? 'POST' : 'GET', `/api/${path}`, body);
     const r = await fetch(`/api/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' } : { credentials: 'same-origin' });
     const j = await r.json().catch(() => ({}));
-    if (r.status === 401) { S.unpaired = true; render(); }
+    if (r.status === 401 || r.status === 404) { S.unpaired = true; render(); }
     if (!r.ok || j.error) throw new Error(j.error || `Error ${r.status}`);
     return j;
+  }
+
+  const relay = (() => {
+    const te = new TextEncoder();
+    const td = new TextDecoder();
+    const toB64 = (buf) => { const b = new Uint8Array(buf); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+    const fromB64 = (s) => { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); };
+    const rid = () => toB64(crypto.getRandomValues(new Uint8Array(9)));
+    const CHUNK = 90 * 1024;
+    let keys = null;
+    let ws = null;
+    let delay = 1000;
+    const pending = new Map();
+    const partial = new Map();
+    let waiters = [];
+    async function derive() {
+      if (keys) return keys;
+      const ikm = await crypto.subtle.importKey('raw', fromB64(RELAY.key), 'HKDF', false, ['deriveBits']);
+      const bits = (info) => crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: te.encode(RELAY.room), info: te.encode(info) }, ikm, 256);
+      const enc = await crypto.subtle.importKey('raw', await bits('hv-enc'), 'AES-GCM', false, ['encrypt', 'decrypt']);
+      keys = { enc, token: toB64(await bits('hv-phone')) };
+      return keys;
+    }
+    async function seal(text) {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(RELAY.room) }, keys.enc, te.encode(text));
+      return { iv: toB64(iv), ct: toB64(ct) };
+    }
+    async function unseal(d) {
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(d.iv), additionalData: te.encode(RELAY.room) }, keys.enc, fromB64(d.ct));
+      return td.decode(pt);
+    }
+    async function sendObj(obj) {
+      const text = JSON.stringify(obj);
+      const mid = rid();
+      const n = Math.max(1, Math.ceil(text.length / CHUNK));
+      for (let i = 0; i < n; i++) ws.send(JSON.stringify({ t: 'msg', d: await seal(JSON.stringify({ mid, i, n, s: text.slice(i * CHUNK, (i + 1) * CHUNK) })) }));
+    }
+    function joinPart(p) {
+      if (p.n === 1) return p.s;
+      const g = partial.get(p.mid) || [];
+      g[p.i] = p.s;
+      partial.set(p.mid, g);
+      if (g.filter((x) => x != null).length < p.n) return null;
+      partial.delete(p.mid);
+      return g.join('');
+    }
+    function ready() {
+      if (ws && ws.readyState === 1) return Promise.resolve();
+      return new Promise((resolve, reject) => { waiters.push({ resolve, reject }); setTimeout(() => reject(new Error('Cannot reach the relay.')), 15000); });
+    }
+    async function open() {
+      await derive();
+      if (ws && ws.readyState <= 1) return;
+      const q = new URLSearchParams({ room: RELAY.room, role: 'phone', token: keys.token });
+      const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws?${q}`);
+      ws = sock;
+      sock.onopen = () => {
+        delay = 1000;
+        const w = waiters; waiters = []; w.forEach((x) => x.resolve());
+        const ping = setInterval(() => { if (sock.readyState === 1) sock.send('{"t":"ping"}'); else clearInterval(ping); }, 25000);
+      };
+      sock.onmessage = async (e) => {
+        let m;
+        try { m = JSON.parse(e.data); } catch { return; }
+        if (m.t === 'sys' && 'host' in m) {
+          const was = S.hostOnline;
+          S.hostOnline = !!m.host;
+          S.online = S.hostOnline;
+          dot();
+          if (m.host) hello();
+          else if (was !== false) toast('Your computer is offline. Open Hivemind there.', true);
+          return;
+        }
+        if (m.t !== 'msg' || !m.d) return;
+        let part;
+        try { part = JSON.parse(await unseal(m.d)); } catch { return; }
+        const whole = joinPart(part);
+        if (whole == null) return;
+        const obj = JSON.parse(whole);
+        if (obj.re) {
+          const p = pending.get(obj.re);
+          if (!p) return;
+          pending.delete(obj.re);
+          clearTimeout(p.timer);
+          if (obj.status >= 400 || (obj.body && obj.body.error)) p.reject(new Error((obj.body && obj.body.error) || `Error ${obj.status}`));
+          else p.resolve(obj.body);
+        } else if (obj.ev) onEvent(obj.ev, obj.data);
+      };
+      sock.onclose = (e) => {
+        if (ws !== sock) return;
+        ws = null;
+        S.online = false;
+        dot();
+        if (e.code === 4403) { localStorage.removeItem('relay'); S.unpaired = true; render(); return; }
+        if (e.code === 4404) { S.offlineMsg = 'Hivemind on your computer has not reached the relay yet. Open it, go to Settings, Phone remote, and turn on "Hivemind relay".'; render(); }
+        setTimeout(open, delay);
+        delay = Math.min(delay * 2, 20000);
+      };
+    }
+    async function call(method, path, body) {
+      await open();
+      await ready();
+      const id = rid();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(S.hostOnline === false ? 'Your computer is offline.' : 'No answer from your computer.')); }, 20000);
+        pending.set(id, { resolve, reject, timer });
+        sendObj({ id, ts: Date.now(), method, path, body: body || null }).catch((e) => { clearTimeout(timer); pending.delete(id); reject(e); });
+      });
+    }
+    return { call, open };
+  })();
+
+  async function hello() {
+    try { onEvent('hello', await api('state')); } catch {}
   }
 
   function toast(t, bad) {
@@ -41,21 +172,29 @@
   }
 
   // ---------- live updates ----------
-  let es;
-  function connect() {
-    if (es) es.close();
-    es = new EventSource('/api/events');
-    es.addEventListener('hello', (e) => { Object.assign(S, JSON.parse(e.data)); S.online = true; render(); });
-    es.addEventListener('threads', (e) => { S.threads = JSON.parse(e.data); if (S.view === 'home') renderList(); });
-    es.addEventListener('agents', (e) => { S.agents = JSON.parse(e.data); renderAgents(); });
-    es.addEventListener('msg', (e) => {
-      const { threadId, msg } = JSON.parse(e.data);
+  function onEvent(ev, data) {
+    if (ev === 'hello') {
+      Object.assign(S, data);
+      S.online = true;
+      S.offlineMsg = '';
+      if (S.view === 'home') render(); else composerState();
+    } else if (ev === 'threads') { S.threads = data; if (S.view === 'home') renderList(); }
+    else if (ev === 'agents') { S.agents = data; renderAgents(); }
+    else if (ev === 'msg') {
+      const { threadId, msg } = data;
       if (!S.thread || S.thread.id !== threadId) return;
       const i = S.thread.messages.findIndex((m) => m.id === msg.id);
       if (i >= 0) S.thread.messages[i] = msg; else S.thread.messages.push(msg);
       paintMsg(msg, i < 0);
       composerState();
-    });
+    }
+  }
+  let es;
+  function connect() {
+    if (RELAY) { relay.open().catch(() => {}); return; }
+    if (es) es.close();
+    es = new EventSource('/api/events');
+    for (const ev of ['hello', 'threads', 'agents', 'msg']) es.addEventListener(ev, (e) => onEvent(ev, JSON.parse(e.data)));
     es.onerror = () => { S.online = false; dot(); };
     es.onopen = () => { S.online = true; dot(); };
   }
@@ -69,6 +208,10 @@
       return;
     }
     if (S.view === 'chat' && S.thread) return renderChat();
+    if (S.offlineMsg && !S.agents.length) {
+      app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Waiting for your computer</h1><p>${esc(S.offlineMsg)}</p></div>`;
+      return;
+    }
     app.innerHTML = `<header class="top"><div class="brand">${icon('logo', 18)}<span>Hivemind</span><i id="live" class="live ${S.online ? 'on' : ''}"></i></div>
         <span class="host">${esc(S.host || '')}</span></header>
       <section class="agents" id="agents"></section>
@@ -287,12 +430,14 @@
 
   // ---------- start ----------
   (async () => {
-    try {
-      Object.assign(S, await api('state'));
-      S.online = true;
-    } catch {}
-    render();
-    if (!S.unpaired) connect();
+    if (RELAY) { render(); connect(); } // the computer's state arrives once the relay says it is online
+    else if (!S.unpaired) {
+      try {
+        Object.assign(S, await api('state'));
+        S.online = true;
+      } catch {}
+    }
+    if (!RELAY) { render(); if (!S.unpaired) connect(); }
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !S.unpaired) {
         connect();

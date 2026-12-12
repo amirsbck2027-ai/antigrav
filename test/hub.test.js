@@ -410,5 +410,103 @@ function run(threadId, agentId, text, extra = {}) {
   rem.stop();
   }
 
+  // ---- relay: the phone reaches the computer from any network ----
+  {
+  const { Remote } = require('../src/remote');
+  const { derive, pieces, open: unseal } = require('../src/relay-client');
+  const WebSocket = require('ws');
+  const { startDevRelay } = await import('../relay/lib/dev.mjs');
+  const dev = await startDevRelay(0);
+  const relayUrl = `http://127.0.0.1:${dev.port}`;
+  config.remote = { port: 49000 + Math.floor(Math.random() * 900), relayOn: true, relayUrl };
+  const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {} });
+  await rem.start();
+  const until = async (fn, ms = 5000, what = 'condition') => {
+    const t0 = Date.now();
+    while (!fn()) { if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`); await new Promise((r) => setTimeout(r, 20)); }
+  };
+  await until(() => rem.status().relay.state === 'on', 5000, 'computer joins the relay');
+  const st = rem.status();
+  assert.strictEqual(st.urls[0].kind, 'relay');
+  const pairUrl = new URL(st.urls[0].pair);
+  assert.strictEqual(pairUrl.search, '', 'nothing secret in the part the server sees');
+  const h = new URLSearchParams(pairUrl.hash.slice(1));
+  const room = h.get('r');
+  const keys = derive(h.get('k'), room);
+  assert.strictEqual(room, config.remote.relayRoom);
+
+  // A phone: same crypto as the page (Web Crypto there, Node crypto here).
+  const phone = (token = keys.phone, r = room) => {
+    const ws = new WebSocket(`${relayUrl.replace('http', 'ws')}/api/ws?room=${r}&role=phone&token=${token}`);
+    const p = { ws, frames: [], got: [], closed: null };
+    ws.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      p.frames.push(m);
+      if (m.t === 'msg') { const part = JSON.parse(unseal(keys.enc, room, m.d)); if (part.n === 1) p.got.push(JSON.parse(part.s)); }
+    });
+    ws.on('close', (code) => { p.closed = code; });
+    p.send = (obj) => { for (const d of pieces(keys.enc, room, JSON.stringify(obj))) ws.send(JSON.stringify({ t: 'msg', d })); };
+    p.ask = async (id, method, path, body) => {
+      p.send({ id, ts: Date.now(), method, path, body });
+      await until(() => p.got.some((x) => x.re === id), 5000, `answer to ${path}`);
+      return p.got.find((x) => x.re === id);
+    };
+    return p;
+  };
+  const ph = phone();
+  await until(() => ph.frames.some((f) => f.t === 'sys' && f.host === true), 3000, 'phone sees the computer online');
+  await until(() => rem.status().relay.phones === 1, 3000, 'computer counts the phone');
+  const stt = await ph.ask('s1', 'GET', '/api/state');
+  assert.strictEqual(stt.status, 200);
+  assert.ok(stt.body.agents.some((a) => a.name === 'Claude #1'));
+  const snd = await ph.ask('s2', 'POST', '/api/send', { text: 'via relay', mode: 'solo', agentId: 'a1' });
+  assert.ok(snd.body.threadId, JSON.stringify(snd));
+  await until(() => ph.got.some((x) => x.ev === 'msg' && x.data.threadId === snd.body.threadId && x.data.msg.status === 'done'), 8000, 'live reply over the relay');
+  const done = ph.got.filter((x) => x.ev === 'msg' && x.data.msg.status === 'done').pop();
+  assert.ok(/Done/.test(done.data.msg.text), 'final text arrives');
+  const th = await ph.ask('s3', 'GET', `/api/thread/${snd.body.threadId}`);
+  assert.strictEqual(th.body.messages[0].text, 'via relay');
+  // A copied message is refused.
+  ph.got.length = 0;
+  ph.send({ id: 's2', ts: Date.now(), method: 'POST', path: '/api/send', body: { text: 'again' } });
+  await until(() => ph.got.some((x) => x.re === 's2'), 3000, 'replay answer');
+  assert.strictEqual(ph.got.find((x) => x.re === 's2').status, 400, 'replayed message refused');
+  ph.send({ id: 'old1', ts: Date.now() - 10 * 60 * 1000, method: 'GET', path: '/api/state' });
+  await until(() => ph.got.some((x) => x.re === 'old1'), 3000, 'old message answer');
+  assert.strictEqual(ph.got.find((x) => x.re === 'old1').status, 400, 'old message refused');
+  // Junk the relay passes on is dropped by the computer.
+  ph.ws.send(JSON.stringify({ t: 'msg', d: { iv: 'AAAAAAAAAAAAAAAA', ct: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' } }));
+  // Strangers are kept out.
+  const bad = phone('x'.repeat(43));
+  await until(() => bad.closed != null, 3000, 'wrong token closed');
+  assert.strictEqual(bad.closed, 4403);
+  const nobody = phone(keys.phone, 'r'.repeat(22));
+  await until(() => nobody.closed != null, 3000, 'unknown room closed');
+  assert.strictEqual(nobody.closed, 4404);
+  const fakeHost = new WebSocket(`${relayUrl.replace('http', 'ws')}/api/ws?room=${room}&role=host&token=${'y'.repeat(43)}&phone=${'0'.repeat(64)}`);
+  const fhClosed = await new Promise((r) => fakeHost.on('close', (c) => r(c)));
+  assert.strictEqual(fhClosed, 4403, 'another computer cannot take the room');
+  assert.strictEqual(rem.status().relay.state, 'on', 'real computer still connected');
+  // The computer goes away and comes back; the phone hears both.
+  ph.frames.length = 0;
+  rem.stopRelay();
+  await until(() => ph.frames.some((f) => f.t === 'sys' && f.host === false), 3000, 'phone sees the computer leave');
+  rem.startRelay();
+  await until(() => ph.frames.some((f) => f.t === 'sys' && f.host === true), 3000, 'phone sees it return');
+  // A new key moves to a new room; the old phone can no longer reach the computer.
+  ph.frames.length = 0;
+  rem.rotate();
+  await until(() => rem.status().relay.state === 'on', 3000, 'relay back after new key');
+  assert.notStrictEqual(config.remote.relayRoom, room);
+  await until(() => ph.frames.some((f) => f.t === 'sys' && f.host === false), 3000, 'old phone sees the computer gone');
+  // Relay settings.
+  assert.throws(() => rem.setRelay({ url: 'http://example.com' }), /relay address/);
+  rem.setRelay({ on: false });
+  assert.strictEqual(rem.status().relay.state, 'off');
+  ph.ws.close();
+  rem.stop();
+  await dev.close();
+  }
+
   console.log('hub tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

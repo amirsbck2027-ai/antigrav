@@ -2559,7 +2559,15 @@ function paintRemoteDot() {
   b.classList.toggle('on', !!(S.remote && S.remote.on));
   b.classList.toggle('linked', !!(S.remote && S.remote.clients));
 }
-const RC_KINDS = { lan: ['Same Wi-Fi', 'wifi'], vpn: ['Tailscale / VPN', 'shield'], tunnel: ['Anywhere', 'globe'] };
+const RC_KINDS = { relay: ['Anywhere', 'globe'], lan: ['Same Wi-Fi', 'wifi'], vpn: ['Tailscale / VPN', 'shield'], tunnel: ['Cloudflare', 'globe'] };
+function relayRow(r) {
+  const x = r.relay || {};
+  const text = !x.on ? 'Reach this computer from any network through your own relay. Paste its address, then scan the QR code again. Messages are encrypted on both ends; the relay cannot read them.'
+    : x.state === 'on' ? `<span class="rc-live ${x.phones ? 'on' : ''}"><i></i>${x.phones ? `Connected · ${x.phones} phone${x.phones > 1 ? 's' : ''}` : 'Connected · the QR code now works anywhere'}</span>`
+    : x.error ? esc(x.error) : 'Connecting…';
+  return `${setRow('Hivemind relay', text, `<button class="switch ${x.on ? 'on' : ''}" id="rcRelay" role="switch" aria-checked="${!!x.on}"><i></i></button>`)}
+    <div class="rc-relay"><input class="set-in" id="rcRelayUrl" placeholder="https://hivemind-relay.you.workers.dev" value="${esc(x.url || '')}" spellcheck="false"></div>`;
+}
 const rcPick = () => { const r = S.remote || { urls: [] }; return r.urls.find((u) => u.kind === S.remoteKind) || r.urls[0]; };
 function remoteCardHtml() {
   const r = S.remote || { on: false, urls: [] };
@@ -2579,7 +2587,8 @@ function remoteCardHtml() {
     : '<div class="rc-err">No network found. Connect this computer to Wi-Fi.</div>'}
       </div>
     </div>
-    ${setRow('Reach from anywhere', r.cloudflared ? (tun.state === 'on' ? 'On, through a private Cloudflare link (HTTPS). The link changes each time.' : tun.error ? esc(tun.error) : 'For a phone on mobile data. Uses a free Cloudflare quick tunnel.') : 'Install cloudflared, or put Tailscale on both devices. Without one, the phone must be on the same Wi-Fi.',
+    ${relayRow(r)}
+    ${setRow('Cloudflare link', r.cloudflared ? (tun.state === 'on' ? 'On, through a private Cloudflare link (HTTPS). The link changes each time.' : tun.error ? esc(tun.error) : 'For a phone on mobile data. Uses a free Cloudflare quick tunnel.') : 'Install cloudflared, or put Tailscale on both devices. Without one, the phone must be on the same Wi-Fi.',
     r.cloudflared ? `<button class="btn sm ${tun.state === 'on' ? 'ghost' : ''} ${tun.state === 'starting' ? 'busy' : ''}" id="rcTun">${icon('globe', 13)}${tun.state === 'on' ? 'Turn off' : tun.state === 'starting' ? 'Starting…' : 'Turn on'}</button>` : '<button class="btn sm ghost" id="rcGetCf">Get cloudflared</button>')}
     ${setRow('Pairing key', 'A new key unpairs every phone.', '<button class="btn sm ghost" id="rcRotate">New key</button>')}
     ${setRow('Port', 'Change it if another app uses this one.', `<input class="set-in sm" id="rcPort" value="${r.port}" inputmode="numeric" maxlength="5">`)}`;
@@ -2623,6 +2632,13 @@ function wireRemote() {
       await call('clip:write', rcPick().pair);
       toast('Link copied. It holds your pairing key, so send it only to yourself.');
     }
+    if (b.id === 'rcRelay') {
+      const url = ($('#rcRelayUrl') || {}).value || '';
+      const on = !(S.remote.relay && S.remote.relay.on);
+      if (on && !url.trim()) { toast('Paste your relay address first.', true); $('#rcRelayUrl').focus(); return; }
+      const r = await call('remote:relay', { on, url: url.trim() });
+      if (r && !r.error) { S.remote = r; if (on) S.remoteKind = 'relay'; paintRemote(); } else if (r) toast(r.error, true);
+    }
     if (b.id === 'rcTun') { const r = await call('remote:tunnel', S.remote.tunnel.state !== 'on'); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); }
     if (b.id === 'rcGetCf') call('shell:openExternal', 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
     if (b.id === 'rcRotate') {
@@ -2632,6 +2648,8 @@ function wireRemote() {
       toast('New key made. Old phones are unpaired.');
     }
   };
+  const ru = $('#rcRelayUrl');
+  if (ru) ru.onchange = async () => { const r = await call('remote:relay', { url: ru.value.trim() }); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); };
   const port = $('#rcPort');
   if (port) port.onchange = async () => { const r = await call('remote:port', +port.value); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); };
 }

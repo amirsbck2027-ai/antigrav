@@ -1626,3 +1626,5 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
 [data-motion="ultra"] .agent-card:hover, [data-motion="ultra"] .stat:hover { transform: translateY(-4px) scale(1.01); }
 .team-card .tc-flow { margin: 12px 16px 2px; }
 .team-card .tc-evs { margin: 0 16px 14px; }
+.rc-relay { padding: 0 16px 12px; }
+.rc-relay .set-in { width: 100%; font: 12.5px var(--mono); }
