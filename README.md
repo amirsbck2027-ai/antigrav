@@ -12,6 +12,12 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 
 ![github](docs/github.png)
 
+![team run](docs/team.png)
+
+![phone remote](docs/remote.png)
+
+![phone](docs/phone.png)
+
 ## What it does
 
 - **Prism look.** Deep black, a field of drifting code glyphs, an aurora horizon, and a glass text box with a glowing edge. Two pixel mascots (Ember and Iris) sit on the box, bounce while agents work and send a heart when a reply lands. Settings → Appearance tunes accent tone, corner radius, glow, horizon, glyphs, mascots, motion level, contrast and font.
@@ -22,7 +28,7 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 - **Real reasoning levels per model.** The effort slider shows the levels the CLI really accepts for the chosen model: Claude Code `--effort` low, medium, high, xhigh, max (Haiku sets its own); Codex `model_reasoning_effort` per model from Codex's own model catalog (for example GPT-6.3-Astra goes up to Ultra and Persistent, GPT-5.5 stops at Extra high); Copilot `--reasoning-effort`. *Auto* leaves it to the CLI. The last level you picked is kept per account.
 - **Caveman replies.** One setting (Normal, Brief, Caveman, Ultra) tells every account and team member to answer in short caveman text. Facts, code, commands and paths stay exact; the filler goes, so replies use fewer tokens. Change it from the chip on the text box or in Settings → General.
 - **Hide the side bar.** The button next to the logo, or `Ctrl B`, folds the side bar away for a focused chat. A small button in the corner brings it back.
-- **Context chips.** *This Computer*, the working folder (recent folders, choose, clone from GitHub) and the git branch (switch, new branch, open on GitHub, open a pull request). The permission chip switches the chat between Plan, Edit and Turbo.
+- **Context chips.** The working folder (recent folders, choose, clone from GitHub) and the git branch (switch, new branch, open on GitHub, open a pull request). The permission chip switches the chat between Plan, Edit and Turbo.
 - **GitHub page.** Write straight to GitHub for any working folder: see changed files, commit and push in one click, pull, publish a folder as a new repository, open and merge pull requests, create issues (or hand one to an agent to fix), publish releases (next patch/minor/major tag, notes written from the commits, build files attached), and run Actions: start workflows, watch runs live, read failed logs, re-run, cancel, or ask an agent to fix a red run or set up CI and release workflows.
 - **GitHub, linked for all agents.** Connect once through the official GitHub CLI. Clone your repositories from the app, and every coding account gets your GitHub sign-in for `git push` and `gh` (pull requests, issues, Actions). Claude Code gets permission for `git` and `gh` commands, and Codex's sandbox gets network access for them. Agents push straight to the folder's branch by default (or to a new branch with a pull request, in Settings → GitHub), publish releases and drive Actions with `gh`. They never force-push. Turn GitHub off for agents in Settings → GitHub.
 - **GitHub Copilot accounts.** Add your Copilot plan as an account (Copilot CLI). It chats, joins team mode and uses your GitHub sign-in.
@@ -32,7 +38,8 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 - **Live view.** Agents see what the others are doing right now and which files they touch, so they don't clash.
 - **Mission Control.** Status of every agent (working / idle / error / limited), current task, last action, usage bars.
 - **Shared terminal.** Every command any agent runs, in one feed.
-- **Team mode.** Pick several accounts for one request. The lead plans and splits the work by strengths and remaining quota, members work in parallel on their own tasks (waiting for the tasks they depend on), then the lead checks it all fits and reports. A task whose account hits its limit moves to another member.
+- **Team mode.** Pick several accounts for one request. The lead (orchestrator) plans and splits the work by strengths and remaining quota, members work in parallel on their own tasks (waiting for the tasks they depend on), then the lead checks it all fits. Every member that is not at its plan limit gets work: if the lead keeps tasks for itself, Hivemind moves some to idle members, and anyone still idle checks the others' work. If the lead writes no task list, Hivemind asks once more, then splits the work itself. The review can hand fixes back to members (up to two fix rounds) before the final summary. A task whose account fails or hits its limit moves to another member. The team card shows the lead handing work to each member live.
+- **Phone remote.** Settings → Phone remote turns on a small web app on your network. Scan the QR code with your phone to see chats and agents live, send messages (Solo or Team), pick members and the lead, and stop runs. The phone pairs once with a secret key (kept in a cookie); a new key unpairs every phone, and wrong keys are locked out. Works on the same Wi-Fi or over Tailscale, and from anywhere through a Cloudflare quick tunnel if `cloudflared` is installed. Add it to the home screen for an app icon.
 - **Real plan limits.** The same 5-hour and weekly numbers the official apps show: Claude's `/usage`, Codex's `/status` (or the last numbers in Codex's own session logs), and `agy usage --json` for Antigravity. They refresh every 5 minutes and after each run; local token counts are the fallback.
 - **Brain graph.** An Obsidian-style graph of the brain: notes, `[[links]]`, missing notes, and agents glowing next to the notes they wrote. Click for a preview with backlinks, double-click to open. A notes view with read/edit, backlinks and clickable links.
 - **Skills, commands, MCP.** Extra accounts get your skills, slash commands, subagents, plugins, MCP servers and memory files (CLAUDE.md, AGENTS.md, GEMINI.md) linked from your main install, so they behave like the real app. Type `/` in a chat to pick one. Sign-ins are never shared.

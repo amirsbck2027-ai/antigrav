@@ -1482,3 +1482,141 @@ body.side-off .cwrap, body.side-off .msgs { transition: max-width .3s var(--ease
 @keyframes tabPulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 35%, transparent); } 50% { box-shadow: 0 0 0 4px transparent; } }
 .modal h2 { display: flex; align-items: center; gap: 8px; }
 .modal h2 .i { margin: 0; }
+
+/* =====================================================================
+   Prism v4 · calm layout, live team flow, phone remote, motion layer
+   ===================================================================== */
+:root { --spring2: cubic-bezier(.34, 1.56, .64, 1); --glide: cubic-bezier(.22, 1, .36, 1); }
+
+/* calmer backdrop: glyphs stay but whisper */
+.glyphs { opacity: .55; }
+body[data-scene="chat"] .glyphs { opacity: .16; }
+
+/* composer: fewer borders, more air */
+.ctx { background: transparent; border-color: transparent; color: var(--muted); backdrop-filter: none; height: 26px; }
+.ctx:hover { background: color-mix(in srgb, var(--raised) 80%, transparent); border-color: var(--line); color: var(--text); }
+.ctx-row { margin-bottom: 4px; }
+.ctx.icon-only { padding: 0 8px; gap: 5px; }
+.cv-lv { display: inline-flex; gap: 2px; align-items: flex-end; }
+.cv-lv i { width: 3px; border-radius: 2px; background: var(--line-2); transition: background-color .3s, height .3s var(--spring2); }
+.cv-lv i:nth-child(1) { height: 5px; } .cv-lv i:nth-child(2) { height: 8px; } .cv-lv i:nth-child(3) { height: 11px; }
+.cv-lv i.on { background: color-mix(in srgb, var(--warn) 85%, var(--text)); }
+.cave.off .cv-lv i { background: var(--line); }
+
+/* brain notes under a reply: one quiet line of pills */
+.saved { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+.saved .s { padding: 3px 10px 3px 8px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 6%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--line)); font-size: 12px; max-width: 100%; }
+.saved .s span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- team flow: lead hands work to members ---------- */
+.tc-flow { display: grid; grid-template-columns: auto 34px 1fr; align-items: center; gap: 0; margin: 4px 0 12px; padding: 12px; border-radius: 14px;
+  background: color-mix(in srgb, var(--bg) 55%, transparent); border: 1px solid var(--line); }
+.tf-lead { display: flex; align-items: center; gap: 10px; padding: 8px 12px 8px 8px; border-radius: 12px; background: color-mix(in srgb, var(--ac) 9%, var(--raised)); border: 1px solid color-mix(in srgb, var(--ac) 28%, var(--line)); position: relative; }
+.tf-lead.busy { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ac) 40%, transparent); animation: leadPulse 2s ease-in-out infinite; }
+@keyframes leadPulse { 50% { box-shadow: 0 0 22px -2px color-mix(in srgb, var(--ac) 45%, transparent); } }
+.tf-lead .crown { position: absolute; top: -7px; left: -5px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: #2a2414; color: #f3c969; border: 1px solid rgba(243, 201, 105, .35); }
+.ln-av { position: relative; display: inline-grid; flex: none; }
+.ln-ring { position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid transparent; pointer-events: none; }
+.busy .ln-ring, .lane.working .ln-ring { border-color: color-mix(in srgb, var(--ac) 80%, transparent) transparent color-mix(in srgb, var(--ac) 30%, transparent) transparent; animation: spin 1.1s linear infinite; }
+.ln-t { display: grid; min-width: 0; line-height: 1.25; }
+.ln-t b { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ln-t small { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-bus { height: 2px; position: relative; background: var(--line-2); overflow: hidden; border-radius: 2px; }
+.tc-flow.live .tf-bus i { position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--accent), transparent); width: 60%; animation: busflow 1.4s linear infinite; }
+@keyframes busflow { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
+.tf-lanes { display: grid; gap: 6px; border-left: 2px solid var(--line-2); padding-left: 14px; position: relative; }
+.lane { display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 6px; border-radius: 11px; position: relative; transition: background-color .3s, border-color .3s, opacity .3s;
+  border: 1px solid transparent; animation: laneIn .5s var(--glide) both; animation-delay: calc(var(--i) * 70ms); }
+@keyframes laneIn { from { opacity: 0; transform: translateX(-10px); } }
+.ln-wire { position: absolute; left: -16px; top: 50%; width: 16px; height: 2px; background: var(--line-2); overflow: hidden; }
+.lane.working .ln-wire i { position: absolute; inset: 0; background: var(--ac); animation: wire 1s ease-in-out infinite; }
+@keyframes wire { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.lane.working { background: color-mix(in srgb, var(--ac) 8%, transparent); border-color: color-mix(in srgb, var(--ac) 25%, transparent); }
+.lane.done .ln-t small { color: var(--ok); }
+.lane.error .ln-t small { color: var(--bad); }
+.lane.idle, .lane.waiting { opacity: .7; }
+.ln-n { margin-left: auto; display: flex; gap: 3px; }
+.ln-n i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--ac); transition: background-color .3s, transform .3s var(--spring2); }
+.ln-n i.running { background: var(--ac); animation: breathe 1.4s ease-in-out infinite; }
+.ln-n i.done { background: var(--ac); }
+.ln-n i.error { border-color: var(--bad); background: var(--bad); }
+.tk-b { display: inline-block; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; padding: 0 6px; margin-right: 6px; border-radius: 5px; line-height: 16px; vertical-align: 1px; }
+.tk-b.fix { background: rgba(253, 214, 99, .12); color: var(--warn); }
+.tk-b.chk { background: color-mix(in srgb, var(--ok) 13%, transparent); color: var(--ok); }
+.tc-evs { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); display: grid; gap: 3px; }
+.tc-evs .ev { display: flex; gap: 7px; align-items: center; font-size: 11.5px; color: var(--faint); animation: rise .4s var(--glide) both; }
+.tc-evs .ev .i { color: var(--accent); flex: none; }
+@media (max-width: 1100px) { .tc-flow { grid-template-columns: 1fr; gap: 10px; } .tf-bus { display: none; } }
+
+/* ---------- phone remote ---------- */
+.rc-btn { position: relative; }
+.rc-btn > i { position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; border-radius: 50%; background: transparent; transition: background-color .3s; }
+.rc-btn.on > i { background: var(--faint); }
+.rc-btn.linked > i { background: var(--ok); animation: ring 2s infinite; }
+.rc-live { display: inline-flex; align-items: center; gap: 7px; }
+.rc-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); animation: breathe 2s ease-in-out infinite; }
+.rc-live.on i { background: var(--ok); }
+.rc-pair { display: grid; grid-template-columns: 196px 1fr; gap: 22px; padding: 18px; border-top: 1px solid var(--line); align-items: center; }
+.rc-qr { width: 196px; height: 196px; border-radius: 18px; background: #fff; padding: 10px; position: relative; overflow: hidden; box-shadow: 0 20px 50px -18px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 0 1px rgba(255, 255, 255, .08);
+  opacity: 0; transform: scale(.94) rotate(-1deg); transition: opacity .5s var(--glide), transform .6s var(--spring2); }
+.rc-qr.ready { opacity: 1; transform: none; }
+.rc-qr svg { width: 100%; height: 100%; display: block; }
+.rc-scan { position: absolute; left: 0; right: 0; height: 40%; top: -40%; background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 30%, transparent), transparent); animation: scan 2.8s var(--glide) infinite; pointer-events: none; mix-blend-mode: multiply; }
+@keyframes scan { to { top: 100%; } }
+.rc-side { display: grid; gap: 14px; min-width: 0; }
+.rc-steps { display: grid; gap: 8px; font-size: 13px; color: var(--muted); }
+.rc-steps div { display: flex; gap: 10px; align-items: center; animation: rise .5s var(--glide) both; }
+.rc-steps div:nth-child(2) { animation-delay: .08s; } .rc-steps div:nth-child(3) { animation-delay: .16s; }
+.rc-steps b { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11.5px; background: var(--accent-soft); color: var(--accent-hi); font-weight: 600; flex: none; }
+.rc-kinds { display: flex; gap: 6px; flex-wrap: wrap; }
+.rc-kinds .chip { animation: none; height: 28px; }
+.rc-kinds .chip.on { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); color: var(--text); background: var(--accent-soft); }
+.rc-url { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.rc-url code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12.5px var(--mono); padding: 7px 10px; border-radius: 9px; background: var(--code-bg); border: 1px solid var(--line); color: var(--accent-hi); }
+.rc-err { display: flex; gap: 8px; align-items: center; padding: 10px 18px 14px; color: var(--bad); font-size: 13px; }
+.set-in.sm { width: 84px; text-align: center; }
+
+/* ---------- motion layer ---------- */
+/* press feedback on everything clickable */
+.btn, .chip, .nav-item, .thread, .icon-btn, .mpill, .ctx, .send, .new-chat, .c-plus, .seg button, .mode-seg button, .theme-card { -webkit-tap-highlight-color: transparent; }
+.btn:active:not(:disabled), .chip:active, .nav-item:active, .new-chat:active, .mpill:active, .c-plus:active { transform: scale(.97); transition-duration: .08s; }
+/* ripple */
+.rip-host { position: relative; overflow: hidden; }
+.rip { position: absolute; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%) scale(0); background: radial-gradient(circle, color-mix(in srgb, var(--text) 22%, transparent) 0%, transparent 70%); animation: rip .6s var(--glide) forwards; }
+@keyframes rip { to { transform: translate(-50%, -50%) scale(1); opacity: 0; } }
+/* cursor spotlight on cards */
+.spot { --mx: 50%; --my: 0%; }
+.spot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; transition: opacity .35s;
+  background: radial-gradient(420px circle at var(--mx) var(--my), color-mix(in srgb, var(--accent) 9%, transparent), transparent 45%); }
+.spot:hover::after { opacity: 1; }
+.agent-card, .stat, .set-card, .team-card, .gh-card, .theme-card { position: relative; }
+.agent-card, .stat { transition: transform .35s var(--glide), border-color .3s, box-shadow .35s var(--glide); }
+.agent-card:hover, .stat:hover { transform: translateY(-2px); box-shadow: 0 16px 40px -20px rgba(0, 0, 0, .8), 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent); }
+/* side bar rows glide */
+.thread { transition: background-color .2s, color .2s, padding-left .25s var(--glide); }
+.thread:hover { padding-left: 14px; }
+.threads.intro .thread { animation: threadIn .45s var(--glide) both; animation-delay: calc(min(var(--i, 0), 14) * 18ms); }
+@keyframes threadIn { from { opacity: 0; transform: translateX(-8px); } }
+.nav-item .i { transition: transform .35s var(--spring2); }
+.nav-item:hover .i { transform: scale(1.12) rotate(-4deg); }
+.nav-item.on .i { transform: scale(1.05); }
+/* replies rise in, user bubbles slide from the right */
+.a-msg { animation: msgIn .55s var(--glide) both; }
+.u-wrap { animation: msgInR .45s var(--glide) both; }
+.body.streaming > :last-child { animation: fadeUp .35s var(--glide); }
+@keyframes fadeUp { from { opacity: .2; transform: translateY(2px); } }
+/* send button lift-off */
+.send.idle:not(:disabled):hover { transform: translateY(-1px) scale(1.05); }
+.send.fly .i { animation: fly .5s var(--glide); }
+@keyframes fly { 40% { transform: translateY(-14px); opacity: 0; } 41% { transform: translateY(12px); opacity: 0; } 100% { transform: none; opacity: 1; } }
+/* number roll on stats */
+.v.rolling { font-variant-numeric: tabular-nums; }
+/* modal and menus spring */
+.menu.show { animation: menuIn .22s var(--spring2); }
+@keyframes menuIn { from { opacity: 0; transform: translateY(4px) scale(.97); } }
+
+[data-motion="off"] .rip, [data-motion="off"] .lane, [data-motion="off"] .threads.intro .thread, [data-motion="off"] .a-msg, [data-motion="off"] .u-wrap, [data-motion="off"] .rc-scan,
+[data-motion="off"] .tc-flow.live .tf-bus i, [data-motion="off"] .lane.working .ln-wire i { animation: none !important; }
+[data-motion="ultra"] .agent-card:hover, [data-motion="ultra"] .stat:hover { transform: translateY(-4px) scale(1.01); }
+.team-card .tc-flow { margin: 12px 16px 2px; }
+.team-card .tc-evs { margin: 0 16px 14px; }

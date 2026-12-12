@@ -9,7 +9,20 @@ process.stdin.on('end', () => {
   if (team) {
     out({ type: 'system', subtype: 'init', session_id: 'sess-team', model: 'fake-model' });
     let text;
-    if (team === 'plan') {
+    const style = process.env.FAKE_TEAM || '';
+    if (team === 'plan' && style === 'selfish') {
+      text = 'I do it all.\n```hivemind-plan\n' + JSON.stringify({ tasks: [
+        { id: '1', agent: 'Claude #1', title: 'A', details: 'a', after: [] },
+        { id: '2', agent: 'Claude #1', title: 'B', details: 'b', after: [] },
+        { id: '3', agent: 'Claude #1', title: 'C', details: 'c', after: [] },
+      ] }) + '\n```';
+    } else if (team === 'plan' && style === 'noplan') {
+      text = 'Me just do it. No list.';
+    } else if (team === 'plan' && style === 'loose') {
+      text = 'Plan:\n```json\n{"tasks": [\n  {"id": 1, "member": "codex", "title": "Build", "details": "x",},\n  {"id": 2, "member": "Gemini 1", "title": "Docs", "after": [1]},\n]}\n```';
+    } else if (team === 'review' && style === 'fix' && !/FIX ROUND/.test(input)) {
+      text = 'Tests fail.\n```hivemind-plan\n{"tasks":[{"id":"1","agent":"Codex #1","title":"Fix the failing test","details":"api.test.js"}]}\n```';
+    } else if (team === 'plan') {
       const mode = process.argv[process.argv.indexOf('--permission-mode') + 1];
       text = `Plan (mode=${mode}). Codex builds, I test.\n\n\`\`\`hivemind-plan\n` + JSON.stringify({ tasks: [
         { id: '1', agent: 'Codex #1', title: 'Build API', details: 'make api.js', after: [] },
@@ -17,7 +30,7 @@ process.stdin.on('end', () => {
         { id: '3', agent: 'claude #1', title: 'Test API', details: 'test api.js', after: ['1'] },
         ...(/"ChatGPT app 1"/.test(input) ? [{ id: '4', agent: 'ChatGPT app 1', title: 'Review the docs', details: 'read the docs task result and suggest fixes', after: ['2'] }] : []),
       ] }) + '\n\`\`\`';
-    } else if (team === 'review') text = `All good. sawResults=${input.includes('Codex here.')}`;
+    } else if (team === 'review') text = `All good. sawResults=${input.includes('Codex here.')} round=${/FIX ROUND (\d)/.exec(input) ? RegExp.$1 : 0}`;
     else text = `Task ${team[1]} done. sawDeps=${input.includes('Results of the tasks you waited for')}`;
     const slow = +process.env.FAKE_SLOW || 0;
     setTimeout(() => out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tt1', name: 'Read', input: { file_path: 'src/app.js' } }] } }), slow);

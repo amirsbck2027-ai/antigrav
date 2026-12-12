@@ -176,9 +176,9 @@ function threadGroups() {
   groups[0][1].sort((a, b) => b.updated - a.updated);
   return groups.filter((g) => g[1].length);
 }
-function threadRow(t) {
+function threadRow(t, i = 0) {
   const who = t.team ? `<span class="t-ic" title="Team chat">${icon('team', 13)}</span>` : '';
-  return `<div class="thread ${S.view === 'chat' && S.threadId === t.id ? 'on' : ''} ${t.pinned ? 'pinned' : ''}" data-id="${t.id}" role="button" tabindex="0">
+  return `<div class="thread ${S.view === 'chat' && S.threadId === t.id ? 'on' : ''} ${t.pinned ? 'pinned' : ''}" data-id="${t.id}" role="button" tabindex="0" style="--i:${i}">
       ${who}<span class="t">${esc(t.title)}</span>${t.running ? '<span class="busy"></span>' : t.pinned ? `<span class="pin-ic">${icon('pin', 12)}</span>` : ''}
       <button class="t-more" data-tmore="${t.id}" title="Chat options">${icon('more', 14)}</button></div>`;
 }
@@ -230,6 +230,7 @@ function renderFoot() {
   const accs = S.agents.map((a) => `<button class="sa" data-sa="${a.id}" title="${esc(a.name)} · ${esc(STATE_LABEL[a.state] || a.state)}">${avatar(a, 'sm')}<i class="sdot ${a.state}"></i></button>`).join('');
   $('#sideAccs').innerHTML = S.agents.length ? `<div class="sa-row">${accs}<button class="sa add" data-sa="+" title="Add account">${icon('plus', 13)}</button></div>` : '';
   $('#sideFoot').innerHTML = `<span class="ver"><b>${esc(userName())}</b><span>Hivemind ${esc(S.version || '')}</span></span><span class="grow"></span>
+    <button class="icon-btn rc-btn ${S.remote && S.remote.on ? 'on' : ''} ${S.remote && S.remote.clients ? 'linked' : ''}" id="phoneBtn" title="Phone remote">${icon('phone', 14)}<i></i></button>
     <button class="icon-btn" id="palBtn" title="Search and commands (${MOD} K)">${icon('search', 14)}</button>
     <button class="icon-btn" id="themeBtn" title="Switch theme">${icon('theme', 14)}</button>${right}`;
   const d = $('#doUpdate');
@@ -237,6 +238,7 @@ function renderFoot() {
   const c = $('#checkUpdate');
   if (c) c.onclick = checkUpdates;
   $('#palBtn').onclick = openPalette;
+  $('#phoneBtn').onclick = openRemote;
   $('#sideAccs').onclick = (e) => {
     const b = e.target.closest('[data-sa]');
     if (!b) return;
@@ -643,16 +645,37 @@ function teamHtml(m) {
       return `<div class="tc-task ${t.status}" data-tid="${esc(t.id)}" data-st="${t.status}" style="--i:${i}" ${t.msgId ? `data-goto="${t.msgId}"` : ''}>
         <span class="ts">${t.status === 'running' ? '<span class="mini-spin"></span>' : icon(TASK_ICON[t.status] || 'clock', 13)}</span>
         <span class="tid">#${esc(t.id)}</span>
-        <span class="tt">${esc(t.title)}${t.after && t.after.length ? `<span class="after">after #${t.after.map(esc).join(', #')}</span>` : ''}${t.rerouted ? `<span class="after">taken over from ${esc(t.rerouted)}</span>` : ''}</span>
+        <span class="tt">${t.fix ? '<span class="tk-b fix">Fix</span>' : t.check ? '<span class="tk-b chk">Check</span>' : ''}${esc(t.title)}${t.after && t.after.length ? `<span class="after">after #${t.after.map(esc).join(', #')}</span>` : ''}${t.rerouted ? `<span class="after">taken over from ${esc(t.rerouted)}</span>` : ''}</span>
         <span class="tw">${avatar(a, 'xs')}${esc(t.agentName)}</span><span class="te">${el}</span></div>`;
     }).join('');
-  const faces = (m.members || []).map((x, i) => `<span class="face ${x.id === m.leadId ? 'lead' : ''}" style="--i:${i}" title="${esc(x.name)}${x.id === m.leadId ? ' (lead)' : ''}">${avatar(x, 'sm')}</span>`).join('');
+  // Orchestration lanes: the lead on the left hands work to each member on the right.
+  const leadBusy = m.status === 'planning' || m.status === 'reviewing';
+  const lanes = (m.members || []).filter((x) => x.id !== m.leadId || tasks.some((t) => t.agentId === x.id)).map((x, i) => {
+    const mine = tasks.filter((t) => t.agentId === x.id);
+    const now = mine.find((t) => t.status === 'running');
+    const done = mine.filter((t) => t.status === 'done').length;
+    const failed = mine.some((t) => t.status === 'error');
+    const st = now ? 'working' : !mine.length ? (m.status === 'planning' ? 'waiting' : 'idle') : done === mine.length ? 'done' : failed ? 'error' : live ? 'queued' : 'idle';
+    const next = mine.find((t) => t.status === 'pending');
+    const line = now ? now.title : !mine.length ? (m.status === 'planning' ? 'Waiting for the plan' : 'No task') : next && live ? `Up next: ${next.title}` : `${done} of ${mine.length} done`;
+    return `<div class="lane ${st}" style="--i:${i};--ac:${x.color || colorOf(x.id)}"><span class="ln-wire"><i></i></span>
+      <span class="ln-av">${avatar(x, 'sm')}<i class="ln-ring"></i></span><span class="ln-t"><b>${esc(x.name)}</b><small class="${now ? 'shimmer' : ''}">${esc(line)}</small></span>
+      ${mine.length ? `<span class="ln-n">${mine.map((t) => `<i class="${t.status}"></i>`).join('')}</span>` : ''}</div>`;
+  }).join('');
+  const lead = (m.members || []).find((x) => x.id === m.leadId) || { name: m.leadName };
+  const flow = `<div class="tc-flow ${live ? 'live' : ''}">
+      <div class="tf-lead ${leadBusy ? 'busy' : ''}" style="--ac:${lead.color || colorOf(m.leadId)}"><span class="ln-av">${avatar(lead, 'md')}<i class="ln-ring"></i><span class="crown">${icon('crown', 11)}</span></span>
+        <span class="ln-t"><b>${esc(m.leadName)}</b><small class="${leadBusy ? 'shimmer' : ''}">${m.status === 'planning' ? 'Planning' : m.status === 'reviewing' ? (m.round ? `Checking fix round ${m.round}` : 'Checking the work') : live ? 'Orchestrating' : 'Lead'}</small></span></div>
+      <div class="tf-bus"><i></i></div>
+      <div class="tf-lanes">${lanes}</div></div>`;
+  const evs = (m.events || []).slice(-3);
   return `<div class="team-card ${m.status}" data-mid="${m.id}">
-    <div class="tc-head"><span class="tc-orb">${icon('team', 16)}</span><div class="tc-tt"><div class="t">Team run <span class="faint">· lead ${esc(m.leadName)}</span></div>
-      <div class="s">${live ? '<span class="shimmer">' : '<span>'}${esc(sub)}</span>${live ? ` · <span data-since="${m.t}">${ago(m.t)}</span>` : m.ended ? ` · ${dur(m.ended - m.t)}` : ''}</div></div>
-      <span class="grow"></span><div class="faces">${faces}</div></div>
+    <div class="tc-head"><span class="tc-orb">${icon('team', 16)}</span><div class="tc-tt"><div class="t">Team run${m.round ? ` <span class="tk-b fix">${m.round} fix round${m.round > 1 ? 's' : ''}</span>` : ''}</div>
+      <div class="s">${live ? '<span class="shimmer">' : '<span>'}${esc(sub)}</span>${live ? ` · <span data-since="${m.t}">${ago(m.t)}</span>` : m.ended ? ` · ${dur(m.ended - m.t)}` : ''}</div></div></div>
     <div class="tc-bar ${live ? 'live' : ''}"><span style="width:${pct}%"></span></div>
+    ${flow}
     <div class="tc-tasks">${rows}</div>
+    ${evs.length ? `<div class="tc-evs">${evs.map((e) => `<div class="ev">${icon('sparkle', 11)}<span>${esc(e.text)}</span></div>`).join('')}</div>` : ''}
     ${m.error ? `<div class="tc-err">${icon('alert', 14)}${esc(m.error)}</div>` : ''}
     ${m.note && !live ? `<div class="tc-foot"><button class="btn sm ghost" data-note="${esc(m.note)}">${icon('note', 14)}Open team note</button></div>` : ''}
   </div>`;
@@ -808,7 +831,8 @@ function setTeamMode(t, team) {
 // Reply style chip (caveman saves tokens).
 function caveHtml() {
   const v = setting('caveman') || 'full';
-  return `<button class="ctx flat cave ${v === 'off' ? 'off' : ''}" id="caveBtn" title="Reply style: ${esc(CAVE[v][0])}. ${esc(CAVE[v][1])}">${icon('caveman', 13)}<span>${esc(CAVE[v][0])}</span></button>`;
+  const lv = { off: 0, lite: 1, full: 2, ultra: 3 }[v] || 0;
+  return `<button class="ctx flat cave icon-only ${v === 'off' ? 'off' : ''}" id="caveBtn" title="Reply style: ${esc(CAVE[v][0])}. ${esc(CAVE[v][1])}">${icon('caveman', 14)}<span class="cv-lv">${[1, 2, 3].map((k) => `<i class="${k <= lv ? 'on' : ''}"></i>`).join('')}</span></button>`;
 }
 function caveMenu(btn) {
   const v = setting('caveman') || 'full';
@@ -926,8 +950,7 @@ const wsName = (ws) => String(ws || '').split(/[\\/]/).filter(Boolean).pop() || 
 function ctxChipsHtml(t) {
   const g = gitOf(t.workspace);
   const label = !g ? '…' : g.repo ? g.branch || 'detached' : 'No git';
-  return `<button class="ctx" id="envBtn" title="Where agents run">${icon('monitor', 14)}<span>This Computer</span>${icon('down', 13)}</button>
-    <button class="ctx" id="wsBtn" title="Working folder: ${esc(t.workspace)}">${icon('folder', 14)}<span>${esc(wsName(t.workspace))}</span>${icon('down', 13)}</button>
+  return `<button class="ctx" id="wsBtn" title="Working folder: ${esc(t.workspace)}">${icon('folder', 14)}<span>${esc(wsName(t.workspace))}</span>${icon('down', 13)}</button>
     <button class="ctx" id="gitBtn" title="${g && g.repo ? esc(g.root) + (g.github ? ' · github.com/' + esc(g.github) : '') : 'Git'}">${icon(g && g.github ? 'github' : 'branch', 14)}<span>${esc(label)}</span>${g && g.changed ? `<i class="dirty" title="${g.changed} changed files">${g.changed}</i>` : ''}${icon('down', 13)}</button>`;
 }
 
@@ -1634,9 +1657,7 @@ async function doClone(name) {
 
 // ---------- wiring ----------
 function wireCtx(t) {
-  const e = $('#envBtn');
-  if (!e) return;
-  e.onclick = () => envMenu(e);
+  if (!$('#wsBtn')) return;
   $('#wsBtn').onclick = () => wsMenu($('#wsBtn'));
   $('#gitBtn').onclick = () => gitMenu($('#gitBtn'));
 }
@@ -1831,6 +1852,7 @@ function patchMsg(threadId, msg) {
   if (msg.role === 'team') {
     if (hadTasks) nel.classList.add('settled');
     for (const x of $$('.tc-task[data-tid]', nel)) if (hadTasks && prevSt[x.dataset.tid] !== x.dataset.st) x.classList.add('bump');
+    for (const x of $$('.lane', nel)) x.style.animation = 'none';
     refreshComposer();
   }
   $$('details', nel).forEach((x, k) => { if (open[k]) x.open = true; });
@@ -2382,7 +2404,7 @@ async function webSignOut(id) {
 }
 
 // ---------- settings ----------
-const SET_SECTIONS = [['general', 'General', 'gear'], ['appearance', 'Appearance', 'theme'], ['github', 'GitHub', 'github'], ['usage', 'Usage and limits', 'gauge'], ['team', 'Team mode', 'team'], ['accounts', 'New accounts', 'accounts'], ['brain', 'Brain', 'brain'], ['updates', 'Updates', 'download'], ['data', 'Data', 'inbox'], ['keys', 'Shortcuts', 'keyboard']];
+const SET_SECTIONS = [['general', 'General', 'gear'], ['remote', 'Phone remote', 'phone'], ['appearance', 'Appearance', 'theme'], ['github', 'GitHub', 'github'], ['usage', 'Usage and limits', 'gauge'], ['team', 'Team mode', 'team'], ['accounts', 'New accounts', 'accounts'], ['brain', 'Brain', 'brain'], ['updates', 'Updates', 'download'], ['data', 'Data', 'inbox'], ['keys', 'Shortcuts', 'keyboard']];
 function segCtl(key, opts, raw) {
   const v = setting(key);
   return `<div class="seg sm" data-set="${key}"><span class="seg-ind"></span>${opts.map(([val, label]) => `<button data-v='${JSON.stringify(val)}' class="${v === val ? 'on' : ''}">${raw ? label : esc(label)}</button>`).join('')}</div>`;
@@ -2414,6 +2436,7 @@ function renderSettings() {
           ${setRow('Reply style', 'For every account and team member. Caveman keeps facts and code exact but drops filler, so replies cost fewer tokens.', segCtl('caveman', [['off', 'Normal'], ['lite', 'Brief'], ['full', 'Caveman'], ['ultra', 'Ultra']]))}
           ${setRow('Notify me when work finishes', 'A desktop notice when a chat or team run ends while Hivemind is in the background.', toggleCtl('notifyDone'))}
         </div></section>
+        <section id="sec-remote"><h3>Phone remote</h3><div class="set-card" id="remoteCard">${remoteCardHtml()}</div></section>
         <section id="sec-appearance"><h3>Appearance</h3><div class="set-card">
           <div class="set-row col"><div class="set-t"><div class="n">Theme</div></div>
             <div class="themes">${THEMES.map((t) => `<button class="theme-card ${theme === t.id ? 'on' : ''}" data-theme-pick="${t.id}">
@@ -2474,6 +2497,7 @@ function renderSettings() {
         </div></section>
       </div></div></div></div>`;
   enterIfNew('settings');
+  wireRemote();
   requestAnimationFrame(() => $$('.settings .seg').forEach(moveSeg));
   hive.call('brain:summary').then((b) => { if (b && b.dir) { S.brainDir = b.dir; const el = $('#sBrainDir'); if (el) el.textContent = b.dir; } });
   $('#sName').onchange = (e) => saveSetting('userName', e.target.value.trim().slice(0, 40));
@@ -2514,6 +2538,94 @@ function renderSettings() {
     }
   };
 }
+// ---------- phone remote ----------
+function openRemote() {
+  go('settings');
+  setTimeout(() => { const el = $('#sec-remote'); if (el) el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); }, 60);
+}
+function paintRemoteDot() {
+  const b = $('#phoneBtn');
+  if (!b) return;
+  b.classList.toggle('on', !!(S.remote && S.remote.on));
+  b.classList.toggle('linked', !!(S.remote && S.remote.clients));
+}
+const RC_KINDS = { lan: ['Same Wi-Fi', 'wifi'], vpn: ['Tailscale / VPN', 'shield'], tunnel: ['Anywhere', 'globe'] };
+const rcPick = () => { const r = S.remote || { urls: [] }; return r.urls.find((u) => u.kind === S.remoteKind) || r.urls[0]; };
+function remoteCardHtml() {
+  const r = S.remote || { on: false, urls: [] };
+  if (!r.on) {
+    return `${setRow('Control Hivemind from your phone', 'Chat, start team runs, watch agents work and stop them from any phone browser. The phone pairs once with a QR code.', '<button class="switch" id="rcTog" role="switch" aria-checked="false"><i></i></button>')}
+      ${r.error ? `<div class="rc-err">${icon('alert', 14)}${esc(r.error)}</div>` : ''}`;
+  }
+  const pick = rcPick();
+  const tun = r.tunnel || {};
+  return `${setRow('Control Hivemind from your phone', `<span class="rc-live ${r.clients ? 'on' : ''}"><i></i>${r.clients ? `${r.clients} phone${r.clients > 1 ? 's' : ''} connected` : 'On · waiting for a phone'}</span>`, '<button class="switch on" id="rcTog" role="switch" aria-checked="true"><i></i></button>')}
+    <div class="rc-pair">
+      <div class="rc-qr" id="rcQr"><div class="rc-scan"></div></div>
+      <div class="rc-side">
+        <div class="rc-steps"><div><b>1</b>Open the camera on your phone.</div><div><b>2</b>Scan the code. Hivemind opens in the browser.</div><div><b>3</b>Share → Add to Home Screen gives it an app icon.</div></div>
+        ${pick ? `<div class="rc-kinds">${r.urls.map((u) => `<button class="chip ${u === pick ? 'on' : ''}" data-rk="${u.kind}">${icon((RC_KINDS[u.kind] || RC_KINDS.lan)[1], 13)}${(RC_KINDS[u.kind] || RC_KINDS.lan)[0]}</button>`).join('')}</div>
+          <div class="rc-url"><code>${esc(pick.url)}</code><button class="btn sm ghost" id="rcCopy">${icon('copy', 13)}Copy link</button></div>`
+    : '<div class="rc-err">No network found. Connect this computer to Wi-Fi.</div>'}
+      </div>
+    </div>
+    ${setRow('Reach from anywhere', r.cloudflared ? (tun.state === 'on' ? 'On, through a private Cloudflare link (HTTPS). The link changes each time.' : tun.error ? esc(tun.error) : 'For a phone on mobile data. Uses a free Cloudflare quick tunnel.') : 'Install cloudflared, or put Tailscale on both devices. Without one, the phone must be on the same Wi-Fi.',
+    r.cloudflared ? `<button class="btn sm ${tun.state === 'on' ? 'ghost' : ''} ${tun.state === 'starting' ? 'busy' : ''}" id="rcTun">${icon('globe', 13)}${tun.state === 'on' ? 'Turn off' : tun.state === 'starting' ? 'Starting…' : 'Turn on'}</button>` : '<button class="btn sm ghost" id="rcGetCf">Get cloudflared</button>')}
+    ${setRow('Pairing key', 'A new key unpairs every phone.', '<button class="btn sm ghost" id="rcRotate">New key</button>')}
+    ${setRow('Port', 'Change it if another app uses this one.', `<input class="set-in sm" id="rcPort" value="${r.port}" inputmode="numeric" maxlength="5">`)}`;
+}
+async function drawQr() {
+  const r = S.remote;
+  const box = $('#rcQr');
+  const pick = rcPick();
+  if (!box || !r || !r.on || !pick) return;
+  const q = await call('remote:qr', pick.pair);
+  if (!q || !q.d) return;
+  const pad = 2;
+  const n = q.n + pad * 2;
+  box.innerHTML = `<svg viewBox="${-pad} ${-pad} ${n} ${n}" shape-rendering="crispEdges"><rect x="${-pad}" y="${-pad}" width="${n}" height="${n}" fill="#fff"/><path d="${q.d}" fill="#0b0c10"/></svg><div class="rc-scan"></div>`;
+  box.classList.add('ready');
+}
+function paintRemote() {
+  const card = $('#remoteCard');
+  if (!card) return;
+  card.innerHTML = remoteCardHtml();
+  wireRemote();
+}
+function wireRemote() {
+  const card = $('#remoteCard');
+  if (!card) return;
+  if (!S.remote) { call('remote:status').then((r) => { if (r && !r.error) { S.remote = r; paintRemote(); } }); return; }
+  drawQr();
+  card.onclick = async (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    e.stopPropagation();
+    if (b.id === 'rcTog') {
+      b.classList.toggle('on');
+      const r = await call(S.remote.on ? 'remote:stop' : 'remote:start');
+      if (r && !r.error) S.remote = r;
+      paintRemote();
+      if (S.remote.on && !S.remote.error) toast('Remote control is on. Scan the code with your phone.');
+    }
+    if (b.dataset.rk) { S.remoteKind = b.dataset.rk; paintRemote(); }
+    if (b.id === 'rcCopy') {
+      await call('clip:write', rcPick().pair);
+      toast('Link copied. It holds your pairing key, so send it only to yourself.');
+    }
+    if (b.id === 'rcTun') { const r = await call('remote:tunnel', S.remote.tunnel.state !== 'on'); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); }
+    if (b.id === 'rcGetCf') call('shell:openExternal', 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
+    if (b.id === 'rcRotate') {
+      if (!(await confirmBox('Make a new pairing key?', 'Every paired phone must scan the new code.'))) return;
+      S.remote = await call('remote:rotate');
+      paintRemote();
+      toast('New key made. Old phones are unpaired.');
+    }
+  };
+  const port = $('#rcPort');
+  if (port) port.onchange = async () => { const r = await call('remote:port', +port.value); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); };
+}
+
 function moveSeg(seg) {
   const on = $('button.on', seg);
   const ind = $('.seg-ind', seg);
@@ -2553,6 +2665,7 @@ function paletteItems() {
   const items = [
     { g: 'Actions', ic: 'plus', t: 'New chat', k: `${MOD} N`, run: () => newChat() },
     { g: 'Actions', ic: 'team', t: 'New team chat', hint: 'Several accounts on one task', k: `${MOD} ⇧ N`, run: () => newChat(null, true) },
+    { g: 'Actions', ic: 'phone', t: 'Control from phone', hint: 'Pair a phone with a QR code', run: openRemote },
     { g: 'Actions', ic: 'note', t: 'New brain note', run: newNote },
     { g: 'Actions', ic: 'refresh', t: 'Refresh plan limits', run: async () => { await call('usage:refresh'); toast('Plan limits updated.'); } },
     { g: 'Actions', ic: 'accounts', t: 'Add account', run: () => { go('accounts'); editAgent(); } },
@@ -2657,6 +2770,7 @@ hive.on('push:msg', ({ threadId, msg }) => {
   }
 });
 hive.on('push:github', (g) => { S.github = g; rerenderGithub(); });
+hive.on('push:remote', (r) => { const was = S.remote; S.remote = r; if (S.view === 'settings' && (!was || was.on !== r.on || was.clients !== r.clients || (was.tunnel || {}).state !== r.tunnel.state || was.urls.length !== r.urls.length)) paintRemote(); paintRemoteDot(); });
 hive.on('push:threads', (threads) => {
   S.threads = threads;
   renderSide();
@@ -2728,10 +2842,70 @@ window.addEventListener('resize', moveNavInd);
   S.sys = (await hive.call('sys:info').catch(() => null)) || {};
   applySettings();
   prefetchModels();
+  hive.call('remote:status').then((r) => { if (r && !r.error) { S.remote = r; paintRemoteDot(); } });
   if (!S.github) hive.call('github:status').then((g) => { if (g && !g.error) { S.github = g; rerenderGithub(); } });
   if (S.config.theme && S.config.theme !== document.documentElement.dataset.theme) {
     document.documentElement.dataset.theme = S.config.theme;
     localStorage.setItem('theme', S.config.theme);
   }
   render();
+  const th = $('#threads');
+  th.classList.add('intro');
+  setTimeout(() => th.classList.remove('intro'), 1400);
+})();
+
+// ---------- motion layer: ripples, card spotlight, number roll ----------
+(() => {
+  const motionOff = () => REDUCED || document.documentElement.dataset.motion === 'off';
+  const RIP = '.btn, .chip, .nav-item, .new-chat, .mpill, .menu-item, .seg button, .mode-seg button, .gh-tab, .theme-card, .c-plus';
+  document.addEventListener('pointerdown', (e) => {
+    if (motionOff() || e.button) return;
+    const el = e.target.closest(RIP);
+    if (!el || el.disabled) return;
+    const r = el.getBoundingClientRect();
+    const size = Math.max(r.width, r.height) * 2.2;
+    const s = document.createElement('span');
+    s.className = 'rip';
+    s.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left}px;top:${e.clientY - r.top}px`;
+    if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+    el.classList.add('rip-host');
+    el.appendChild(s);
+    setTimeout(() => s.remove(), 650);
+  }, { passive: true });
+  const SPOT = '.card, .stat, .set-card, .team-card, .gh-card';
+  let last = null;
+  document.addEventListener('pointermove', (e) => {
+    if (motionOff()) return;
+    const el = e.target.closest && e.target.closest(SPOT);
+    if (last && last !== el) last.classList.remove('spot');
+    last = el;
+    if (!el) return;
+    el.classList.add('spot');
+    const r = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${e.clientX - r.left}px`);
+    el.style.setProperty('--my', `${e.clientY - r.top}px`);
+  }, { passive: true });
+  // Overview numbers count up when they first show.
+  const roll = (el) => {
+    if (el._rolled || motionOff()) return;
+    el._rolled = true;
+    const to = +el.dataset.count;
+    if (!Number.isFinite(to) || to <= 0) return;
+    const fmt = el.dataset.fmt === 'tok' ? fmtTok : el.dataset.fmt === 'pct' ? (x) => `${Math.round(x)}%` : (x) => String(Math.round(x));
+    const t0 = performance.now();
+    const dur = 900;
+    el.classList.add('rolling');
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / dur);
+      el.textContent = fmt(to * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  new MutationObserver(() => { for (const el of document.querySelectorAll('[data-count]')) roll(el); }).observe(document.getElementById('main'), { childList: true, subtree: true });
+  // Sent: the arrow lifts off.
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('#sendBtn');
+    if (b && !motionOff()) { b.classList.remove('fly'); void b.offsetWidth; b.classList.add('fly'); }
+  }, true);
 })();

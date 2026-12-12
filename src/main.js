@@ -13,6 +13,8 @@ const { WebApps } = require('./webapps');
 const { scan, syncShared } = require('./abilities');
 const { GitHub, Repo, gitInfo, gitCheckout, gitInit } = require('./github');
 const efforts = require('./efforts');
+const { Remote } = require('./remote');
+const qrcode = require('qrcode-generator');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
 
@@ -23,6 +25,7 @@ let usage;
 let hub;
 let web;
 let github;
+let remote;
 // What agents get when GitHub is linked. The token lives in memory only.
 let ghSnap = { login: '', token: '' };
 const dataDir = () => app.getPath('userData');
@@ -309,6 +312,23 @@ function registerIpc() {
   h('team:send', (arg) => hub.team.start(arg));
   h('team:stop', (threadId) => ({ ok: hub.team.stop(threadId) }));
   h('team:running', () => [...hub.team.runs.keys()]);
+  // ---- remote control from a phone ----
+  h('remote:status', () => remote.status());
+  h('remote:start', () => remote.start());
+  h('remote:stop', () => remote.stop());
+  h('remote:rotate', () => remote.rotate());
+  h('remote:port', (port) => remote.setPort(port));
+  h('remote:tunnel', (on) => (on ? remote.startTunnel() : (remote.stopTunnel(), remote.onChange(), remote.status())));
+  // QR code as an SVG path, drawn by the window.
+  h('remote:qr', (text) => {
+    const q = qrcode(0, 'M');
+    q.addData(String(text).slice(0, 600));
+    q.make();
+    const n = q.getModuleCount();
+    let d = '';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+    return { n, d };
+  });
   h('attach:pick', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], title: 'Attach files' });
     return r.canceled ? [] : r.filePaths;
@@ -498,7 +518,7 @@ function registerIpc() {
   });
   h('shell:openPath', (p) => shell.openPath(p));
   h('clip:write', (text) => { clipboard.writeText(String(text || '').slice(0, 2e6)); return true; });
-  h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
+  h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com|developers\.cloudflare\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
   h('stats:get', (opts) => stats(opts || {}));
   h('sys:info', () => ({ host: os.hostname(), user: (() => { try { return os.userInfo().username; } catch { return ''; } })(), platform: process.platform }));
 
@@ -622,8 +642,10 @@ app.whenReady().then(() => {
   // Each run uses quota, so read the real numbers again shortly after it ends.
   const after = {};
   hub.on('finished', (id) => { clearTimeout(after[id]); after[id] = setTimeout(() => refreshPlans([id]), 4000); });
+  remote = new Remote({ hub, getConfig: () => config, saveConfig, onChange: () => send('push:remote', remote.status()) });
   registerIpc();
   createWindow();
+  if (config.remote && config.remote.on) remote.start().catch(() => {});
   web = new WebApps({
     getWin: () => win,
     onPrompt: (id) => { const a = config.agents.find((x) => x.id === id); if (a) { usage.notePrompt(a); hub.pushStatus(); } },
@@ -651,5 +673,5 @@ function planTimer() {
   planIv = setInterval(() => refreshPlans(), (config.settings.refreshMin || 5) * 60 * 1000);
 }
 
-app.on('before-quit', () => hub && hub.stopAll());
+app.on('before-quit', () => { if (hub) hub.stopAll(); if (remote) remote.stop(true); });
 app.on('window-all-closed', () => app.quit());

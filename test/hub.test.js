@@ -150,6 +150,45 @@ function run(threadId, agentId, text, extra = {}) {
   assert.ok(g.mentions.some((m) => m.agent === 'Codex #1' && m.note === tm.note));
   assert.throws(() => hub.team.start({ threadId: tt.id, agentIds: ['a1'], text: 'x' }), /two accounts/);
 
+  // Plan parsing is lenient about what models write.
+  const { parsePlan, stripPlan } = require('../src/team');
+  assert.deepStrictEqual(parsePlan('x ```json\n{"tasks":[{"id":1,"member":"a","title":"t",},]}\n```').map((t) => [t.id, t.agent]), [['1', 'a']]);
+  assert.strictEqual(parsePlan('[{"agent":"b","task":"do"}]'), null, 'bare array without fence is not a plan');
+  assert.strictEqual(parsePlan('```\n[{"agent":"b","task":"do","dependsOn":["#1"]}]\n```')[0].after[0], '1');
+  assert.strictEqual(parsePlan('ok {"tasks":[{"id":"1","agent":"x","title":"y {z}"}]} done')[0].title, 'y {z}');
+  assert.strictEqual(stripPlan('Hi\n```hivemind-plan\n{"tasks":[{"agent":"x","title":"y"}]}\n```'), 'Hi');
+
+  const teamRun = (ids, lead, style) => new Promise((resolve) => {
+    const th = hub.newThread({});
+    process.env.FAKE_TEAM = style;
+    const on = ({ msg }) => { if (msg.role === 'team' && ['done', 'error', 'stopped'].includes(msg.status)) { hub.off('msg', on); delete process.env.FAKE_TEAM; resolve({ tm: msg, th: hub.thread(th.id) }); } };
+    hub.on('msg', on);
+    hub.team.start({ threadId: th.id, agentIds: ids, leadId: lead, text: 'build it' });
+  });
+  // Lead keeps all work: tasks move so every member works.
+  let r = await teamRun(['a1', 'a2', 'a3'], 'a1', 'selfish');
+  assert.strictEqual(r.tm.status, 'done', JSON.stringify(r.tm));
+  assert.deepStrictEqual([...new Set(r.tm.tasks.map((x) => x.agentId))].sort(), ['a1', 'a2', 'a3'], JSON.stringify(r.tm.tasks));
+  assert.ok(r.tm.events.some((e) => /moved from Claude #1/.test(e.text)));
+  // No plan at all: asks again, then splits the work over everyone.
+  r = await teamRun(['a1', 'a2', 'a6'], 'a1', 'noplan');
+  assert.strictEqual(r.tm.status, 'done', JSON.stringify(r.tm));
+  assert.strictEqual(r.th.messages.filter((m) => m.team && m.team.phase === 'plan').length, 2, 'asked twice');
+  assert.deepStrictEqual(r.tm.tasks.map((x) => x.agentId), ['a1', 'a2', 'a6']);
+  assert.deepStrictEqual(r.tm.tasks[1].after, ['1']);
+  // Loose JSON plan with "member" names; idle lead checks the work.
+  r = await teamRun(['a1', 'a2', 'a3'], 'a1', 'loose');
+  assert.strictEqual(r.tm.status, 'done', JSON.stringify(r.tm));
+  assert.deepStrictEqual(r.tm.tasks.map((x) => x.agentId), ['a2', 'a3', 'a1']);
+  assert.ok(r.tm.tasks[2].check && r.tm.tasks[2].after.length === 2);
+  // Review hands a fix back to a member, then reviews again.
+  r = await teamRun(['a1', 'a2'], 'a1', 'fix');
+  assert.strictEqual(r.tm.status, 'done', JSON.stringify(r.tm));
+  const fix = r.tm.tasks.find((x) => x.fix);
+  assert.ok(fix && fix.agentId === 'a2' && fix.status === 'done' && fix.id === '4', JSON.stringify(r.tm.tasks));
+  assert.ok(/round=1/.test(r.tm.summary), r.tm.summary);
+  assert.strictEqual(r.th.messages.filter((m) => m.team && m.team.phase === 'review').length, 2);
+
   // ---- slash commands and shared skills ----
   const mainClaude = path.join(dir, 'home', '.claude');
   fs.mkdirSync(path.join(mainClaude, 'commands'), { recursive: true });
@@ -285,6 +324,65 @@ function run(threadId, agentId, text, extra = {}) {
   const cat = catalog({ provider: 'codex' }, path.join(dir, 'cx'));
   assert.deepStrictEqual(cat.models.map((m) => [m.id, m.efforts.join()]), [['gpt-x', 'low,high']]);
   assert.strictEqual(catalog({ provider: 'codex' }, path.join(dir, 'none')).models[0].id, 'gpt-6.3-astra');
+
+
+  // ---- remote control ----
+  {
+  const { Remote } = require('../src/remote');
+  const http = require('http');
+  config.remote = { port: 47000 + Math.floor(Math.random() * 2000) };
+  const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {} });
+  const rs = await rem.start();
+  assert.ok(rs.on, rs.error);
+  const key = config.remote.key;
+  assert.ok(key.length >= 30);
+  const req = (method, p, { body, cookie, headers = {} } = {}) => new Promise((resolve, reject) => {
+    const rq = http.request({ host: '127.0.0.1', port: config.remote.port, method, path: p, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}), ...headers } }, (res) => {
+      let d = '';
+      res.on('data', (c) => (d += c));
+      res.on('end', () => resolve({ code: res.statusCode, headers: res.headers, body: d }));
+    });
+    rq.on('error', reject);
+    rq.end(body ? JSON.stringify(body) : undefined);
+  });
+  assert.strictEqual((await req('GET', '/api/state')).code, 401, 'no key, no data');
+  assert.strictEqual((await req('GET', '/')).code, 401, 'page asks to pair');
+  assert.strictEqual((await req('GET', '/?k=wrong')).code, 401);
+  const pair = await req('GET', `/?k=${encodeURIComponent(key)}`);
+  assert.strictEqual(pair.code, 302);
+  const cookie = pair.headers['set-cookie'][0].split(';')[0];
+  assert.ok(/HttpOnly/.test(pair.headers['set-cookie'][0]) && /SameSite=Strict/.test(pair.headers['set-cookie'][0]));
+  const rst = JSON.parse((await req('GET', '/api/state', { cookie })).body);
+  assert.ok(rst.agents.some((a) => a.name === 'Claude #1'));
+  assert.strictEqual((await req('POST', '/api/send', { cookie, headers: { 'Content-Type': 'text/plain' } })).code, 415, 'json only');
+  assert.strictEqual((await req('POST', '/api/send', { cookie, body: { text: 'x' }, headers: { Origin: 'http://evil.test' } })).code, 403, 'other sites blocked');
+  // SSE gets live messages for a chat sent from the phone.
+  const got = new Promise((resolve) => {
+    http.get({ host: '127.0.0.1', port: config.remote.port, path: '/api/events', headers: { Cookie: cookie } }, (res) => {
+      let buf = '';
+      res.on('data', (c) => { buf += c; if (/event: msg[\s\S]*"status":"done"/.test(buf)) { res.destroy(); resolve(buf); } });
+    });
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  const sent = JSON.parse((await req('POST', '/api/send', { cookie, body: { text: 'from phone', mode: 'solo', agentId: 'a1' } })).body);
+  assert.ok(sent.threadId, JSON.stringify(sent));
+  const sse = await got;
+  assert.ok(sse.includes('event: hello') && sse.includes('Done. resumed'), 'live reply streamed');
+  const rth = JSON.parse((await req('GET', `/api/thread/${sent.threadId}`, { cookie })).body);
+  assert.strictEqual(rth.messages[0].text, 'from phone');
+  assert.strictEqual(rth.messages[1].status, 'done');
+  // Team from the phone.
+  const tsent = JSON.parse((await req('POST', '/api/send', { cookie, body: { text: 'team from phone', mode: 'team', agentIds: ['a1', 'a2'], leadId: 'a1' } })).body);
+  assert.ok(tsent.threadId && hub.team.runs.has(tsent.threadId), JSON.stringify(tsent));
+  await req('POST', '/api/stop', { cookie, body: { threadId: tsent.threadId } });
+  await new Promise((r) => setTimeout(r, 300));
+  assert.ok(!hub.team.runs.has(tsent.threadId), 'phone stopped the team');
+  rem.rotate();
+  assert.strictEqual((await req('GET', '/api/state', { cookie })).code, 401, 'new key unpairs old phones');
+  for (let i = 0; i < 10; i++) await req('GET', '/api/state', { cookie: 'hv_key=bad' });
+  assert.strictEqual((await req('GET', `/api/state`, { headers: { 'X-Hive-Key': config.remote.key } })).code, 429, 'locked after many wrong keys');
+  rem.stop();
+  }
 
   console.log('hub tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -1,0 +1,384 @@
+// Remote control: a small web app on your own network, so a phone can see chats,
+// send messages (solo or team) and stop runs. Off until you turn it on.
+// Every request needs the pairing key. The phone gets it once from the QR code,
+// then keeps it in a cookie. Optional: a Cloudflare quick tunnel reaches it from anywhere.
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, execFile } = require('child_process');
+
+const UI_DIR = path.join(__dirname, '..', 'renderer', 'remote');
+const SHARED = path.join(__dirname, '..', 'renderer');
+const FILES = {
+  '/': [UI_DIR, 'index.html'], '/app.js': [UI_DIR, 'app.js'], '/app.css': [UI_DIR, 'app.css'],
+  '/manifest.json': [UI_DIR, 'manifest.json'], '/icon.svg': [UI_DIR, 'icon.svg'],
+  '/logos.js': [SHARED, 'logos.js'], '/markdown.js': [SHARED, 'markdown.js'],
+};
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
+const COOKIE = 'hv_key';
+const MAX_BODY = 64 * 1024;
+
+const newKey = () => crypto.randomBytes(24).toString('base64url');
+
+function same(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+function clip(s, n) {
+  s = String(s || '');
+  return s.length > n ? s.slice(0, n) + ' …' : s;
+}
+
+// What the phone needs from a message. Keeps payloads small.
+function slimMsg(m) {
+  if (!m) return m;
+  if (m.role === 'team') {
+    return {
+      id: m.id, role: 'team', status: m.status, goal: clip(m.goal, 400), leadName: m.leadName, leadId: m.leadId, round: m.round || 0,
+      members: m.members, summary: clip(m.summary, 1500), error: m.error,
+      events: (m.events || []).slice(-6),
+      tasks: (m.tasks || []).map((t) => ({ id: t.id, title: t.title, agentName: t.agentName, agentId: t.agentId, color: t.color, status: t.status, check: !!t.check, fix: !!t.fix })),
+    };
+  }
+  return {
+    id: m.id, role: m.role, text: clip(m.text, 20000), status: m.status, error: m.error, t: m.t,
+    agentId: m.agentId, agentName: m.agentName, color: m.color, provider: m.provider, toName: m.toName, model: m.model,
+    team: m.team ? { phase: m.team.phase, taskId: m.team.taskId, taskTitle: m.team.taskTitle } : null,
+    steps: (m.steps || []).slice(-5).map((s) => ({ kind: s.type, label: clip(s.type === 'command' ? s.command : [s.name, s.detail].filter(Boolean).join(' '), 90), done: s.output != null, err: !!s.isError })),
+    thinking: m.status === 'running' ? clip(m.thinking, 300) : '',
+  };
+}
+
+function lanUrls(port) {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const n of list || []) {
+      if (n.family !== 'IPv4' && n.family !== 4) continue;
+      if (n.internal) continue;
+      const vpn = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(n.address) || /tailscale|zerotier|wg/i.test(name);
+      out.push({ kind: vpn ? 'vpn' : 'lan', name, url: `http://${n.address}:${port}` });
+    }
+  }
+  return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'lan' ? -1 : 1));
+}
+
+class Remote {
+  constructor({ hub, getConfig, saveConfig, onChange }) {
+    this.hub = hub;
+    this.getConfig = getConfig;
+    this.saveConfig = saveConfig;
+    this.onChange = onChange || (() => {});
+    this.server = null;
+    this.clients = new Set();
+    this.bad = new Map(); // ip -> { n, until }
+    this.tunnel = { state: 'off', url: '', error: '' };
+    this.tunnelProc = null;
+    this.error = '';
+    this.lastSeen = 0;
+    hub.on('msg', (m) => this.broadcast('msg', { threadId: m.threadId, msg: slimMsg(m.msg) }));
+    hub.on('thread', () => this.broadcast('threads', this.threads()));
+    hub.on('agents', () => this.broadcastSoon('agents'));
+  }
+
+  cfg() {
+    const c = this.getConfig();
+    c.remote = c.remote || {};
+    if (!c.remote.key) { c.remote.key = newKey(); this.saveConfig(); }
+    if (!c.remote.port) c.remote.port = 7788;
+    return c.remote;
+  }
+
+  status() {
+    const r = this.cfg();
+    const on = !!(this.server && this.server.listening);
+    const k = encodeURIComponent(r.key);
+    const urls = on ? lanUrls(r.port).map((u) => ({ ...u, pair: `${u.url}/?k=${k}` })) : [];
+    if (this.tunnel.url) urls.unshift({ kind: 'tunnel', name: 'Anywhere (Cloudflare)', url: this.tunnel.url, pair: `${this.tunnel.url}/?k=${k}` });
+    return {
+      on, port: r.port, urls, error: this.error, clients: this.clients.size, lastSeen: this.lastSeen,
+      tunnel: { ...this.tunnel }, cloudflared: this.cloudflared || null,
+    };
+  }
+
+  async start() {
+    const r = this.cfg();
+    r.on = true;
+    this.saveConfig();
+    if (this.server && this.server.listening) return this.status();
+    this.error = '';
+    await new Promise((resolve) => {
+      const srv = http.createServer((req, res) => this.handle(req, res).catch((e) => this.json(res, 500, { error: e.message })));
+      srv.on('error', (e) => {
+        this.error = e.code === 'EADDRINUSE' ? `Port ${r.port} is in use. Pick another port.` : e.message;
+        this.server = null;
+        resolve();
+      });
+      srv.listen(r.port, '0.0.0.0', () => { this.server = srv; resolve(); });
+    });
+    this.findCloudflared();
+    this.onChange();
+    return this.status();
+  }
+
+  stop(keepSetting) {
+    if (!keepSetting) { this.cfg().on = false; this.saveConfig(); }
+    this.stopTunnel();
+    for (const c of this.clients) { try { c.end(); } catch {} }
+    this.clients.clear();
+    if (this.server) { try { this.server.close(); } catch {} }
+    this.server = null;
+    this.onChange();
+    return this.status();
+  }
+
+  // New key: every paired phone must scan again.
+  rotate() {
+    this.cfg().key = newKey();
+    this.saveConfig();
+    for (const c of this.clients) { try { c.end(); } catch {} }
+    this.clients.clear();
+    this.onChange();
+    return this.status();
+  }
+
+  setPort(port) {
+    port = Math.round(+port);
+    if (!(port >= 1024 && port <= 65535)) throw new Error('Port must be 1024 to 65535.');
+    this.cfg().port = port;
+    this.saveConfig();
+    if (this.server) { this.stop(true); return this.start(); }
+    return this.status();
+  }
+
+  findCloudflared() {
+    if (this.cloudflared !== undefined) return;
+    this.cloudflared = null;
+    execFile(process.platform === 'win32' ? 'where' : 'which', ['cloudflared'], { windowsHide: true }, (err, out) => {
+      const p = !err && String(out).split(/\r?\n/).find((x) => x.trim());
+      this.cloudflared = p ? p.trim() : null;
+      this.onChange();
+    });
+  }
+
+  startTunnel() {
+    if (!this.server) throw new Error('Turn remote control on first.');
+    if (!this.cloudflared) throw new Error('Install cloudflared to reach Hivemind from anywhere.');
+    if (this.tunnelProc) return this.status();
+    this.tunnel = { state: 'starting', url: '', error: '' };
+    const p = spawn(this.cloudflared, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${this.cfg().port}`], { windowsHide: true });
+    this.tunnelProc = p;
+    const read = (d) => {
+      const m = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i.exec(String(d));
+      if (m && !this.tunnel.url) { this.tunnel = { state: 'on', url: m[0], error: '' }; this.onChange(); }
+    };
+    p.stdout.on('data', read);
+    p.stderr.on('data', read);
+    p.on('error', (e) => { this.tunnel = { state: 'off', url: '', error: e.message }; this.tunnelProc = null; this.onChange(); });
+    p.on('close', () => {
+      if (this.tunnelProc === p) {
+        this.tunnelProc = null;
+        if (this.tunnel.state !== 'off') this.tunnel = { state: 'off', url: '', error: this.tunnel.url ? '' : 'The tunnel closed before it was ready.' };
+        this.onChange();
+      }
+    });
+    this.onChange();
+    return this.status();
+  }
+
+  stopTunnel() {
+    const p = this.tunnelProc;
+    this.tunnelProc = null;
+    this.tunnel = { state: 'off', url: '', error: '' };
+    if (p) { try { p.kill(); } catch {} }
+  }
+
+  // ---------- http ----------
+  ip(req) {
+    const a = req.socket.remoteAddress || '';
+    // Through the tunnel everything comes from this machine; use the visitor's address then.
+    if (/^(::ffff:)?127\.|^::1$/.test(a) && req.headers['cf-connecting-ip']) return String(req.headers['cf-connecting-ip']);
+    return a;
+  }
+
+  locked(ip) {
+    const b = this.bad.get(ip);
+    return b && b.n >= 10 && b.until > Date.now();
+  }
+
+  strike(ip) {
+    const b = this.bad.get(ip) || { n: 0, until: 0 };
+    if (b.until < Date.now()) b.n = 0;
+    b.n++;
+    b.until = Date.now() + 10 * 60 * 1000;
+    this.bad.set(ip, b);
+  }
+
+  keyOf(req, url) {
+    const ck = String(req.headers.cookie || '').split(/;\s*/).find((x) => x.startsWith(`${COOKIE}=`));
+    return url.searchParams.get('k') || req.headers['x-hive-key'] || (ck ? decodeURIComponent(ck.slice(COOKIE.length + 1)) : '');
+  }
+
+  head(res, code, type, extra = {}) {
+    res.writeHead(code, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+      ...extra,
+    });
+  }
+
+  // The page itself is not secret; without a key it shows how to pair.
+  page(res, code) {
+    this.head(res, code, TYPES['.html']);
+    res.end(fs.readFileSync(path.join(UI_DIR, 'index.html')));
+  }
+
+  json(res, code, body) {
+    this.head(res, code, 'application/json');
+    res.end(JSON.stringify(body));
+  }
+
+  async handle(req, res) {
+    const url = new URL(req.url, 'http://x');
+    const ip = this.ip(req);
+    if (this.locked(ip)) return this.json(res, 429, { error: 'Too many wrong keys. Wait 10 minutes.' });
+    const key = this.keyOf(req, url);
+    const ok = same(key, this.cfg().key);
+    const pathName = url.pathname;
+
+    // Static files: the page loads without the key so it can show "scan to pair".
+    if (req.method === 'GET' && FILES[pathName]) {
+      if (pathName === '/' && url.searchParams.has('k')) {
+        if (!ok) { this.strike(ip); return this.page(res, 401); }
+        // Keep the key in a cookie and drop it from the address bar.
+        const secure = this.tunnel.url && String(req.headers.host || '').endsWith('trycloudflare.com') ? '; Secure' : '';
+        this.head(res, 302, 'text/plain', {
+          'Set-Cookie': `${COOKIE}=${encodeURIComponent(key)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000${secure}`,
+          Location: '/',
+        });
+        return res.end();
+      }
+      if (pathName === '/' && !ok) return this.page(res, 401);
+      const [dir, name] = FILES[pathName];
+      const body = fs.readFileSync(path.join(dir, name));
+      this.head(res, 200, TYPES[path.extname(name)] || 'application/octet-stream');
+      return res.end(body);
+    }
+    if (!pathName.startsWith('/api/')) { this.head(res, 404, 'text/plain'); return res.end('Not found'); }
+    if (!ok) { this.strike(ip); return this.json(res, 401, { error: 'Pair again: scan the QR code in Hivemind.' }); }
+    this.lastSeen = Date.now();
+
+    if (req.method === 'GET') {
+      if (pathName === '/api/state') return this.json(res, 200, this.state());
+      if (pathName === '/api/events') return this.events(req, res);
+      const m = /^\/api\/thread\/([\w-]+)$/.exec(pathName);
+      if (m) {
+        const t = this.hub.thread(m[1]);
+        if (!t) return this.json(res, 404, { error: 'Chat not found.' });
+        return this.json(res, 200, { id: t.id, title: t.title, workspace: t.workspace, team: t.team || null, messages: t.messages.slice(-60).map(slimMsg) });
+      }
+      return this.json(res, 404, { error: 'Not found' });
+    }
+    if (req.method !== 'POST') return this.json(res, 405, { error: 'Method not allowed' });
+    // JSON only, and from this page: stops other sites from posting with the cookie.
+    if (!/^application\/json/.test(req.headers['content-type'] || '')) return this.json(res, 415, { error: 'JSON only' });
+    const origin = req.headers.origin;
+    let originHost = '';
+    try { originHost = origin ? new URL(origin).host : ''; } catch { originHost = '?'; }
+    if (origin && originHost !== req.headers.host) return this.json(res, 403, { error: 'Bad origin' });
+    const body = await this.body(req);
+    try {
+      return this.json(res, 200, this.action(pathName, body));
+    } catch (e) {
+      return this.json(res, 400, { error: e.message || String(e) });
+    }
+  }
+
+  action(p, b) {
+    const hub = this.hub;
+    if (p === '/api/send') {
+      const text = String(b.text || '').trim().slice(0, 20000);
+      if (!text) throw new Error('Type a message first.');
+      let t = b.threadId ? hub.thread(String(b.threadId)) : null;
+      if (!t) {
+        t = hub.newThread({ agentId: b.agentId });
+        hub.emit('thread', t);
+      }
+      if (b.mode === 'team') {
+        const ids = Array.isArray(b.agentIds) ? b.agentIds.map(String) : [];
+        hub.team.start({ threadId: t.id, agentIds: ids, leadId: String(b.leadId || ''), text, picks: {} });
+      } else {
+        hub.send({ threadId: t.id, agentId: String(b.agentId || t.agentId || ''), text, effort: typeof b.effort === 'string' ? b.effort : '' });
+      }
+      return { ok: true, threadId: t.id };
+    }
+    if (p === '/api/stop') {
+      const t = hub.thread(String(b.threadId || ''));
+      if (!t) throw new Error('Chat not found.');
+      if (hub.team.runs.has(t.id)) hub.team.stop(t.id);
+      for (const [aid, l] of Object.entries(hub.live)) if (l.threadId === t.id && l.state === 'working') hub.stop(aid);
+      return { ok: true };
+    }
+    if (p === '/api/stopAll') { hub.team.stopAll(); hub.stopAll(); return { ok: true }; }
+    throw new Error('Unknown action');
+  }
+
+  body(req) {
+    return new Promise((resolve, reject) => {
+      let n = 0;
+      const parts = [];
+      req.on('data', (d) => {
+        n += d.length;
+        if (n > MAX_BODY) { reject(new Error('Too big')); req.destroy(); } else parts.push(d);
+      });
+      req.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8') || '{}')); } catch { resolve({}); }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  threads() {
+    return this.hub.threadList().filter((t) => !t.empty).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 60);
+  }
+
+  agents() {
+    return this.hub.agentStatus().map((a) => ({
+      id: a.id, name: a.name, provider: a.provider, color: a.color, state: a.state, lastLine: clip(a.lastLine, 120), threadId: a.threadId,
+    }));
+  }
+
+  state() {
+    const c = this.getConfig();
+    return { agents: this.agents(), threads: this.threads(), caveman: (c.settings || {}).caveman || 'off', host: os.hostname() };
+  }
+
+  events(req, res) {
+    this.head(res, 200, 'text/event-stream', { Connection: 'keep-alive' });
+    res.write(`event: hello\ndata: ${JSON.stringify(this.state())}\n\n`);
+    this.clients.add(res);
+    this.onChange();
+    const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+    req.on('close', () => { clearInterval(ping); this.clients.delete(res); this.onChange(); });
+  }
+
+  broadcast(ev, data) {
+    if (!this.clients.size) return;
+    const line = `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const c of this.clients) { try { c.write(line); } catch {} }
+  }
+
+  broadcastSoon(what) {
+    if (!this.clients.size || this.soon) return;
+    this.soon = setTimeout(() => { this.soon = null; if (what === 'agents') this.broadcast('agents', this.agents()); }, 400);
+  }
+}
+
+module.exports = { Remote, slimMsg, lanUrls };

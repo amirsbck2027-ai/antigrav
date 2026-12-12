@@ -6,6 +6,8 @@
     brain: '<circle cx="4" cy="4.5" r="1.75"/><circle cx="12" cy="4" r="1.75"/><circle cx="8" cy="12" r="1.75"/><path d="M5.6 5.3 7.1 10.4M10.6 5.2 8.9 10.4M5.75 4.4h4.5"/>',
     accounts: '<circle cx="6" cy="5.25" r="2.5"/><path d="M1.75 13.25c.5-2.3 2.2-3.5 4.25-3.5s3.75 1.2 4.25 3.5"/><path d="M10.5 3a2.4 2.4 0 0 1 0 4.6M12 9.9c1.2.5 2 1.6 2.25 3.35"/>',
     plus: '<path d="M8 3v10M3 8h10"/>',
+    phone: '<rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75"/><path d="M7 12h2"/>',
+    wifi: '<path d="M2 6.2a8.5 8.5 0 0 1 12 0M4.2 8.6a5.3 5.3 0 0 1 7.6 0M6.4 11a2.2 2.2 0 0 1 3.2 0"/><circle cx="8" cy="13.1" r=".6" fill="currentColor"/>',
     folder: '<path d="M1.75 4.25c0-.7.55-1.25 1.25-1.25h3l1.5 1.75H13c.7 0 1.25.55 1.25 1.25v6c0 .7-.55 1.25-1.25 1.25H3c-.7 0-1.25-.55-1.25-1.25z"/>',
     up: '<path d="M8 13V3.5M4 7.5 8 3.5l4 4"/>',
     stop: '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" stroke="none"/>',
