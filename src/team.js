@@ -68,7 +68,7 @@ class Team {
     }).join('\n');
   }
 
-  start({ threadId, agentIds, leadId, text }) {
+  start({ threadId, agentIds, leadId, text, picks }) {
     const hub = this.hub;
     const thread = hub.thread(threadId);
     if (!thread) throw new Error('Chat not found.');
@@ -93,7 +93,7 @@ class Team {
     hub.saveThreads();
     hub.emit('thread', thread);
 
-    const run = { stopped: false, msg: team, thread };
+    const run = { stopped: false, msg: team, thread, picks: picks && typeof picks === 'object' ? picks : {} };
     this.runs.set(threadId, run);
     this.flow(run, members, lead).catch((e) => {
       team.status = 'error';
@@ -134,7 +134,10 @@ class Team {
     const resumeId = p.supportsResume ? thread.sessions[agent.id] : null;
     const label = phase === 'plan' ? `Plan the team's work: ${run.msg.goal}` : phase === 'review' ? 'Review the team\'s work' : extra.taskTitle || 'Team task';
     hub.prepare(agent, thread, '');
-    return hub.startRun(agent, thread, msg, prompt, { resumeId, approval: phase === 'plan' ? 'safe' : undefined, task: label });
+    const pick = run.picks[agent.id] || {};
+    const model = typeof pick.model === 'string' ? pick.model.slice(0, 80) : '';
+    const effort = typeof pick.effort === 'string' ? pick.effort : '';
+    return hub.startRun(agent, thread, msg, prompt, { resumeId, model, effort, approval: phase === 'plan' ? 'safe' : undefined, task: label });
   }
 
   async flow(run, members, lead) {

@@ -38,7 +38,7 @@ const claude = {
   profileEnv(agent, profileDir) {
     return agent.useDefaultLogin ? {} : { CLAUDE_CONFIG_DIR: profileDir };
   },
-  buildArgs(agent, { resumeId, github } = {}) {
+  buildArgs(agent, { resumeId, github, effort } = {}) {
     const mode = { safe: 'default', auto_edit: 'acceptEdits', full: 'bypassPermissions' }[agent.approval] || 'acceptEdits';
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode];
     // Headless runs cannot answer permission prompts, so allow git and gh up front.
@@ -47,6 +47,7 @@ const claude = {
       args.push('--allowedTools', process.platform === 'win32' ? `"${tools}"` : tools);
     }
     if (agent.model) args.push('--model', agent.model);
+    if (effort && /^(low|medium|high|xhigh|max)$/.test(effort)) args.push('--effort', effort);
     if (resumeId) args.push('--resume', resumeId);
     return args;
   },
@@ -107,8 +108,8 @@ const claude = {
     }
     return ev;
   },
-  models: ['opus', 'sonnet', 'haiku'],
-  efforts: ['high'],
+  models: ['fable', 'opus', 'sonnet', 'haiku'],
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   strengths: 'careful multi-file coding, refactors, architecture and code review',
   loginCommand: 'claude',
   loginHint: 'In the window that opens, type /login and finish sign-in in the browser. Then close it.',
@@ -135,7 +136,7 @@ const codex = {
       if (github) args.push('-c', 'sandbox_workspace_write.network_access=true');
     }
     if (agent.model) args.push('-m', agent.model);
-    if (effort && /^(minimal|low|medium|high|xhigh)$/.test(effort)) args.push('-c', `model_reasoning_effort="${effort}"`);
+    if (effort && /^(none|minimal|low|medium|high|xhigh|max|ultra|persistent)$/.test(effort)) args.push('-c', `model_reasoning_effort="${effort}"`);
     for (const img of images) args.push('-i', img);
     args.push('-'); // read prompt from stdin
     return args;
@@ -203,7 +204,7 @@ const codex = {
     return ev;
   },
   models: [],
-  efforts: ['low', 'medium', 'high', 'xhigh'],
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   strengths: 'fast implementation, tests, scripts and debugging',
   loginCommand: 'codex login',
   loginHint: 'Finish ChatGPT sign-in in the browser that opens. Then close the window.',
@@ -377,7 +378,7 @@ const copilot = {
     // Copilot keeps its sign-in under ~/.copilot. Separate homes give separate logins.
     return agent.useDefaultLogin ? {} : { HOME: profileDir, USERPROFILE: profileDir, XDG_CONFIG_HOME: profileDir };
   },
-  buildArgs(agent, { promptFile, github } = {}) {
+  buildArgs(agent, { promptFile, github, effort } = {}) {
     const ask = `Your full instructions are in the file ${promptFile}. Read that file first, then do what it says.`;
     const q = (s) => (process.platform === 'win32' ? `"${s}"` : s);
     const args = ['-p', q(ask)];
@@ -387,11 +388,12 @@ const copilot = {
       if (github) args.push('--allow-tool', q('shell(git)'), '--allow-tool', q('shell(gh)'));
     }
     if (agent.model) args.push('--model', agent.model);
+    if (effort && /^(none|minimal|low|medium|high|xhigh|max)$/.test(effort)) args.push('--reasoning-effort', effort);
     return args;
   },
   parseLine() { return []; },
-  models: ['claude-sonnet-4.5', 'gpt-5', 'claude-haiku-4.5'],
-  efforts: [],
+  models: ['auto', 'claude-sonnet-5.5', 'gpt-6.2-sol'],
+  efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
   strengths: 'GitHub work: issues, pull requests, Actions, and code changes that end in a PR',
   loginCommand: 'copilot',
   loginHint: 'Type /login and finish GitHub sign-in in the browser. Then type /exit.',

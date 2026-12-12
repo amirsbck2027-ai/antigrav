@@ -145,4 +145,174 @@ async function gitInit(cwd) {
   return gitInfo(cwd);
 }
 
-module.exports = { GitHub, gitInfo, gitCheckout, gitInit };
+// ---- straight-to-GitHub actions for one working folder ----
+// Every value goes in as its own argument (no shell), so names and messages cannot run commands.
+const REF_RE = /^(?!-)(?!.*\.\.)[\w./@+-]{1,120}$/;
+const firstErr = (r, fallback) => (r.err || r.out).split('\n').map((l) => l.trim()).filter(Boolean).pop() || fallback;
+function json(r) { try { return JSON.parse(r.out || '[]'); } catch { return []; } }
+
+class Repo {
+  constructor(gh, cwd) {
+    if (!cwd || !fs.existsSync(cwd)) throw new Error('That folder does not exist.');
+    this.gh = gh;
+    this.cwd = cwd;
+  }
+  git(args, timeout) { return run('git', args, { cwd: this.cwd, timeout: timeout || 60000 }); }
+  ghr(args, timeout) { return run(this.gh, args, { cwd: this.cwd, timeout: timeout || 30000 }); }
+
+  async changes() {
+    const [st, ab, last] = await Promise.all([
+      this.git(['status', '--porcelain=v1', '-uall']),
+      this.git(['rev-list', '--left-right', '--count', '@{upstream}...HEAD']),
+      this.git(['log', '-8', '--pretty=format:%h%x09%s%x09%an%x09%ct']),
+    ]);
+    // run() trims the output, so the first line may have lost its leading space.
+    const files = st.ok ? st.out.split('\n').filter(Boolean).slice(0, 400).map((l) => {
+      const m = /^\s*(\S{1,2})\s+(.+)$/.exec(l) || [, '?', l];
+      return { st: m[1], path: m[2] };
+    }) : [];
+    let behind = 0, ahead = 0, upstream = false;
+    if (ab.ok) { [behind, ahead] = ab.out.split(/\s+/).map(Number); upstream = true; }
+    const commits = last.ok ? last.out.split('\n').filter(Boolean).map((l) => { const [sha, msg, who, t] = l.split('\t'); return { sha, msg, who, t: +t * 1000 }; }) : [];
+    return { files, ahead, behind, upstream, commits };
+  }
+
+  // Stage everything, commit, push. Never force.
+  async commitPush({ message, push = true }) {
+    const msg = String(message || '').trim().slice(0, 2000);
+    const st = await this.git(['status', '--porcelain']);
+    if (st.ok && st.out.trim()) {
+      if (!msg) throw new Error('Write a commit message first.');
+      let r = await this.git(['add', '-A']);
+      if (!r.ok) throw new Error(firstErr(r, 'git add failed.'));
+      r = await this.git(['commit', '-m', msg]);
+      if (!r.ok) throw new Error(firstErr(r, 'git commit failed.'));
+    }
+    if (!push) return { ok: true };
+    const br = await this.git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const branch = br.out;
+    if (!branch || branch === 'HEAD') throw new Error('Not on a branch. Switch to a branch first.');
+    const r = await this.git(['push', '-u', 'origin', branch], 180000);
+    if (!r.ok) throw new Error(firstErr(r, 'git push failed.'));
+    return { ok: true, branch };
+  }
+
+  async pull() {
+    const r = await this.git(['pull', '--ff-only'], 180000);
+    if (!r.ok) throw new Error(firstErr(r, 'git pull failed.'));
+    return { ok: true, text: r.out.split('\n').pop() };
+  }
+
+  // New GitHub repo from this folder, then push.
+  async publish({ name, isPrivate = true }) {
+    if (!/^[\w.-]{1,100}$/.test(name || '')) throw new Error('Use letters, numbers, dot, dash or underscore for the name.');
+    const head = await this.git(['rev-parse', 'HEAD']);
+    if (!head.ok) {
+      await this.git(['add', '-A']);
+      const c = await this.git(['commit', '-m', 'First commit']);
+      if (!c.ok) throw new Error(firstErr(c, 'Could not make the first commit.'));
+    }
+    const r = await this.ghr(['repo', 'create', name, isPrivate ? '--private' : '--public', '--source', '.', '--remote', 'origin', '--push'], 180000);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not create the repository.'));
+    return { ok: true, url: (r.out.match(/https:\/\/github\.com\/\S+/) || [''])[0] };
+  }
+
+  async prs() {
+    const r = await this.ghr(['pr', 'list', '--state', 'all', '--limit', '20', '--json', 'number,title,headRefName,baseRefName,state,isDraft,url,author,updatedAt']);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not list pull requests.'));
+    return json(r).map((p) => ({ n: p.number, title: p.title, head: p.headRefName, base: p.baseRefName, state: p.isDraft ? 'DRAFT' : p.state, url: p.url, by: (p.author || {}).login || '', t: Date.parse(p.updatedAt) || 0 }));
+  }
+  async prCreate({ title, body, base, draft }) {
+    const args = ['pr', 'create'];
+    if (title) args.push('--title', String(title).slice(0, 250), '--body', String(body || '').slice(0, 60000));
+    else args.push('--fill');
+    if (base) { if (!REF_RE.test(base)) throw new Error('Bad base branch.'); args.push('--base', base); }
+    if (draft) args.push('--draft');
+    const r = await this.ghr(args, 60000);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not open the pull request.'));
+    return { ok: true, url: (r.out.match(/https:\/\/github\.com\/\S+/) || [''])[0] };
+  }
+  async prMerge({ n, method }) {
+    const m = { squash: '--squash', merge: '--merge', rebase: '--rebase' }[method] || '--squash';
+    const r = await this.ghr(['pr', 'merge', String(+n), m, '--delete-branch'], 60000);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not merge.'));
+    return { ok: true };
+  }
+
+  async issues() {
+    const r = await this.ghr(['issue', 'list', '--state', 'open', '--limit', '25', '--json', 'number,title,labels,url,author,updatedAt,comments']);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not list issues.'));
+    return json(r).map((i) => ({ n: i.number, title: i.title, labels: (i.labels || []).map((l) => l.name).slice(0, 4), url: i.url, by: (i.author || {}).login || '', t: Date.parse(i.updatedAt) || 0, comments: (i.comments || []).length }));
+  }
+  async issueCreate({ title, body }) {
+    if (!String(title || '').trim()) throw new Error('Give the issue a title.');
+    const r = await this.ghr(['issue', 'create', '--title', String(title).slice(0, 250), '--body', String(body || '').slice(0, 60000)], 60000);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not create the issue.'));
+    return { ok: true, url: (r.out.match(/https:\/\/github\.com\/\S+/) || [''])[0] };
+  }
+
+  async releases() {
+    const [r, tags] = await Promise.all([
+      this.ghr(['release', 'list', '--limit', '15', '--json', 'tagName,name,isLatest,isDraft,isPrerelease,publishedAt,createdAt']),
+      this.git(['tag', '--sort=-v:refname']),
+    ]);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not list releases.'));
+    return {
+      list: json(r).map((x) => ({ tag: x.tagName, name: x.name || x.tagName, latest: !!x.isLatest, draft: !!x.isDraft, pre: !!x.isPrerelease, t: Date.parse(x.publishedAt || x.createdAt) || 0 })),
+      tags: tags.ok ? tags.out.split('\n').filter(Boolean).slice(0, 30) : [],
+    };
+  }
+  async releaseCreate({ tag, title, notes, generate, draft, prerelease, target, files }) {
+    if (!REF_RE.test(tag || '')) throw new Error('Give a tag like v1.2.3.');
+    const args = ['release', 'create', tag, '--title', String(title || tag).slice(0, 250)];
+    if (generate) args.push('--generate-notes');
+    if (notes) args.push('--notes', String(notes).slice(0, 100000));
+    else if (!generate) args.push('--notes', '');
+    if (draft) args.push('--draft');
+    if (prerelease) args.push('--prerelease');
+    if (target) { if (!REF_RE.test(target)) throw new Error('Bad target branch.'); args.push('--target', target); }
+    for (const f of (files || []).slice(0, 20)) if (typeof f === 'string' && fs.existsSync(f)) args.push(f);
+    const r = await this.ghr(args, 15 * 60e3);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not publish the release.'));
+    return { ok: true, url: (r.out.match(/https:\/\/github\.com\/\S+/) || [''])[0] };
+  }
+
+  async workflows() {
+    const [w, runs] = await Promise.all([
+      this.ghr(['workflow', 'list', '--all', '--json', 'id,name,path,state']),
+      this.ghr(['run', 'list', '--limit', '20', '--json', 'databaseId,displayTitle,status,conclusion,workflowName,headBranch,event,createdAt,updatedAt,url']),
+    ]);
+    if (!w.ok && !runs.ok) throw new Error(firstErr(w, 'Could not read Actions.'));
+    const flows = json(w).map((x) => ({ id: x.id, name: x.name, path: x.path, on: x.state === 'active' }));
+    // Which workflows can be started by hand (they list workflow_dispatch).
+    for (const f of flows) {
+      try { f.manual = /^\s*workflow_dispatch\s*:|[\[,\s]workflow_dispatch[\],\s]|^\s*-\s*workflow_dispatch/m.test(fs.readFileSync(path.join(this.cwd, f.path), 'utf8')); } catch { f.manual = null; }
+    }
+    return {
+      flows,
+      runs: json(runs).map((x) => ({ id: x.databaseId, title: x.displayTitle, status: x.status, result: x.conclusion || '', flow: x.workflowName, branch: x.headBranch, event: x.event, t: Date.parse(x.createdAt) || 0, upd: Date.parse(x.updatedAt) || 0, url: x.url })),
+    };
+  }
+  async workflowRun({ id, ref }) {
+    const args = ['workflow', 'run', String(id)];
+    if (ref) { if (!REF_RE.test(ref)) throw new Error('Bad branch.'); args.push('--ref', ref); }
+    const r = await this.ghr(args, 60000);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not start the workflow.'));
+    return { ok: true };
+  }
+  async runAct({ id, act }) {
+    const n = String(+id);
+    const args = act === 'cancel' ? ['run', 'cancel', n] : act === 'rerunFailed' ? ['run', 'rerun', n, '--failed'] : ['run', 'rerun', n];
+    const r = await this.ghr(args, 60000);
+    if (!r.ok) throw new Error(firstErr(r, 'That did not work.'));
+    return { ok: true };
+  }
+  async runLog({ id }) {
+    let r = await this.ghr(['run', 'view', String(+id), '--log-failed'], 90000);
+    if (!r.ok || !r.out.trim()) r = await this.ghr(['run', 'view', String(+id)], 60000);
+    if (!r.ok) throw new Error(firstErr(r, 'Could not read the log.'));
+    return { text: r.out.slice(-60000) };
+  }
+}
+
+module.exports = { GitHub, Repo, gitInfo, gitCheckout, gitInit };

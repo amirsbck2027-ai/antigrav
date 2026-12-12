@@ -37,7 +37,7 @@ let ghOn = false;
 const githubEnv = () => (ghOn ? { env: { GH_TOKEN: 'tok123' }, note: '=== GITHUB ===\nThe user linked GitHub as @octo.' } : null);
 const hub = new Hub({ dataDir: dir, brain, usage, getConfig: () => config, githubEnv });
 
-function run(threadId, agentId, text) {
+function run(threadId, agentId, text, extra = {}) {
   return new Promise((resolve) => {
     let id = null;
     const done = [];
@@ -46,7 +46,7 @@ function run(threadId, agentId, text) {
       if (id && msg.id === id) { hub.off('msg', onMsg); resolve(msg); } else done.push(msg);
     };
     hub.on('msg', onMsg);
-    id = hub.send({ threadId, agentId, text }).msgId;
+    id = hub.send({ threadId, agentId, text, ...extra }).msgId;
     const early = done.find((m) => m.id === id);
     if (early) { hub.off('msg', onMsg); resolve(early); }
   });
@@ -268,6 +268,23 @@ function run(threadId, agentId, text) {
   const m10 = await run(t9.id, 'a1', 'hello');
   assert.strictEqual(m10.status, 'done', m10.error);
   ghOn = false;
+
+  // Reply style and reasoning effort reach the CLI.
+  config.settings = { caveman: 'full' };
+  const m11 = await run(t9.id, 'a1', 'hello again', { effort: 'max' });
+  assert.ok(m11.text.includes('caveman=true'), m11.text);
+  assert.ok(m11.text.includes('effort=max'), m11.text);
+  config.settings = { caveman: 'off' };
+  const m12 = await run(t9.id, 'a1', 'and again');
+  assert.ok(m12.text.includes('caveman=false') && m12.text.includes('effort=none'), m12.text);
+  const xe = getProvider('codex').buildArgs({ approval: 'auto_edit' }, { effort: 'ultra' }).join(' ');
+  assert.ok(xe.includes('model_reasoning_effort="ultra"'), xe);
+  const { catalog } = require('../src/efforts');
+  fs.mkdirSync(path.join(dir, 'cx'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'cx', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-x', display_name: 'GPT X', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] }, { slug: 'hidden', visibility: 'hide' }] }));
+  const cat = catalog({ provider: 'codex' }, path.join(dir, 'cx'));
+  assert.deepStrictEqual(cat.models.map((m) => [m.id, m.efforts.join()]), [['gpt-x', 'low,high']]);
+  assert.strictEqual(catalog({ provider: 'codex' }, path.join(dir, 'none')).models[0].id, 'gpt-6.3-astra');
 
   console.log('hub tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

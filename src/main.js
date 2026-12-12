@@ -11,7 +11,8 @@ const { readJson, writeJson, uid } = require('./store');
 const { fetchPlan, agyModels, poolOf } = require('./planlimits');
 const { WebApps } = require('./webapps');
 const { scan, syncShared } = require('./abilities');
-const { GitHub, gitInfo, gitCheckout, gitInit } = require('./github');
+const { GitHub, Repo, gitInfo, gitCheckout, gitInit } = require('./github');
+const efforts = require('./efforts');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
 
@@ -54,6 +55,9 @@ const DEFAULT_SETTINGS = {
   shareSetup: true,
   autoUpdate: true,
   githubForAgents: true,
+  githubPush: 'direct',
+  caveman: 'full',
+  sideOpen: true,
   userName: '',
   accent: 'cobalt',
   radius: 'balanced',
@@ -80,6 +84,9 @@ const SETTING_RULES = {
   shareSetup: (v) => typeof v === 'boolean',
   autoUpdate: (v) => typeof v === 'boolean',
   githubForAgents: (v) => typeof v === 'boolean',
+  githubPush: (v) => ['direct', 'branch'].includes(v),
+  caveman: (v) => ['off', 'lite', 'full', 'ultra'].includes(v),
+  sideOpen: (v) => typeof v === 'boolean',
   userName: (v) => typeof v === 'string' && v.length <= 40,
   accent: (v) => ['model', 'cobalt', 'iris', 'amber', 'mono'].includes(v),
   radius: (v) => ['sharp', 'balanced', 'soft'].includes(v),
@@ -179,8 +186,12 @@ function githubEnv() {
   return {
     env: { GH_TOKEN: ghSnap.token, GITHUB_TOKEN: ghSnap.token },
     note: `=== GITHUB ===\nThe user linked GitHub as @${ghSnap.login}. git and the gh CLI are signed in for you (GH_TOKEN is set). ` +
-      'Use them when the request needs GitHub: clone, branch, commit, push, pull requests, issues, Actions. ' +
-      'Push to a new branch unless the user names one, and never print the token.',
+      'Use them whenever the request needs GitHub: clone, branch, commit, push, pull requests, issues, releases (gh release create <tag> --generate-notes, attach build files), ' +
+      'and Actions (gh workflow list, gh workflow run <file> --ref <branch>, gh run watch <id>, gh run view <id> --log-failed, gh run rerun <id> --failed). ' +
+      (config.settings.githubPush === 'branch'
+        ? 'Push changes to a new branch and open a pull request unless the user names a branch. '
+        : 'When the work is done, commit and push straight to the branch the folder is on, unless the user asks for a pull request. ') +
+      'Never force-push, never rewrite pushed history, and never print the token.',
   };
 }
 
@@ -340,7 +351,10 @@ function registerIpc() {
     const a = config.agents.find((x) => x.id === id);
     if (!a) return { models: [] };
     const p = getProvider(a.provider);
-    if (a.provider !== 'antigravity') return { models: p.models || [] };
+    if (a.provider !== 'antigravity') {
+      const cat = efforts.catalog(a, path.join(dataDir(), 'profiles', a.id));
+      return cat.models.length ? { models: cat.models.map((m) => m.id), info: Object.fromEntries(cat.models.map((m) => [m.id, m])), efforts: cat.efforts, live: cat.live } : { models: p.models || [], efforts: p.efforts || [] };
+    }
     const c = modelCache[id];
     if (c && Date.now() - c.t < 10 * 60e3) return c.r;
     const profileDir = path.join(dataDir(), 'profiles', a.id);
@@ -501,6 +515,24 @@ function registerIpc() {
     const r = await github.clone(String(name || '').trim(), config.defaultWorkspace);
     return r;
   });
+  // Straight-to-GitHub actions for a working folder.
+  const repo = (a) => new Repo(github.gh, String((a && a.cwd) || ''));
+  h('gh:changes', (a) => repo(a).changes());
+  h('gh:commitPush', (a) => repo(a).commitPush(a));
+  h('gh:pull', (a) => repo(a).pull());
+  h('gh:publish', (a) => repo(a).publish({ name: String(a.name || ''), isPrivate: a.isPrivate !== false }));
+  h('gh:prs', (a) => repo(a).prs());
+  h('gh:prCreate', (a) => repo(a).prCreate(a));
+  h('gh:prMerge', (a) => repo(a).prMerge(a));
+  h('gh:issues', (a) => repo(a).issues());
+  h('gh:issueCreate', (a) => repo(a).issueCreate(a));
+  h('gh:releases', (a) => repo(a).releases());
+  h('gh:releaseCreate', (a) => repo(a).releaseCreate(a));
+  h('gh:workflows', (a) => repo(a).workflows());
+  h('gh:workflowRun', (a) => repo(a).workflowRun(a));
+  h('gh:runAct', (a) => repo(a).runAct(a));
+  h('gh:runLog', (a) => repo(a).runLog(a));
+  h('gh:folders', () => [...new Set([config.defaultWorkspace, ...hub.threads.map((t) => t.workspace)].filter((w) => w && fs.existsSync(w)))].slice(0, 30));
   h('git:info', (cwd) => gitInfo(cwd));
   h('git:checkout', ({ cwd, branch, create }) => gitCheckout(cwd, String(branch || '').trim(), !!create));
   h('git:init', (cwd) => gitInit(cwd));

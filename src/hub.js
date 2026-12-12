@@ -29,6 +29,17 @@ function killTree(child) {
   else child.kill('SIGTERM');
 }
 
+// Short-reply style for every agent. Saves output tokens; code stays exact.
+const CAVEMAN = {
+  lite: 'Reply style: brief. No filler, no pleasantries, no repeating the question. Keep every fact.',
+  full: 'Reply style: caveman. Short words, short sentences, drop filler and most articles. Keep every fact. Code, commands, paths, file contents, commit messages and error text stay normal and exact.',
+  ultra: 'Reply style: ultra caveman. Fewest words that keep the facts. Fragments fine. At most 3 short bullets of prose. Code, commands, paths, file contents, commit messages and error text stay normal and exact.',
+};
+function styleNote(level) {
+  const t = CAVEMAN[level];
+  return t ? `=== ${t} ===` : '';
+}
+
 class Hub extends EventEmitter {
   constructor({ dataDir, brain, usage, getConfig, githubEnv }) {
     super();
@@ -114,6 +125,7 @@ class Hub extends EventEmitter {
       id: t.id, title: t.title, updated: t.updated, workspace: t.workspace, pinned: !!t.pinned, agentId: t.agentId,
       team: t.messages.some((m) => m.role === 'team'),
       running: t.messages.some((m) => m.status === 'running'),
+      empty: !t.messages.length,
     }));
   }
 
@@ -283,10 +295,11 @@ class Hub extends EventEmitter {
   startRun(agent, thread, msg, prompt, opts = {}) {
     const provider = getProvider(agent.provider);
     const done = new Promise((resolve) => this.waiters.set(msg.id, resolve));
+    const style = styleNote((this.getConfig().settings || {}).caveman);
+    if (style) prompt = provider.web ? `${prompt}\n\n${style}` : `${style}\n\n${prompt}`;
     if (provider.web) { this.startWeb(agent, thread, msg, prompt, opts); return done; }
     const threadId = thread.id;
     const run = { ...agent, model: opts.model || agent.model, approval: opts.approval || agent.approval };
-    if (opts.effort && agent.provider === 'claude' && opts.effort === 'high') prompt += '\n\nultrathink';
     if (run.model && !msg.model) msg.model = run.model;
     const gh = this.githubEnv();
     if (gh && gh.note) prompt = `${gh.note}\n\n${prompt}`;

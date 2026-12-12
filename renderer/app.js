@@ -134,6 +134,17 @@ function toggleTheme() { const ids = THEMES.map((t) => t.id); setTheme(ids[(ids.
 $('#mark').innerHTML = icon('logo', 18);
 $('#newChat').innerHTML = `<span class="plus">${icon('plus', 14)}</span>New chat<span class="kbd">${MOD} N</span>`;
 $('#newChat').onclick = () => newChat();
+$('#sideTog').innerHTML = icon('sidebar', 16);
+$('#sideOpen').innerHTML = icon('sidebar', 16);
+$('#sideTog').title = `Hide side bar (${MOD} B)`;
+$('#sideOpen').title = `Show side bar (${MOD} B)`;
+function setSide(open) {
+  document.body.classList.toggle('side-off', !open);
+  saveSetting('sideOpen', open);
+  setTimeout(() => { if (S.view === 'chat') autoGrow($('#draft') || document.createElement('textarea')); }, 320);
+}
+$('#sideTog').onclick = () => setSide(false);
+$('#sideOpen').onclick = () => setSide(true);
 
 function renderSide() {
   const working = S.agents.filter((a) => a.state === 'working').length;
@@ -142,6 +153,7 @@ function renderSide() {
     ['terminal', 'terminal', 'Terminal', '', false],
     ['brain', 'brain', 'Brain', '', false],
     ['accounts', 'accounts', 'Accounts', S.agents.length ? String(S.agents.length) : '', false],
+    ['github', 'github', 'GitHub', '', false],
     ['settings', 'gear', 'Settings', '', false],
   ];
   $('#nav').innerHTML = nav.map(([v, ic, label, count, live]) =>
@@ -157,6 +169,7 @@ function threadGroups() {
   const t0 = day.getTime();
   const groups = [['Pinned', []], ['Today', []], ['Yesterday', []], ['Previous 7 days', []], ['Older', []]];
   for (const t of S.threads) {
+    if (t.empty && !t.pinned && t.id !== S.threadId) continue; // unused new chats stay out of the list
     const g = t.pinned ? 0 : t.updated >= t0 ? 1 : t.updated >= t0 - 864e5 ? 2 : t.updated >= t0 - 7 * 864e5 ? 3 : 4;
     groups[g][1].push(t);
   }
@@ -170,8 +183,9 @@ function threadRow(t) {
       <button class="t-more" data-tmore="${t.id}" title="Chat options">${icon('more', 14)}</button></div>`;
 }
 function threadsHtml() {
-  if (!S.threads.length) return '<div class="side-empty">Your chats will show up here.</div>';
-  return threadGroups().map(([label, list]) => `<div class="side-label">${label}</div>${list.map(threadRow).join('')}`).join('');
+  const groups = threadGroups();
+  if (!groups.length) return '<div class="side-empty">Your chats will show up here.</div>';
+  return groups.map(([label, list]) => `<div class="side-label">${label}</div>${list.map(threadRow).join('')}`).join('');
 }
 function threadMenu(anchor, id, at) {
   const t = S.threads.find((x) => x.id === id);
@@ -259,7 +273,9 @@ $('#threads').addEventListener('keydown', (e) => {
 async function newChat(agentId, team) {
   if (!S.agents.length) { go('accounts'); return toast('Add an account first.'); }
   if (team && S.agents.length < 2) { go('accounts'); return toast('Team mode needs at least two accounts.'); }
-  const t = await call('thread:new', { agentId });
+  // Reuse an untouched new chat instead of piling up empty ones.
+  const spare = !agentId && S.threads.find((x) => x.empty && !x.pinned);
+  const t = spare || (await call('thread:new', { agentId }));
   if (team) S.teamMode[t.id] = true;
   await openThread(t.id);
 }
@@ -278,7 +294,8 @@ function render() {
   document.body.dataset.scene = '';
   applyAccent();
   renderSide();
-  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts, settings: renderSettings }[S.view] || renderOverview)();
+  if (S.view !== 'github') clearTimeout((S.gh || {}).timer);
+  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts, github: () => renderGithub(), settings: renderSettings }[S.view] || renderOverview)();
 }
 
 // Plays the page-enter animation only when the page itself changes, not on live refresh.
@@ -686,8 +703,7 @@ function teamSel(t) {
 }
 
 function modelSel() {
-  const k = `${S.threadId}:${S.pick}`;
-  return (S.modelSel[k] = S.modelSel[k] || { model: '', effort: '' });
+  return selFor(S.threadId, S.pick);
 }
 
 // One-line progress for a running team, kept in view above the input.
@@ -711,8 +727,42 @@ function teamBtnHtml(t) {
 // ---------- composer pieces ----------
 const PROV_TAG = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', gemini: 'Gemini CLI', copilot: 'Copilot', 'gemini-web': 'Gemini app', 'chatgpt-web': 'ChatGPT app', custom: 'Custom' };
 const MODES = { safe: ['Plan', 'shield', 'Reads and plans. Changes nothing.'], auto_edit: ['Edit', 'edit', 'Edits files in the working folder.'], full: ['Turbo', 'bolt', 'Runs any command without asking. No sandbox.'] };
-const EFFORT_NAME = { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High' };
-const effortName = (a, e) => (!e ? '' : a && a.provider === 'claude' && e === 'high' ? 'Think hard' : EFFORT_NAME[e] || e);
+const EFFORT_NAME = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
+const EFFORT_SHORT = { '': 'Auto', none: 'None', minimal: 'Min', low: 'Low', medium: 'Med', high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra', persistent: 'Pers.' };
+const effortName = (a, e) => (!e ? '' : EFFORT_NAME[e] || e);
+const CAVE = { off: ['Normal', 'Full sentences.'], lite: ['Brief', 'No filler. About 30% fewer words.'], full: ['Caveman', 'Short words, short sentences. Code stays exact.'], ultra: ['Ultra', 'Fewest words. Fragments OK.'] };
+// Reasoning levels this account's CLI accepts for a model ('' = let the CLI pick).
+function effortLevels(a, model) {
+  if (!a || isWeb(a)) return [];
+  const p = S.providers.find((x) => x.id === a.provider) || {};
+  const cat = S.models[a.id];
+  const m = model || (cfgAgent(a.id) || {}).model || '';
+  const info = cat && cat.info && cat.info[m];
+  if (info) return info.efforts || [];
+  return (cat && cat.efforts) || p.efforts || [];
+}
+// Loads every account's model list once, so effort levels match the model.
+function prefetchModels() {
+  for (const a of S.agents) if (!isWeb(a) && a.provider !== 'antigravity' && !S.models[a.id]) {
+    S.models[a.id] = { pending: true };
+    hive.call('models:list', a.id).then((r) => { S.models[a.id] = r && !r.error ? r : null; if (S.view === 'chat') refreshComposer(); }).catch(() => { S.models[a.id] = null; });
+  }
+}
+const effKey = (id) => `eff:${id}`;
+function selFor(threadId, id) {
+  const k = `${threadId}:${id}`;
+  return (S.modelSel[k] = S.modelSel[k] || { model: '', effort: localStorage.getItem(effKey(id)) || '' });
+}
+function setEffort(id, e) {
+  selFor(S.threadId, id).effort = e;
+  if (e) localStorage.setItem(effKey(id), e); else localStorage.removeItem(effKey(id));
+}
+// A picked effort the model does not offer falls back to the CLI default.
+function liveEffort(id) {
+  const ms = selFor(S.threadId, id);
+  const lv = effortLevels(agentById(id), ms.model);
+  return lv.includes(ms.effort) ? ms.effort : '';
+}
 const acctBadge = (a) => `${initials(a.name)}${(String(a.name).match(/\d+/) || [''])[0]}`;
 const modeOf = (t) => (t && S.modeSel[t.id]) || (cfgAgent(S.pick) || {}).approval || 'auto_edit';
 const userName = () => (setting('userName') || (S.sys && S.sys.user) || 'there').split(/\s+/)[0];
@@ -723,10 +773,49 @@ function pillHtml(t) {
   if (!a) return `<span class="mp-ic">${icon('sparkle', 13)}</span><span class="mp-n">Choose a model</span>${icon('down', 14)}`;
   const c = cfgAgent(a.id) || {};
   const m = modelSel();
-  const name = isWeb(a) ? provLabel(a.provider) : m.model || c.model || `${PROV_TAG[a.provider] || provLabel(a.provider)} default`;
-  const eff = effortName(a, m.effort);
+  const mid = m.model || c.model;
+  const minfo = mid && S.models[a.id] && S.models[a.id].info && S.models[a.id].info[mid];
+  const name = isWeb(a) ? provLabel(a.provider) : minfo ? minfo.name : mid || `${PROV_TAG[a.provider] || provLabel(a.provider)} default`;
+  const lv = effortLevels(a, m.model);
+  const e = liveEffort(a.id);
+  const eff = lv.length ? `<em class="mp-e" title="Reasoning effort">${effBars(lv, e)}${esc(e ? EFFORT_SHORT[e] : 'Auto')}</em>` : '';
   const signIn = isWeb(a) && a.signedIn === false ? '<em class="mp-e warn">sign in</em>' : '';
-  return `<span class="mp-logo" title="${esc(a.name)} · ${esc(provLabel(a.provider))}">${avatar(a, 'xs')}</span><span class="mp-acc" style="--c:${a.color}">${esc(acctBadge(a))}</span><span class="mp-n">${esc(name)}</span>${eff ? `<em class="mp-e">${esc(eff)}</em>` : ''}${signIn}${icon('down', 14)}`;
+  return `<span class="mp-logo" title="${esc(a.name)} · ${esc(provLabel(a.provider))}">${avatar(a, 'xs')}</span><span class="mp-acc" style="--c:${a.color}">${esc(acctBadge(a))}</span><span class="mp-n">${esc(name)}</span>${eff}${signIn}${icon('down', 14)}`;
+}
+
+function effBars(levels, e) {
+  const i = levels.indexOf(e);
+  const n = Math.min(4, levels.length);
+  const on = i < 0 ? 0 : Math.max(1, Math.round(((i + 1) / levels.length) * n));
+  return `<span class="eb">${Array.from({ length: n }, (_, k) => `<i class="${k < on ? 'on' : ''}" style="--h:${(k + 1) / n}"></i>`).join('')}</span>`;
+}
+
+// Solo / Team switch on the text box.
+function modeSegHtml(t) {
+  const team = isTeam(t);
+  return `<div class="mode-seg ${team ? 'is-team' : ''}" id="soloTeam" role="tablist" aria-label="Who answers">
+    <span class="ms-ind"></span>
+    <button class="${team ? '' : 'on'}" data-st="solo" role="tab" aria-selected="${!team}" title="One account answers">${icon('chat', 13)}<span>Solo</span></button>
+    <button class="${team ? 'on' : ''}" data-st="team" role="tab" aria-selected="${team}" title="${S.agents.length < 2 ? 'Needs two accounts' : 'A lead plans, members build at the same time, the lead checks'}">${icon('team', 13)}<span>Team</span></button></div>`;
+}
+function setTeamMode(t, team) {
+  if (team && S.agents.length < 2) return toast('Team mode needs at least two accounts.', true);
+  if (team === isTeam(t)) return;
+  S.teamMode[t.id] = team;
+  t.messages.length ? refreshComposer() : renderChat();
+}
+
+// Reply style chip (caveman saves tokens).
+function caveHtml() {
+  const v = setting('caveman') || 'full';
+  return `<button class="ctx flat cave ${v === 'off' ? 'off' : ''}" id="caveBtn" title="Reply style: ${esc(CAVE[v][0])}. ${esc(CAVE[v][1])}">${icon('caveman', 13)}<span>${esc(CAVE[v][0])}</span></button>`;
+}
+function caveMenu(btn) {
+  const v = setting('caveman') || 'full';
+  openMenu(btn, [
+    { label: 'Reply style for every account' },
+    ...Object.entries(CAVE).map(([k, [l, d]]) => ({ lead: icon(k === 'off' ? 'chat' : 'caveman'), html: l, sub: d, checked: v === k, run: async () => { await saveSetting('caveman', k); refreshComposer(); toast(k === 'off' ? 'Replies in full sentences.' : `${l} replies on. Saves tokens.`); } })),
+  ], { above: true });
 }
 
 // ---------- usage under the text box (like the Claude Code status line) ----------
@@ -855,8 +944,10 @@ function composerBoxHtml(t) {
     <textarea id="draft" rows="1" placeholder="${esc(ph)}"></textarea>
     <div class="composer-bar">
       <button class="c-plus" id="plusBtn" title="Attach, skills, team mode">${icon('plus', 15)}</button>
-      <button class="mpill" id="modelBtn" title="Account, model and effort">${pillHtml(t)}</button>
+      ${modeSegHtml(t)}
+      <button class="mpill" id="modelBtn" title="${team ? 'Members, lead and effort' : 'Account, model and effort'}">${pillHtml(t)}</button>
       <span class="grow"></span>
+      ${caveHtml()}
       ${team || isWeb(a) ? '' : `<button class="ctx flat mode-${modeOf(t)}" id="modeBtn" title="${esc(mode[2])}">${icon(mode[1], 13)}<span>${mode[0]}</span>${icon('down', 13)}</button>`}
       ${busyHere ? `<button class="send stop" id="stopBtn" title="Stop">${icon('stop', 14)}</button>` : `<button class="send idle" id="sendBtn" title="Send (Enter)">${icon('up', 16)}</button>`}
     </div></div>`;
@@ -1152,73 +1243,118 @@ function openPanel(anchor, draw, onClick, cls) {
   m.classList.add('show');
   placeMenu(m, anchor, true);
   m.onclick = onClick;
-  return { redraw() { m.innerHTML = draw(); placeMenu(m, anchor, true); }, el: m };
+  // The anchor may be redrawn while the panel is open; follow the new one.
+  const anc = () => (anchor.isConnected ? anchor : (anchor.id && $('#' + anchor.id)) || anchor);
+  return { redraw() { m.innerHTML = draw(); placeMenu(m, anc(), true); }, el: m };
 }
 const closeMenuPanel = () => { const m = $('#menu'); m.classList.remove('show'); setTimeout(() => { if (!m.classList.contains('show')) m.className = 'menu'; }, 200); };
 
 async function agentModels(a) {
   const p = S.providers.find((x) => x.id === a.provider) || {};
-  if (a.provider !== 'antigravity') return p.models || [];
-  if (!S.models[a.id]) S.models[a.id] = await hive.call('models:list', a.id).catch(() => null);
+  if (!S.models[a.id] || !S.models[a.id].models) S.models[a.id] = await hive.call('models:list', a.id).catch(() => null);
   return (S.models[a.id] && S.models[a.id].models) || p.models || [];
 }
 
 function modelPop(btn) {
   const t = S.thread;
   const P = { view: 'main', agent: null, list: [] };
-  const msel = (id) => (S.modelSel[`${S.threadId}:${id}`] = S.modelSel[`${S.threadId}:${id}`] || { model: '', effort: '' });
+  const msel = (id) => selFor(S.threadId, id);
   const back = (label) => `<button class="pm-back" data-back="1">${icon('back', 13)}<span>${esc(label)}</span></button>`;
-  const mainView = () => {
-    const team = isTeam(t);
+  const modelName = (a) => {
+    const c = cfgAgent(a.id) || {};
+    const m = msel(a.id).model || c.model;
+    const info = m && S.models[a.id] && S.models[a.id].info && S.models[a.id].info[m];
+    return isWeb(a) ? provLabel(a.provider) : info ? info.name : m || `${PROV_TAG[a.provider] || provLabel(a.provider)} default`;
+  };
+  const tagOf = (a) => {
+    const ws = (a.usage.plan || {}).windows || [];
+    const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
+    return a.state === 'limited' ? '<span class="pm-tag bad">At limit</span>' : a.state === 'working' ? '<span class="pm-tag live">Busy</span>'
+      : isWeb(a) && a.signedIn === false ? '<span class="pm-tag">Sign in</span>' : peak != null ? `<span class="pm-tag ${peak >= (setting('warnPct') || 80) ? 'hot' : ''}">${peak}%</span>` : '';
+  };
+  // Small dot scale for one member's effort (team view).
+  const dots = (a) => {
+    const lv = effortLevels(a, msel(a.id).model);
+    if (!lv.length) return '<span class="ed off" title="This model sets its own effort">Auto</span>';
+    const cur = liveEffort(a.id);
+    const all = ['', ...lv];
+    const ci = all.indexOf(cur);
+    return `<span class="ed" data-eagent="${a.id}">${all.map((e, i) => `<i data-ei="${i}" class="${i <= ci ? 'on' : ''} ${i === ci ? 'cur' : ''}" title="${esc(e ? EFFORT_NAME[e] : 'Auto (CLI default)')}"></i>`).join('')}<b>${esc(EFFORT_SHORT[cur])}</b></span>`;
+  };
+  const segHtml = (team) => `<div class="pm-seg ${team ? 'is-team' : ''}"><span class="ms-ind"></span>
+      <button data-mode="solo" class="${team ? '' : 'on'}">${icon('chat', 14)}<span><b>Solo</b><small>One account answers</small></span></button>
+      <button data-mode="team" class="${team ? 'on' : ''}">${icon('team', 14)}<span><b>Team</b><small>Lead plans, all build</small></span></button></div>`;
+  const soloView = () => {
     const rows = S.agents.map((a) => {
-      const c = cfgAgent(a.id) || {};
-      const ms = msel(a.id);
-      const model = isWeb(a) ? provLabel(a.provider) : ms.model || c.model || 'Default model';
-      const ws = (a.usage.plan || {}).windows || [];
-      const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
-      const tag = a.state === 'limited' ? '<span class="pm-tag bad">At limit</span>' : a.state === 'working' ? '<span class="pm-tag live">Busy</span>'
-        : isWeb(a) && a.signedIn === false ? '<span class="pm-tag">Sign in</span>' : `<span class="pm-tag">${esc(PROV_TAG[a.provider] || provLabel(a.provider))}${peak != null ? ` · ${peak}%` : ''}</span>`;
-      const on = !team && a.id === S.pick;
-      const eff = effortName(a, ms.effort);
+      const on = a.id === S.pick;
       return `<div class="pm-row ${on ? 'on' : ''} ${a.state === 'limited' ? 'dim' : ''}" data-acc="${a.id}" role="button" tabindex="0">
         <span class="pm-logo">${avatar(a, 'sm')}<i class="pm-st ${a.state}"></i></span>
-        <span class="pm-txt"><span class="pm-n">${esc(model)}${eff ? ` <em>${esc(eff)}</em>` : ''}</span><span class="pm-who">${esc(a.name)}</span></span>${tag}
+        <span class="pm-txt"><span class="pm-n">${esc(modelName(a))}</span><span class="pm-who">${esc(a.name)}</span></span>${tagOf(a)}
         ${on ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}
         ${!isWeb(a) && a.provider !== 'custom' ? `<button class="pm-more" data-models="${a.id}" title="Choose ${esc(a.name)}'s model">${icon('right', 12)}</button>` : ''}</div>`;
     }).join('') || '<div class="pm-empty">No accounts linked yet.</div>';
     const a = agentById(S.pick);
-    const p = (a && S.providers.find((x) => x.id === a.provider)) || {};
-    const levels = ['', ...(p.efforts || [])];
-    const cur = Math.max(0, levels.indexOf(a ? msel(a.id).effort : ''));
-    const off = team || !a || levels.length < 2;
-    const pos = off ? 100 : (cur / (levels.length - 1)) * 100;
-    return `<div class="pm-h">Model</div><div class="pm-list">${rows}</div>
-      <div class="pm-effort ${off ? 'off' : ''}"><div class="pe-h"><span>Reasoning effort</span><span class="pe-v">${off ? (team ? 'Per member' : 'Automatic') : esc(effortName(a, levels[cur]) || 'Default')}</span></div>
-        <div class="pe-track" id="peTrack" style="--p:${pos / 100}"><span class="pe-fill"></span><span class="pe-stars"></span>${off ? '' : '<span class="pe-knob"></span>'}</div></div>
-      <div class="pm-sep"></div>
-      <button class="pm-act" data-act="usage">${icon('gauge', 14)}<span>View usage</span>${icon('right', 12)}</button>
-      <button class="pm-act" data-act="agent">${icon('accounts', 14)}<span>Main agent</span><span class="pm-who">${team ? 'Team' : 'Solo'}</span>${icon('right', 12)}</button>`;
+    const lv = effortLevels(a, a ? msel(a.id).model : '');
+    const all = ['', ...lv];
+    const cur = a ? liveEffort(a.id) : '';
+    const ci = Math.max(0, all.indexOf(cur));
+    const off = !a || !lv.length;
+    const pos = off ? 0 : ci / (all.length - 1);
+    const eff = off
+      ? `<div class="pm-effort off"><div class="pe-h"><span>${icon('brain', 13)}Reasoning effort</span><span class="pe-v">Automatic</span></div><div class="pe-note">${a ? `${esc(modelName(a))} sets its own effort.` : 'Pick an account.'}</div></div>`
+      : `<div class="pm-effort"><div class="pe-h"><span>${icon('brain', 13)}Reasoning effort</span><span class="pe-v" style="--k:${pos}">${esc(cur ? EFFORT_NAME[cur] : 'Auto')}</span></div>
+        <div class="pe-track" id="peTrack" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="${all.length - 1}" aria-valuenow="${ci}" aria-valuetext="${esc(cur ? EFFORT_NAME[cur] : 'Auto')}" style="--p:${pos}">
+          <span class="pe-rail"></span><span class="pe-fill"></span>
+          ${all.map((e, i) => `<span class="pe-stop ${i <= ci ? 'on' : ''}" style="--x:${i / (all.length - 1)}"></span>`).join('')}
+          <span class="pe-knob"></span></div>
+        <div class="pe-lbls">${all.map((e, i) => `<button class="${i === ci ? 'on' : ''}" data-eidx="${i}" style="--x:${i / (all.length - 1)}">${esc(EFFORT_SHORT[e])}</button>`).join('')}</div>
+        <div class="pe-note">${all.length - 1} levels for ${esc(modelName(a))}. Higher thinks longer and uses more of the plan.</div></div>`;
+    return `${segHtml(false)}<div class="pm-h">Account and model</div><div class="pm-list">${rows}</div>${eff}`;
   };
+  const teamView = () => {
+    const sel = teamSel(t);
+    const rows = S.agents.map((a) => {
+      const inTeam = sel.ids.includes(a.id);
+      const lead = sel.lead === a.id;
+      return `<div class="pm-row tm ${inTeam ? 'in' : ''} ${a.state === 'limited' ? 'dim' : ''}" data-member="${a.id}" role="button" tabindex="0">
+        <span class="pm-box">${inTeam ? icon('check', 11) : ''}</span>
+        <span class="pm-logo">${avatar(a, 'sm')}<i class="pm-st ${a.state}"></i></span>
+        <span class="pm-txt"><span class="pm-n">${esc(a.name)}${lead ? ' <em class="lead-t">Lead</em>' : ''}</span><span class="pm-who">${esc(modelName(a))}</span></span>
+        ${inTeam ? dots(a) : tagOf(a)}
+        ${inTeam ? `<button class="pm-crown ${lead ? 'on' : ''}" data-crown="${a.id}" title="${lead ? 'Lead: plans and reviews' : 'Make lead'}">${icon('crown', 13)}</button>` : ''}
+        ${!isWeb(a) && a.provider !== 'custom' ? `<button class="pm-more" data-models="${a.id}" title="Choose ${esc(a.name)}'s model">${icon('right', 12)}</button>` : ''}</div>`;
+    }).join('');
+    return `${segHtml(true)}<div class="pm-h">Members <span>${sel.ids.length} picked · dots set each one's effort</span></div><div class="pm-list">${rows}</div>`;
+  };
+  const mainView = () => `${isTeam(t) ? teamView() : soloView()}
+      <div class="pm-sep"></div>
+      <button class="pm-act" data-act="usage">${icon('gauge', 14)}<span>View usage</span>${icon('right', 12)}</button>`;
   const modelsView = () => {
     const a = agentById(P.agent) || {};
     const c = cfgAgent(P.agent) || {};
     const ms = msel(P.agent);
-    const row = (val, label, sub) => `<button class="pm-row ${ms.model === val ? 'on' : ''}" data-model="${esc(val)}"><span class="pm-txt"><span class="pm-n">${esc(label)}</span>${sub ? `<span class="pm-who">${esc(sub)}</span>` : ''}</span>${ms.model === val ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}</button>`;
+    const info = (S.models[a.id] && S.models[a.id].info) || {};
+    const lvText = (lv) => (lv && lv.length ? `${EFFORT_NAME[lv[0]]} to ${EFFORT_NAME[lv[lv.length - 1]]}` : 'Effort automatic');
+    const row = (val, label, sub) => `<button class="pm-row ${ms.model === val ? 'on' : ''}" data-model="${esc(val)}"><span class="pm-txt"><span class="pm-n">${esc(label)}</span>${sub ? `<span class="pm-who">${sub}</span>` : ''}</span>${ms.model === val ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}</button>`;
     const pools = a.provider === 'antigravity';
-    let list = P.list.map((x) => row(x, x, pools ? `${POOL_NAME[poolOf(x) || 'gemini']} pool` : ''));
+    let list = P.list.map((x) => {
+      const i = info[x];
+      if (i) return row(x, i.name, `${esc(i.desc || x)}<span class="pm-lv">${icon('brain', 11)}${esc(lvText(i.efforts))}</span>`);
+      return row(x, x, pools ? esc(`${POOL_NAME[poolOf(x) || 'gemini']} pool`) : '');
+    });
     if (P.loading) list = ['<div class="pm-empty"><span class="mini-spin"></span></div>'];
-    return `${back(a.name || 'Back')}<div class="pm-list">${row('', 'Account default', c.model || 'Whatever the CLI picks')}${list.join('')}
+    return `${back(a.name || 'Back')}<div class="pm-list tall">${row('', 'Account default', esc(c.model || 'Whatever the CLI picks'))}${list.join('')}
       <button class="pm-row" data-model-other="1"><span class="pm-txt"><span class="pm-n">Other model…</span><span class="pm-who">Type any name the CLI accepts</span></span></button></div>`;
   };
-  const agentView = () => {
-    const team = isTeam(t);
-    return `${back('Main agent')}<div class="pm-list">
-      <button class="pm-row ${team ? '' : 'on'}" data-mode="solo"><span class="pm-ic">${icon('chat', 13)}</span><span class="pm-txt"><span class="pm-n">Solo</span><span class="pm-who">One account answers. Switch any time; the next one gets the chat.</span></span>${team ? '' : `<span class="pm-ck">${icon('check', 13)}</span>`}</button>
-      <button class="pm-row ${team ? 'on' : ''}" data-mode="team"><span class="pm-ic">${icon('team', 13)}</span><span class="pm-txt"><span class="pm-n">Team</span><span class="pm-who">A lead plans, members build at the same time, the lead checks.</span></span>${team ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}</button>
-      ${team ? `<button class="pm-act" data-act="members">${icon('accounts', 14)}<span>Choose members and lead</span>${icon('right', 12)}</button>` : ''}</div>`;
-  };
-  const draw = () => (P.view === 'models' ? modelsView() : P.view === 'agent' ? agentView() : mainView());
+  const draw = () => (P.view === 'models' ? modelsView() : mainView());
   const after = () => { closeMenuPanel(); refreshComposer(); };
+  const soft = () => { refreshComposer(); ctl.redraw(); };
+  const setIdx = (i) => {
+    const a = agentById(S.pick);
+    const all = ['', ...effortLevels(a, msel(a.id).model)];
+    const k = Math.max(0, Math.min(all.length - 1, i));
+    if (liveEffort(a.id) !== all[k]) { setEffort(a.id, all[k]); ctl.redraw(); const tr = $('#peTrack'); if (tr) tr.focus(); }
+  };
   const ctl = openPanel(btn, draw, async (e) => {
     if (e.target.closest('[data-back]')) { P.view = 'main'; return ctl.redraw(); }
     const mm = e.target.closest('[data-models]');
@@ -1227,64 +1363,92 @@ function modelPop(btn) {
       P.view = 'models';
       P.agent = mm.dataset.models;
       const a = agentById(P.agent);
-      P.loading = a && a.provider === 'antigravity' && !S.models[a.id];
+      P.loading = !(S.models[a.id] && S.models[a.id].models);
       ctl.redraw();
       P.list = await agentModels(a);
       P.loading = false;
       if (P.view === 'models') ctl.redraw();
       return;
     }
-    const acc = e.target.closest('[data-acc]');
-    if (acc) {
-      const wasTeam = isTeam(t);
-      S.pick = acc.dataset.acc;
-      S.teamMode[t.id] = false;
-      closeMenuPanel();
-      return wasTeam && !t.messages.length ? renderChat() : refreshComposer();
-    }
-    const md = e.target.closest('[data-model]');
-    if (md) { msel(P.agent).model = md.dataset.model; S.pick = P.agent; S.teamMode[t.id] = false; return after(); }
-    if (e.target.closest('[data-model-other]')) {
-      const a = agentById(P.agent) || {};
-      closeMenuPanel();
-      const v = await askBox('Model name', msel(P.agent).model || (cfgAgent(P.agent) || {}).model || '', a.provider === 'antigravity' ? 'Run agy models to see the exact names' : 'For example gpt-5-codex, opus or claude-sonnet-4.5');
-      if (v != null) { msel(P.agent).model = v.trim(); S.pick = P.agent; refreshComposer(); }
-      return;
-    }
-    const act = e.target.closest('[data-act]');
-    if (act) {
-      if (act.dataset.act === 'usage') { closeMenuPanel(); setTimeout(() => usageMenu($('#modelBtn')), 0); return; }
-      if (act.dataset.act === 'agent') { P.view = 'agent'; return ctl.redraw(); }
-      if (act.dataset.act === 'members') { closeMenuPanel(); setTimeout(() => teamMenu($('#modelBtn'), t), 0); return; }
-    }
     const mo = e.target.closest('[data-mode]');
     if (mo) {
       const team = mo.dataset.mode === 'team';
       if (team && S.agents.length < 2) { toast('Team mode needs at least two accounts.', true); return; }
-      const changed = team !== isTeam(t);
+      if (team === isTeam(t)) return;
       S.teamMode[t.id] = team;
-      closeMenuPanel();
-      if (changed) (t.messages.length ? refreshComposer() : renderChat());
+      if (!t.messages.length) { closeMenuPanel(); return renderChat(); }
+      return soft();
     }
+    const ei = e.target.closest('[data-ei]');
+    if (ei) {
+      e.stopPropagation();
+      const id = ei.closest('[data-eagent]').dataset.eagent;
+      const all = ['', ...effortLevels(agentById(id), msel(id).model)];
+      setEffort(id, all[+ei.dataset.ei] || '');
+      return soft();
+    }
+    const cr = e.target.closest('[data-crown]');
+    if (cr) { e.stopPropagation(); teamSel(t).lead = cr.dataset.crown; return soft(); }
+    const mem = e.target.closest('[data-member]');
+    if (mem) {
+      const sel = teamSel(t);
+      const id = mem.dataset.member;
+      if (sel.ids.includes(id)) { if (sel.ids.length <= 2) return toast('A team needs at least two accounts.', true); sel.ids = sel.ids.filter((x) => x !== id); } else sel.ids.push(id);
+      return soft();
+    }
+    const lb = e.target.closest('[data-eidx]');
+    if (lb) { setIdx(+lb.dataset.eidx); return refreshComposer(); }
+    const acc = e.target.closest('[data-acc]');
+    if (acc) {
+      S.pick = acc.dataset.acc;
+      S.teamMode[t.id] = false;
+      return soft();
+    }
+    const md = e.target.closest('[data-model]');
+    if (md) {
+      msel(P.agent).model = md.dataset.model;
+      if (!isTeam(t)) S.pick = P.agent;
+      P.view = 'main';
+      return soft();
+    }
+    if (e.target.closest('[data-model-other]')) {
+      const a = agentById(P.agent) || {};
+      closeMenuPanel();
+      const v = await askBox('Model name', msel(P.agent).model || (cfgAgent(P.agent) || {}).model || '', a.provider === 'antigravity' ? 'Run agy models to see the exact names' : 'For example gpt-6.2-sol, opus or claude-sonnet-5.5');
+      if (v != null) { msel(P.agent).model = v.trim(); if (!isTeam(t)) S.pick = P.agent; refreshComposer(); }
+      return;
+    }
+    const act = e.target.closest('[data-act]');
+    if (act && act.dataset.act === 'usage') { closeMenuPanel(); setTimeout(() => usageMenu($('#modelBtn')), 0); }
   }, 'pop-model');
-  // Effort slider: click or drag along the starry track.
+  requestAnimationFrame(() => { const s = $('.pm-seg', ctl.el); if (s) s.classList.add('ready'); });
+  // Effort slider: click, drag or arrow keys.
   ctl.el.onmousedown = (e) => {
     const tr = e.target.closest('#peTrack');
-    if (!tr || tr.closest('.off')) return;
+    if (!tr) return;
     e.preventDefault();
     const a = agentById(S.pick);
-    const p = S.providers.find((x) => x.id === a.provider) || {};
-    const levels = ['', ...(p.efforts || [])];
+    const n = effortLevels(a, msel(a.id).model).length;
     const setAt = (x) => {
       const r = $('#peTrack').getBoundingClientRect();
-      const i = Math.round(Math.max(0, Math.min(1, (x - r.left) / r.width)) * (levels.length - 1));
-      if (msel(a.id).effort !== levels[i]) { msel(a.id).effort = levels[i]; ctl.redraw(); }
+      setIdx(Math.round(Math.max(0, Math.min(1, (x - r.left) / r.width)) * n));
     };
     setAt(e.clientX);
     const mv = (ev) => setAt(ev.clientX);
     const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); refreshComposer(); };
     document.addEventListener('mousemove', mv);
     document.addEventListener('mouseup', up);
+  };
+  ctl.el.onkeydown = (e) => {
+    if (!e.target.closest('#peTrack')) return;
+    const a = agentById(S.pick);
+    const all = ['', ...effortLevels(a, msel(a.id).model)];
+    const i = all.indexOf(liveEffort(a.id));
+    const k = { ArrowLeft: i - 1, ArrowDown: i - 1, ArrowRight: i + 1, ArrowUp: i + 1, Home: 0, End: all.length - 1 }[e.key];
+    if (k == null) return;
+    e.preventDefault();
+    setIdx(k);
+    refreshComposer();
   };
 }
 
@@ -1373,6 +1537,7 @@ function plusMenu(btn) {
       S.teamMode[t.id] = !isTeam(t);
       t.messages.length ? refreshComposer() : renderChat();
     } },
+    { lead: icon('caveman'), html: 'Reply style', sub: `${CAVE[setting('caveman') || 'full'][0]} · saves tokens`, run: () => setTimeout(() => caveMenu($('#caveBtn') || btn), 0) },
     { lead: icon('note'), html: 'New brain note', run: newNote },
   ], { above: true });
 }
@@ -1414,10 +1579,14 @@ async function ghAction(kind) {
   }
   if (kind === 'setupGit') { await call('github:setupGit'); toast('git now uses your GitHub sign-in for push and pull.'); }
   if (kind === 'copilot') { go('accounts'); editAgent(null, 'copilot'); }
+  if (kind === 'page') go('github');
 }
 function rerenderGithub() {
   if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
   if (S.view === 'settings') { const el = $('#ghStatus'); if (el) el.innerHTML = githubStatusText(); }
+  const signed = !!(S.github && S.github.signedIn);
+  if (S.view === 'github' && S.ghSigned !== signed && !$('#modalBack').classList.contains('show')) renderGithub();
+  S.ghSigned = signed;
   refreshCtx();
 }
 function githubStatusText() {
@@ -1430,7 +1599,7 @@ function githubStatusText() {
 function githubCard() {
   const g = S.github;
   return `<div class="gh-card"><span class="gh-ic">${icon('github', 22)}</span><div class="gh-t"><div class="n">GitHub</div><div class="s">${githubStatusText()}</div></div><span class="grow"></span>
-    ${g && g.signedIn ? `<button class="btn sm ghost" data-gh="repos">${icon('download', 13)}Clone a repo</button><button class="btn sm ghost" data-gh="copilot">${icon('plus', 13)}Copilot account</button><button class="btn sm ghost" data-gh="logout">Sign out</button>`
+    ${g && g.signedIn ? `<button class="btn sm" data-gh="page">${icon('github', 13)}Open GitHub page</button><button class="btn sm ghost" data-gh="repos">${icon('download', 13)}Clone a repo</button><button class="btn sm ghost" data-gh="copilot">${icon('plus', 13)}Copilot account</button><button class="btn sm ghost" data-gh="logout">Sign out</button>`
       : `<button class="btn sm primary" data-gh="connect">${icon('login', 13)}Connect GitHub</button>`}
     <button class="icon-btn" data-gh="refresh" title="Check again">${icon('refresh', 14)}</button></div>`;
 }
@@ -1533,6 +1702,13 @@ function wireComposer(t) {
   if (st) st.onclick = () => (isTeam(t) ? call('team:stop', t.id) : call('agent:stop', S.pick));
   $('#plusBtn').onclick = () => plusMenu($('#plusBtn'));
   $('#modelBtn').onclick = () => modelPop($('#modelBtn'));
+  const seg = $('#soloTeam');
+  if (seg) {
+    seg.onclick = (e) => { const b = e.target.closest('[data-st]'); if (b) setTeamMode(t, b.dataset.st === 'team'); };
+    requestAnimationFrame(() => seg.classList.add('ready'));
+  }
+  const cv = $('#caveBtn');
+  if (cv) cv.onclick = () => caveMenu(cv);
   const mb = $('#modeBtn');
   if (mb) mb.onclick = () => modeMenu(mb);
 }
@@ -1617,7 +1793,8 @@ async function sendMsg() {
     d.value = '';
     S.attach = [];
     try {
-      await call('team:send', { threadId: S.threadId, agentIds: sel.ids, leadId: sel.lead, text });
+      const picks = Object.fromEntries(sel.ids.map((id) => [id, { model: selFor(S.threadId, id).model, effort: liveEffort(id) }]));
+      await call('team:send', { threadId: S.threadId, agentIds: sel.ids, leadId: sel.lead, text, picks });
     } catch { d.value = text; S.attach = files; refreshComposer(); return; }
   } else {
     if (!S.pick) return toast('Choose an account first.', true);
@@ -1627,7 +1804,7 @@ async function sendMsg() {
     d.value = '';
     S.attach = [];
     try {
-      await call('chat:send', { threadId: S.threadId, agentId: S.pick, text, attachments: files, model: m.model, effort: m.effort, approval: S.modeSel[t.id] });
+      await call('chat:send', { threadId: S.threadId, agentId: S.pick, text, attachments: files, model: m.model, effort: liveEffort(S.pick), approval: S.modeSel[t.id] });
     } catch { d.value = text; S.attach = files; refreshComposer(); return; }
   }
   S.thread = await call('thread:get', S.threadId);
@@ -2225,7 +2402,7 @@ function renderSettings() {
   setTop(`<span class="grow"></span>${searchBtn()}`);
   wireTop();
   const theme = document.documentElement.dataset.theme;
-  const keys = [['New chat', `${MOD} N`], ['New team chat', `${MOD} ⇧ N`], ['Search and commands', `${MOD} K`], ['Overview, Terminal, Brain, Accounts', `${MOD} 1 – 4`], ['Settings', `${MOD} ,`], ['Send message', setting('sendKey') === 'mod-enter' ? `${MOD} Enter` : 'Enter'], ['New line', setting('sendKey') === 'mod-enter' ? 'Enter' : '⇧ Enter'], ['Close a dialog', 'Esc']];
+  const keys = [['New chat', `${MOD} N`], ['New team chat', `${MOD} ⇧ N`], ['Search and commands', `${MOD} K`], ['Overview, Terminal, Brain, Accounts', `${MOD} 1 – 4`], ['GitHub', `${MOD} ⇧ G`], ['Show or hide the side bar', `${MOD} B`], ['Settings', `${MOD} ,`], ['Send message', setting('sendKey') === 'mod-enter' ? `${MOD} Enter` : 'Enter'], ['New line', setting('sendKey') === 'mod-enter' ? 'Enter' : '⇧ Enter'], ['Close a dialog', 'Esc']];
   main().innerHTML = `<div class="page settings"><div class="page-in">
     <div class="page-head"><div><h1>Settings</h1><p>How Hivemind looks, behaves and watches your plans.</p></div></div>
     <div class="set-wrap">
@@ -2234,6 +2411,7 @@ function renderSettings() {
         <section id="sec-general"><h3>General</h3><div class="set-card">
           ${setRow('Default working folder', esc(S.config.defaultWorkspace), '<button class="btn sm" id="sWs">Change</button>')}
           ${setRow('Send messages with', 'The other key adds a new line.', segCtl('sendKey', [['enter', 'Enter'], ['mod-enter', `${MOD} Enter`]]))}
+          ${setRow('Reply style', 'For every account and team member. Caveman keeps facts and code exact but drops filler, so replies cost fewer tokens.', segCtl('caveman', [['off', 'Normal'], ['lite', 'Brief'], ['full', 'Caveman'], ['ultra', 'Ultra']]))}
           ${setRow('Notify me when work finishes', 'A desktop notice when a chat or team run ends while Hivemind is in the background.', toggleCtl('notifyDone'))}
         </div></section>
         <section id="sec-appearance"><h3>Appearance</h3><div class="set-card">
@@ -2260,6 +2438,8 @@ function renderSettings() {
         <section id="sec-github"><h3>GitHub</h3><div class="set-card">
           ${setRow('Account', `<span id="ghStatus">${githubStatusText()}</span>`, S.github && S.github.signedIn ? '<button class="btn sm ghost" data-gh="logout">Sign out</button><button class="btn sm" data-gh="refresh">Check</button>' : '<button class="btn sm primary" data-gh="connect">Connect GitHub</button>')}
           ${setRow('Let agents use GitHub', 'Every coding account gets your GitHub sign-in for git push and the gh CLI: pull requests, issues, Actions. Claude and Codex get permission for git and gh commands.', toggleCtl('githubForAgents'))}
+          ${setRow('When an agent finishes', 'Push straight to the branch the folder is on, or to a new branch with a pull request.', segCtl('githubPush', [['direct', 'Push straight'], ['branch', 'Branch and PR']]))}
+          ${setRow('GitHub page', 'Commit, push, pull requests, issues, releases and Actions for any working folder.', '<button class="btn sm" id="sGhPage">' + icon('github', 13) + 'Open</button>')}
           ${setRow('Use GitHub sign-in for git', 'Sets git to push and pull with your GitHub CLI sign-in (gh auth setup-git).', '<button class="btn sm" data-gh="setupGit">Set up</button>')}
           ${setRow('Clone a repository', `Into ${esc(S.config.defaultWorkspace)}`, '<button class="btn sm" data-gh="repos">Clone…</button>')}
           ${setRow('GitHub Copilot', 'Add your Copilot plan as an account. It joins chats and team mode like the others.', '<button class="btn sm" data-gh="copilot">Add Copilot account</button>')}
@@ -2318,6 +2498,7 @@ function renderSettings() {
     if (b.id === 'sWs') { const p = await call('dialog:pickFolder', 'Default working folder'); if (p) { S.config = await call('config:set', { defaultWorkspace: p }); renderSettings(); } }
     if (b.id === 'sRefresh') { b.classList.add('spinning'); try { await call('usage:refresh'); toast('Plan limits updated.'); } finally { b.classList.remove('spinning'); } }
     if (b.id === 'sAcc') go('accounts');
+    if (b.id === 'sGhPage') go('github');
     if (b.id === 'sBrainOpen') call('brain:openFolder');
     if (b.id === 'sBrainPick') { const r = await call('brain:chooseFolder'); if (r.dir) { S.brainDir = r.dir; renderSettings(); } }
     if (b.id === 'sCheck') checkUpdates();
@@ -2359,6 +2540,8 @@ function applySettings() {
   r.dataset.motion = st.motion || 'standard';
   r.style.setProperty('--glow', String((st.glow ?? 100) / 100));
   r.classList.toggle('calm', st.motion === 'off' || !!st.reduceMotion);
+  document.body.classList.toggle('side-off', st.sideOpen === false);
+  r.dataset.os = IS_MAC ? 'mac' : 'other';
   r.classList.toggle('no-glyphs', st.glyphs === false);
   applyAccent();
   startGlyphs();
@@ -2379,7 +2562,10 @@ function paletteItems() {
     { g: 'Go to', ic: 'overview', t: 'Overview', k: `${MOD} 1`, run: () => go('overview') },
     { g: 'Go to', ic: 'terminal', t: 'Terminal', k: `${MOD} 2`, run: () => go('terminal') },
     { g: 'Go to', ic: 'brain', t: 'Brain', k: `${MOD} 3`, run: () => go('brain') },
-    { g: 'Go to', ic: 'accounts', t: 'Accounts', k: `${MOD} 5`, run: () => go('accounts') },
+    { g: 'Go to', ic: 'accounts', t: 'Accounts', k: `${MOD} 4`, run: () => go('accounts') },
+    { g: 'Go to', ic: 'github', t: 'GitHub', hint: 'Push, pull requests, releases, Actions', k: `${MOD} ⇧ G`, run: () => go('github') },
+    { g: 'Actions', ic: 'sidebar', t: document.body.classList.contains('side-off') ? 'Show side bar' : 'Hide side bar', k: `${MOD} B`, run: () => setSide(document.body.classList.contains('side-off')) },
+    { g: 'Actions', ic: 'caveman', t: 'Reply style', hint: CAVE[setting('caveman') || 'full'][0], run: () => go('settings') },
     { g: 'Go to', ic: 'gear', t: 'Settings', k: `${MOD} ,`, run: () => go('settings') },
     ...S.agents.map((a) => ({ g: 'Chat with', ic: 'chat', t: a.name, hint: `${provLabel(a.provider)} · ${STATE_LABEL[a.state]}`, run: () => newChat(a.id) })),
     ...S.threads.map((t) => ({ g: 'Chats', ic: 'chat', t: t.title, hint: ago(t.updated), run: () => openThread(t.id) })),
@@ -2440,6 +2626,8 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'n') { e.preventDefault(); newChat(null, e.shiftKey); }
   else if (['1', '2', '3', '4'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'accounts'][+k - 1]); }
   else if (k === ',') { e.preventDefault(); go('settings'); }
+  else if (k === 'b' && !e.shiftKey) { e.preventDefault(); setSide(document.body.classList.contains('side-off')); }
+  else if (k === 'g' && e.shiftKey) { e.preventDefault(); go('github'); }
 });
 
 // ---------- live updates ----------
@@ -2451,6 +2639,7 @@ function scheduleOverview() {
 
 hive.on('push:agents', (agents) => {
   S.agents = agents;
+  prefetchModels();
   renderSide();
   syncMascots();
   if (S.view === 'overview') scheduleOverview();
@@ -2538,6 +2727,7 @@ window.addEventListener('resize', moveNavInd);
   Object.assign(S, st);
   S.sys = (await hive.call('sys:info').catch(() => null)) || {};
   applySettings();
+  prefetchModels();
   if (!S.github) hive.call('github:status').then((g) => { if (g && !g.error) { S.github = g; rerenderGithub(); } });
   if (S.config.theme && S.config.theme !== document.documentElement.dataset.theme) {
     document.documentElement.dataset.theme = S.config.theme;

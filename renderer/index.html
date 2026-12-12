@@ -10,7 +10,7 @@
   <div class="app">
     <aside class="side">
       <div class="side-top drag">
-        <span class="mark" id="mark"></span><span class="wordmark">Hivemind</span>
+        <span class="mark" id="mark"></span><span class="wordmark">Hivemind</span><span class="grow"></span><button class="icon-btn side-tog nodrag" id="sideTog"></button>
       </div>
       <div class="side-body">
         <button class="new-chat" id="newChat"></button>
@@ -21,6 +21,7 @@
       <div class="side-foot" id="sideFoot"></div>
     </aside>
     <section class="content">
+      <button class="side-open nodrag" id="sideOpen"></button>
       <div class="backdrop" aria-hidden="true"><canvas class="glyphs" id="glyphs"></canvas><div class="aurora"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div></div>
       <header class="topbar drag" id="topbar"></header>
       <main class="main" id="main"></main>
@@ -36,5 +37,6 @@
   <script src="prism.js"></script>
   <script src="logos.js"></script>
   <script src="app.js"></script>
+  <script src="ghpage.js"></script>
 </body>
 </html>
