@@ -349,7 +349,8 @@ function registerIpc() {
     syncShared(a, profileDir);
     return scan(a, profileDir, workspace || config.defaultWorkspace);
   });
-  h('agent:stop', (id) => (hub.stop(id), { ok: true }));
+  // { id, threadId } stops that account in one chat; a plain id stops it everywhere.
+  h('agent:stop', (arg) => (arg && typeof arg === 'object' ? hub.stop(arg.id, arg.threadId) : hub.stop(arg), { ok: true }));
 
   // ---- web chats (Gemini app, ChatGPT app) ----
   const webAgent = (id) => {

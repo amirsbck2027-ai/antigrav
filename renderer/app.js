@@ -138,8 +138,15 @@ $('#sideTog').innerHTML = icon('sidebar', 16);
 $('#sideOpen').innerHTML = icon('sidebar', 16);
 $('#sideTog').title = `Hide side bar (${MOD} B)`;
 $('#sideOpen').title = `Show side bar (${MOD} B)`;
-function setSide(open) {
+let sideTimer = null;
+function sideClass(open) {
+  clearTimeout(sideTimer);
+  if (open && document.body.classList.contains('side-gone')) { document.body.classList.remove('side-gone'); void document.body.offsetWidth; }
   document.body.classList.toggle('side-off', !open);
+  if (!open) sideTimer = setTimeout(() => document.body.classList.add('side-gone'), 380);
+}
+function setSide(open) {
+  sideClass(open);
   saveSetting('sideOpen', open);
   setTimeout(() => { if (S.view === 'chat') autoGrow($('#draft') || document.createElement('textarea')); }, 320);
 }
@@ -706,6 +713,9 @@ function msgHtml(m) {
   </div>`;
 }
 
+// Is this account running in this chat? (A CLI account can work in several chats at once.)
+const workingIn = (a, threadId) => a.state === 'working' && (a.threads ? a.threads.includes(threadId) : a.threadId === threadId);
+
 // ---------- composer state ----------
 const isTeam = (t) => !!(t && S.teamMode[t.id]);
 const teamRunning = (t) => !!(t && t.messages.some((m) => m.role === 'team' && teamLive(m)));
@@ -957,7 +967,7 @@ function ctxChipsHtml(t) {
 function composerBoxHtml(t) {
   const a = agentById(S.pick);
   const team = isTeam(t);
-  const busyHere = team ? teamRunning(t) : a && a.state === 'working' && a.threadId === t.id;
+  const busyHere = team ? teamRunning(t) : !!a && workingIn(a, t.id);
   const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Message ${a.name}…` : 'How can I help you today?';
   const mode = MODES[modeOf(t)] || MODES.auto_edit;
   return `<div class="composer ${busyHere ? 'busy' : ''} ${team ? 'team' : ''}" id="composer">
@@ -1292,7 +1302,7 @@ function modelPop(btn) {
   const tagOf = (a) => {
     const ws = (a.usage.plan || {}).windows || [];
     const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
-    return a.state === 'limited' ? '<span class="pm-tag bad">At limit</span>' : a.state === 'working' ? '<span class="pm-tag live">Busy</span>'
+    return a.state === 'limited' ? '<span class="pm-tag bad">At limit</span>' : a.state === 'working' ? `<span class="pm-tag live">${isWeb(a) ? 'Busy' : (a.runs || 1) > 1 ? `${a.runs} chats` : 'Working'}</span>`
       : isWeb(a) && a.signedIn === false ? '<span class="pm-tag">Sign in</span>' : peak != null ? `<span class="pm-tag ${peak >= (setting('warnPct') || 80) ? 'hot' : ''}">${peak}%</span>` : '';
   };
   // Small dot scale for one member's effort (team view).
@@ -1720,7 +1730,7 @@ function wireComposer(t) {
   const sb = $('#sendBtn');
   if (sb) sb.onclick = sendMsg;
   const st = $('#stopBtn');
-  if (st) st.onclick = () => (isTeam(t) ? call('team:stop', t.id) : call('agent:stop', S.pick));
+  if (st) st.onclick = () => (isTeam(t) ? call('team:stop', t.id) : call('agent:stop', { id: S.pick, threadId: t.id }));
   $('#plusBtn').onclick = () => plusMenu($('#plusBtn'));
   $('#modelBtn').onclick = () => modelPop($('#modelBtn'));
   const seg = $('#soloTeam');
@@ -1820,7 +1830,7 @@ async function sendMsg() {
   } else {
     if (!S.pick) return toast('Choose an account first.', true);
     const a = agentById(S.pick);
-    if (a && a.state === 'working') return toast(`${a.name} is busy. Choose another account or wait.`, true);
+    if (a && (isWeb(a) ? a.state === 'working' : workingIn(a, S.threadId))) return toast(`${a.name} is ${isWeb(a) ? 'answering in another chat' : 'still working here'}. Choose another account or wait.`, true);
     const m = modelSel();
     d.value = '';
     S.attach = [];
@@ -2652,7 +2662,7 @@ function applySettings() {
   r.dataset.motion = st.motion || 'standard';
   r.style.setProperty('--glow', String((st.glow ?? 100) / 100));
   r.classList.toggle('calm', st.motion === 'off' || !!st.reduceMotion);
-  document.body.classList.toggle('side-off', st.sideOpen === false);
+  if ((st.sideOpen === false) !== document.body.classList.contains('side-off')) sideClass(st.sideOpen !== false);
   r.dataset.os = IS_MAC ? 'mac' : 'other';
   r.classList.toggle('no-glyphs', st.glyphs === false);
   applyAccent();

@@ -326,6 +326,32 @@ function run(threadId, agentId, text, extra = {}) {
   assert.strictEqual(catalog({ provider: 'codex' }, path.join(dir, 'none')).models[0].id, 'gpt-6.3-astra');
 
 
+  // ---- one account, several chats at once ----
+  {
+    const c1 = hub.newThread({});
+    const c2 = hub.newThread({});
+    const slow = run(c1.id, 'a1', 'SLOW-SOLO please');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(hub.busy('a1', c1.id) && !hub.busy('a1', c2.id), 'busy only in its own chat');
+    assert.throws(() => hub.send({ threadId: c1.id, agentId: 'a1', text: 'again' }), /still working in this chat/);
+    const t0 = Date.now();
+    const quick = await run(c2.id, 'a1', 'quick one');
+    assert.strictEqual(quick.status, 'done', JSON.stringify(quick));
+    assert.ok(Date.now() - t0 < 1200, 'second chat did not wait for the first');
+    assert.strictEqual(hub.agentStatus().find((a) => a.id === 'a1').state, 'working', 'still shows the slow run');
+    // A team in a third chat starts while Claude works elsewhere.
+    const c3 = hub.newThread({});
+    hub.team.start({ threadId: c3.id, agentIds: ['a1', 'a2'], leadId: 'a1', text: 'team while busy' });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(hub.thread(c3.id).messages.some((m) => m.team && m.team.phase === 'plan'), 'lead planned while busy in another chat');
+    assert.ok(hub.busy('a1', c1.id), 'slow chat still running');
+    hub.team.stop(c3.id);
+    const done = await slow;
+    assert.strictEqual(done.status, 'done', 'stopping the team did not stop the other chat: ' + done.error);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(hub.runs.size, 0);
+  }
+
   // ---- remote control ----
   {
   const { Remote } = require('../src/remote');

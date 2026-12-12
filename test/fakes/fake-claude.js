@@ -42,6 +42,7 @@ process.stdin.on('end', () => {
     return;
   }
   out({ type: 'system', subtype: 'init', session_id: 'sess-123', model: 'fake-model' });
+  if (/USER REQUEST ===\s*SLOW-SOLO/.test(input)) { setTimeout(() => { out({ type: 'assistant', message: { content: [{ type: 'text', text: 'slow done' }] } }); out({ type: 'result', session_id: 'sess-slow', is_error: false, usage: { input_tokens: 1, output_tokens: 1 } }); }, 1500); return; }
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'echo hi' } }] } });
   out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'hi' }] } });
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu2', name: 'Write', input: { file_path: '/x/app.js' } }] } });

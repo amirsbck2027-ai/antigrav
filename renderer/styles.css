@@ -1261,7 +1261,13 @@ details.step pre { padding-left: 42px; }
 .side-top .grow { flex: 1; }
 .side-tog { opacity: .55; transition: opacity .15s, background-color .15s; }
 .side-top:hover .side-tog, .side-tog:focus-visible { opacity: 1; }
-body.side-off .side { width: 0; opacity: 0; transform: translateX(-24px); border-right-color: transparent; pointer-events: none; }
+/* No transform here: on Windows, Electron maps drag areas inside a transformed, clipped box wrongly,
+   and a stale drag area swallows every click. A closed side bar also gives up its drag area and is
+   hidden once the slide ends. */
+body.side-off .side { width: 0; opacity: 0; border-right-color: transparent; pointer-events: none; visibility: hidden;
+  transition: width .34s var(--ease), opacity .25s, visibility 0s .34s, background-color .3s; }
+body.side-off .side, body.side-off .side * { -webkit-app-region: no-drag !important; }
+body.side-off.side-gone .side { display: none; }
 .side-open { position: absolute; z-index: 30; top: 10px; left: 12px; width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: var(--muted);
   background: color-mix(in srgb, var(--raised) 70%, transparent); border: 1px solid var(--line-2); backdrop-filter: blur(10px);
   opacity: 0; transform: translateX(-8px) scale(.9); pointer-events: none; transition: opacity .25s .1s, transform .35s var(--spring) .1s, color .15s, border-color .15s; -webkit-app-region: no-drag; }

@@ -323,7 +323,7 @@ class Remote {
       const t = hub.thread(String(b.threadId || ''));
       if (!t) throw new Error('Chat not found.');
       if (hub.team.runs.has(t.id)) hub.team.stop(t.id);
-      for (const [aid, l] of Object.entries(hub.live)) if (l.threadId === t.id && l.state === 'working') hub.stop(aid);
+      hub.stopThread(t.id);
       return { ok: true };
     }
     if (p === '/api/stopAll') { hub.team.stopAll(); hub.stopAll(); return { ok: true }; }

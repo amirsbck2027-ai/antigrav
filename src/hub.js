@@ -49,7 +49,10 @@ class Hub extends EventEmitter {
     this.getConfig = getConfig;
     this.threadsFile = path.join(dataDir, 'threads.json');
     this.threads = readJson(this.threadsFile, []);
-    this.live = {}; // agentId -> { state, task, threadId, startedAt, lastLine, touched, child, msg }
+    this.live = {}; // agentId -> status shown in the app: the newest run, or how the last one ended
+    // msgId -> one running CLI turn. A CLI account can work in several chats at once
+    // (each chat has its own session); a web chat drives one page, so it runs one turn at a time.
+    this.runs = new Map();
     this.terminal = []; // shared terminal feed for every agent
     this.waiters = new Map(); // msgId -> resolve, for code that awaits a run
     this.team = new Team(this);
@@ -115,7 +118,7 @@ class Hub extends EventEmitter {
 
   deleteThread(id) {
     this.team.stop(id);
-    for (const [aid, l] of Object.entries(this.live)) if (l.threadId === id && l.child) this.stop(aid);
+    this.stopThread(id);
     this.threads = this.threads.filter((t) => t.id !== id);
     this.saveThreads();
   }
@@ -142,6 +145,7 @@ class Hub extends EventEmitter {
       return {
         id: a.id, name: a.name, provider: a.provider, accountLabel: a.accountLabel, color: a.color, model: a.model || '',
         state, task: l.task || '', threadId: l.threadId || null, startedAt: l.startedAt || null,
+        threads: this.runsOf(a.id).map((r) => r.threadId), runs: this.runsOf(a.id).length,
         lastLine: l.lastLine || '', touched: (l.touched || []).slice(-10), lastError: l.lastError || '',
         usage: u,
         // Web chats: true / false once the page was looked at, null before that.
@@ -162,12 +166,16 @@ class Hub extends EventEmitter {
   }
 
   // ---------- running ----------
-  othersWorking(exceptId) {
+  runsOf(agentId) {
+    return [...this.runs.values()].filter((r) => r.agentId === agentId && r.state === 'working');
+  }
+
+  othersWorking(exceptId, exceptMsgId) {
     const cfg = this.getConfig();
-    return Object.entries(this.live)
-      .filter(([id, l]) => id !== exceptId && l.state === 'working')
-      .map(([id, l]) => {
-        const a = cfg.agents.find((x) => x.id === id) || {};
+    return [...this.runs.values()]
+      .filter((l) => l.state === 'working' && l.agentId !== exceptId && l.msg && l.msg.id !== exceptMsgId)
+      .map((l) => {
+        const a = cfg.agents.find((x) => x.id === l.agentId) || {};
         const t = this.thread(l.threadId) || {};
         return { name: a.name, provider: a.provider, workspace: t.workspace, task: short(l.task, 120), touched: l.touched };
       });
@@ -238,7 +246,7 @@ class Hub extends EventEmitter {
     if (!agent) throw new Error('Pick an agent first.');
     const thread = this.thread(threadId);
     if (!thread) throw new Error('Chat not found.');
-    if (this.busy(agentId)) throw new Error(`${agent.name} is busy. Wait, stop it, or pick another agent.`);
+    if (this.busy(agentId, threadId)) throw new Error(getProvider(agent.provider).web ? `${agent.name} is answering in another chat. Wait, stop it, or pick another account.` : `${agent.name} is still working in this chat. Wait, stop it, or pick another account.`);
     const provider = getProvider(agent.provider);
     const files = (attachments || []).filter((f) => typeof f === 'string' && fs.existsSync(f));
 
@@ -287,8 +295,14 @@ class Hub extends EventEmitter {
     };
   }
 
-  busy(agentId) {
-    return !!(this.live[agentId] && this.live[agentId].state === 'working');
+  // True when this account cannot take a new turn now. A web chat runs one turn at a time.
+  // A CLI account is only busy in a chat where it is already running (same session).
+  busy(agentId, threadId) {
+    const agent = this.getConfig().agents.find((a) => a.id === agentId);
+    const runs = this.runsOf(agentId);
+    if (!runs.length) return false;
+    if (!agent || getProvider(agent.provider).web || !threadId) return true;
+    return runs.some((r) => r.threadId === threadId);
   }
 
   // Runs one CLI turn. Resolves with the finished message.
@@ -317,9 +331,10 @@ class Hub extends EventEmitter {
     const text = opts.task || msg.taskTitle || '';
 
     const live = (this.live[agent.id] = {
-      state: 'working', task: short(text, 200), threadId, startedAt: Date.now(), lastLine: 'starting…', touched: [], msg,
+      state: 'working', agentId: agent.id, task: short(text, 200), threadId, startedAt: Date.now(), lastLine: 'starting…', touched: [], msg,
       usage: { input: 0, output: 0, cost: 0 }, gotDone: false, stderr: '', raw: '', promptFile,
     });
+    this.runs.set(msg.id, live);
     this.brain.log(agent.name, `started in ${cwd}: "${short(text, 140)}"`);
     this.term(agent, threadId, 'info', `Started in ${cwd}`);
     this.term(agent, threadId, 'log', `${cli} ${args.join(' ')}`);
@@ -399,9 +414,10 @@ class Hub extends EventEmitter {
   async startWeb(agent, thread, msg, prompt, opts) {
     const text = opts.task || msg.taskTitle || '';
     const live = (this.live[agent.id] = {
-      state: 'working', task: short(text, 200), threadId: thread.id, startedAt: Date.now(), lastLine: 'opening the chat…', touched: [], msg,
+      state: 'working', agentId: agent.id, task: short(text, 200), threadId: thread.id, startedAt: Date.now(), lastLine: 'opening the chat…', touched: [], msg,
       usage: { input: 0, output: 0, cost: 0 }, web: true,
     });
+    this.runs.set(msg.id, live);
     this.brain.log(agent.name, `started a web chat turn: "${short(text, 140)}"`);
     this.term(agent, thread.id, 'info', `Sending to ${getProvider(agent.provider).label}`);
     this.pushStatus();
@@ -522,7 +538,9 @@ class Hub extends EventEmitter {
   }
 
   finish(agent, thread, msg, err) {
-    const live = this.live[agent.id] || {};
+    const live = this.runs.get(msg.id) || this.live[agent.id] || {};
+    live.state = 'ended';
+    this.runs.delete(msg.id);
     // Pull BRAIN:* lines out of the answer and write them into the brain.
     const { text, applied } = this.brain.applyMarkers(msg.text, agent.name);
     msg.text = text;
@@ -541,13 +559,13 @@ class Hub extends EventEmitter {
       // A resume id that fails once is likely stale. Start fresh next time.
       if (thread.sessions[agent.id] && /session|resume|conversation/i.test(err)) delete thread.sessions[agent.id];
       this.brain.log(agent.name, `failed: ${short(err, 160)}`);
-      this.live[agent.id] = { state: limited ? 'limited' : 'error', lastError: err, lastLine: short(err, 140) };
+      this.live[agent.id] = this.runsOf(agent.id).pop() || { state: limited ? 'limited' : 'error', lastError: err, lastLine: short(err, 140) };
     } else {
       msg.status = 'done';
       const lim = this.usage.data.limits[agent.id];
       if (lim && (lim.source === 'error' || lim.source === 'web')) this.usage.clearLimit(agent.id);
       this.brain.log(agent.name, `finished: ${short((text || '').replace(/\s+/g, ' '), 160) || '(no text)'}`);
-      this.live[agent.id] = { state: 'idle', lastLine: short((text || '').split('\n').filter((l) => l.trim() && !/^\s*(```|BRAIN:)/.test(l)).pop() || '', 140) };
+      this.live[agent.id] = this.runsOf(agent.id).pop() || { state: 'idle', lastLine: short((text || '').split('\n').filter((l) => l.trim() && !/^\s*(```|BRAIN:)/.test(l)).pop() || '', 140) };
     }
     this.term(agent, thread.id, err ? 'error' : 'info', err || `Finished in ${Math.max(1, Math.round(msg.ms / 1000))}s`);
     thread.updated = Date.now();
@@ -561,22 +579,25 @@ class Hub extends EventEmitter {
     if (w) { this.waiters.delete(msg.id); w(msg); }
   }
 
-  stop(agentId) {
-    const l = this.live[agentId];
-    if (l && l.web && l.state === 'working') {
-      l.stopped = true;
-      if (this.web) this.web.stop(agentId);
-      return;
-    }
-    if (l && l.child) {
-      l.stopped = true;
-      killTree(l.child);
-    }
+  stopRun(l) {
+    if (!l || l.state !== 'working') return;
+    l.stopped = true;
+    if (l.web) { if (this.web) this.web.stop(l.agentId); return; }
+    if (l.child) killTree(l.child);
+  }
+
+  // Stops an account's runs: in one chat when threadId is given, else everywhere.
+  stop(agentId, threadId) {
+    for (const l of this.runsOf(agentId)) if (!threadId || l.threadId === threadId) this.stopRun(l);
+  }
+
+  stopThread(threadId) {
+    for (const l of [...this.runs.values()]) if (l.threadId === threadId) this.stopRun(l);
   }
 
   stopAll() {
     this.team.stopAll();
-    for (const id of Object.keys(this.live)) this.stop(id);
+    for (const l of [...this.runs.values()]) this.stopRun(l);
   }
 }
 

@@ -185,7 +185,7 @@ class Team {
     const members = this.members([...new Set(agentIds || [])]);
     if (members.length < 2) throw new Error('Pick at least two accounts for team mode.');
     const lead = members.find((a) => a.id === leadId) || members.find((a) => this.usable(a)) || members[0];
-    if (hub.busy(lead.id)) throw new Error(`${lead.name} (the lead) is busy. Wait or pick another lead.`);
+    if (hub.busy(lead.id, threadId)) throw new Error(`${lead.name} (the lead) is busy. Wait or pick another lead.`);
 
     const userMsg = { id: uid('m_'), role: 'user', text, t: Date.now(), team: true, toName: `Team · ${members.map((a) => a.name).join(', ')}` };
     const team = {
@@ -229,7 +229,9 @@ class Team {
   async turn(run, agent, phase, prompt, extra = {}) {
     const hub = this.hub;
     const thread = run.thread;
-    while (hub.busy(agent.id)) {
+    // Wait only if this account cannot start here: a web chat answering elsewhere,
+    // or the same account still running in this chat. Work in other chats does not block.
+    while (hub.busy(agent.id, thread.id)) {
       if (run.stopped) return null;
       await new Promise((r) => setTimeout(r, 800));
     }
@@ -429,7 +431,7 @@ class Team {
       // Out of quota or crashed: hand the task to someone else once.
       if (t.status === 'error' && !t.rerouted && !run.stopped && m.error !== 'Stopped by you.') {
         const fits = (a) => a.id !== t.agentId && this.usable(a) && !(a.web && !t.check);
-        const other = members.find((a) => fits(a) && !hub.busy(a.id)) || members.find(fits);
+        const other = members.find((a) => fits(a) && !hub.busy(a.id, run.thread.id)) || members.find(fits);
         if (other) {
           this.event(run, `${t.agentName} failed #${t.id}. ${other.name} takes over.`);
           t.rerouted = t.agentName;
@@ -522,9 +524,8 @@ class Team {
     const run = this.runs.get(threadId);
     if (!run) return false;
     run.stopped = true;
-    for (const t of run.msg.tasks) if (t.status === 'running') this.hub.stop(t.agentId);
-    const lead = this.hub.live[run.msg.leadId];
-    if (lead && lead.threadId === threadId) this.hub.stop(run.msg.leadId);
+    // Only this chat's runs: the same accounts may be working in other chats.
+    this.hub.stopThread(threadId);
     return true;
   }
 

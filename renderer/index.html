@@ -21,10 +21,11 @@
       <div class="side-foot" id="sideFoot"></div>
     </aside>
     <section class="content">
-      <button class="side-open nodrag" id="sideOpen"></button>
       <div class="backdrop" aria-hidden="true"><canvas class="glyphs" id="glyphs"></canvas><div class="aurora"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div></div>
       <header class="topbar drag" id="topbar"></header>
       <main class="main" id="main"></main>
+      <!-- After the drag bar on purpose: a later drag area would cover it on Windows. -->
+      <button class="side-open nodrag" id="sideOpen"></button>
     </section>
   </div>
   <div class="menu" id="menu"></div>
