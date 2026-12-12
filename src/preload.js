@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const PUSH = ['push:agents', 'push:msg', 'push:threads', 'push:terminal', 'push:brain'];
+const PUSH = ['push:agents', 'push:msg', 'push:threads', 'push:terminal', 'push:brain', 'push:update'];
 
 contextBridge.exposeInMainWorld('hive', {
   call: (name, arg) => ipcRenderer.invoke(name, arg),

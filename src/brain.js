@@ -110,7 +110,7 @@ class Brain {
       if (!/^- \[ \]/.test(lines[i])) continue;
       const ok = idMatch ? new RegExp(`\\b${idMatch[0]}\\b`).test(lines[i]) : lines[i].toLowerCase().includes(needle);
       if (ok) {
-        lines[i] = lines[i].replace('- [ ]', '- [x]') + `  ✓ ${by}`;
+        lines[i] = lines[i].replace('- [ ]', '- [x]') + `  _(done by ${by})_`;
         hit = true;
       }
     }

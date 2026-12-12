@@ -10,6 +10,6 @@ process.stdin.on('end', () => {
   out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'hi' }] } });
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu2', name: 'Write', input: { file_path: '/x/app.js' } }] } });
   out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', utilization: 0.8, resetsAt: 1900000000 } });
-  out({ type: 'assistant', message: { content: [{ type: 'text', text: `Done. resumed=${resumed} sawBrain=${input.includes('HIVEMIND SHARED BRAIN')} sawHistory=${input.includes('ASSISTANT (Codex #1)')}\nBRAIN:DECISION Use SQLite for storage\nBRAIN:TASK write tests` }] } });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: `Done. resumed=${resumed} sawBrain=${input.includes('HIVEMIND SHARED BRAIN')} sawHistory=${input.includes('ASSISTANT (Codex')}\nBRAIN:DECISION Use SQLite for storage\nBRAIN:TASK write tests` }] } });
   out({ type: 'result', session_id: 'sess-123', is_error: false, usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 10 }, total_cost_usd: 0.01 });
 });

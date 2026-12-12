@@ -7,28 +7,28 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header class="titlebar">
-    <div class="brand"><span class="logo"></span>Hivemind</div>
-    <div class="title-status" id="titleStatus"></div>
-  </header>
-  <div class="shell">
-    <aside class="rail">
-      <nav class="nav" id="nav">
-        <button data-view="dash"><span class="ico">◎</span>Mission Control</button>
-        <button data-view="terminal"><span class="ico">›_</span>Terminal</button>
-        <button data-view="brain"><span class="ico">✦</span>Brain</button>
-        <button data-view="accounts"><span class="ico">⚇</span>Accounts</button>
-      </nav>
-      <div class="rail-head">
-        <span>Chats</span>
-        <button class="icon-btn" id="newChat" title="New chat">＋</button>
+  <div class="app">
+    <aside class="side">
+      <div class="side-top drag">
+        <span class="mark" id="mark"></span><span class="wordmark">Hivemind</span>
       </div>
-      <div class="threads" id="threads"></div>
+      <div class="side-body">
+        <button class="new-chat" id="newChat"></button>
+        <nav class="nav" id="nav"></nav>
+        <div class="side-label">Recents</div>
+        <div class="threads" id="threads"></div>
+      </div>
+      <div class="side-foot" id="sideFoot"></div>
     </aside>
-    <main class="main" id="main"></main>
+    <section class="content">
+      <header class="topbar drag" id="topbar"></header>
+      <main class="main" id="main"></main>
+    </section>
   </div>
+  <div class="menu" id="menu"></div>
   <div class="toast" id="toast"></div>
   <div class="modal-back" id="modalBack"><div class="modal" id="modal"></div></div>
+  <script src="icons.js"></script>
   <script src="markdown.js"></script>
   <script src="app.js"></script>
 </body>

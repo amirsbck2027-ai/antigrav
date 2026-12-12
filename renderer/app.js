@@ -1,26 +1,42 @@
-/* global hive, md, esc */
+/* global hive, md, esc, icon */
 const S = {
-  config: null, providers: [], agents: [], threads: [], terminal: [], platform: '',
-  view: 'dash', threadId: null, thread: null, pick: null, termFilter: null, brainTab: 'overview', brainFile: 'project.md',
+  config: null, providers: [], agents: [], threads: [], terminal: [], platform: '', version: '', update: { state: 'idle' },
+  view: 'overview', threadId: null, thread: null, pick: null, termFilter: '', brainTab: 'board', brainFile: 'project.md',
 };
 const $ = (sel, el = document) => el.querySelector(sel);
 const main = () => $('#main');
+
+// ---------- helpers ----------
 const fmtTok = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0));
 const ago = (t) => {
   if (!t) return '';
-  const s = Math.round((Date.now() - t) / 1000);
-  return s < 60 ? `${s}s` : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
 };
-const clock = (t) => new Date(t).toTimeString().slice(0, 8);
+const clock = (t) => new Date(t).toTimeString().slice(0, 5);
 const agentById = (id) => S.agents.find((a) => a.id === id);
+const cfgAgent = (id) => S.config.agents.find((a) => a.id === id);
 const provLabel = (id) => (S.providers.find((p) => p.id === id) || {}).label || id;
+const STATE_LABEL = { idle: 'Ready', working: 'Working', error: 'Error', limited: 'At limit' };
+
+function initials(name) {
+  const w = String(name || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/)[0] || '?';
+  return w.charAt(0).toUpperCase();
+}
+function avatar(a, sm) {
+  const c = (a && a.color) || '#a6a39a';
+  return `<span class="avatar ${sm ? 'sm' : ''}" style="color:${c};background:color-mix(in srgb, ${c} 16%, transparent)">${esc(initials(a ? a.name || a.agentName : '?'))}</span>`;
+}
+function statusHtml(state, extra = '') {
+  return `<span class="status"><span class="sdot ${state}"></span>${STATE_LABEL[state] || state}${extra}</span>`;
+}
 
 function toast(text, bad) {
   const el = $('#toast');
   el.textContent = text;
   el.className = 'toast show' + (bad ? ' bad' : '');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => (el.className = 'toast'), 3200);
+  toast.t = setTimeout(() => (el.className = 'toast'), 3400);
 }
 
 async function call(name, arg) {
@@ -37,245 +53,373 @@ function modal(html, onMount) {
 function closeModal() { $('#modalBack').classList.remove('show'); }
 $('#modalBack').addEventListener('mousedown', (e) => { if (e.target.id === 'modalBack') closeModal(); });
 
-// ---------------- chrome ----------------
-function renderTitle() {
-  const w = S.agents.filter((a) => a.state === 'working').length;
-  const l = S.agents.filter((a) => a.state === 'limited').length;
-  $('#titleStatus').innerHTML = `
-    <span class="pill"><span class="dot working" style="${w ? '' : 'animation:none;box-shadow:none;background:var(--faint)'}"></span>${w} working</span>
-    <span class="pill"><span class="dot idle"></span>${S.agents.length - w - l} ready</span>
-    ${l ? `<span class="pill"><span class="dot limited"></span>${l} limited</span>` : ''}
-    ${w ? '<button class="btn small danger" id="stopAll">Stop all</button>' : ''}`;
-  const sa = $('#stopAll');
-  if (sa) sa.onclick = () => call('agent:stopAll');
+// Popover menu. items: [{ html, sub, lead, checked, disabled, run }] or 'sep' or { label }
+function openMenu(anchor, items, { above } = {}) {
+  const m = $('#menu');
+  m.innerHTML = items.map((it, i) => {
+    if (it === 'sep') return '<div class="menu-sep"></div>';
+    if (it.label) return `<div class="menu-label">${esc(it.label)}</div>`;
+    return `<button class="menu-item" data-i="${i}" ${it.disabled ? 'disabled' : ''}>${it.lead || ''}
+      <span class="txt"><div>${it.html}</div>${it.sub ? `<div class="s">${it.sub}</div>` : ''}</span>
+      ${it.checked ? `<span class="ck">${icon('check')}</span>` : ''}</button>`;
+  }).join('');
+  m.classList.add('show');
+  const r = anchor.getBoundingClientRect();
+  const mh = m.offsetHeight;
+  const mw = m.offsetWidth;
+  m.style.left = Math.min(window.innerWidth - mw - 8, r.left) + 'px';
+  m.style.top = (above || r.bottom + mh > window.innerHeight - 8 ? r.top - mh - 6 : r.bottom + 6) + 'px';
+  m.onclick = (e) => {
+    const b = e.target.closest('[data-i]');
+    if (!b || b.disabled) return;
+    closeMenu();
+    items[+b.dataset.i].run();
+  };
 }
+function closeMenu() { $('#menu').classList.remove('show'); }
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) closeMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeMenu(); closeModal(); } });
 
-function renderNav() {
-  for (const b of document.querySelectorAll('#nav button')) b.classList.toggle('on', S.view === b.dataset.view);
+// ---------- sidebar ----------
+$('#mark').innerHTML = icon('logo', 18);
+$('#newChat').innerHTML = `<span class="plus">${icon('plus', 14)}</span>New chat`;
+$('#newChat').onclick = () => newChat();
+
+function renderSide() {
+  const working = S.agents.filter((a) => a.state === 'working').length;
+  const nav = [
+    ['overview', 'overview', 'Overview', working ? `${working} active` : ''],
+    ['terminal', 'terminal', 'Terminal', ''],
+    ['brain', 'brain', 'Brain', ''],
+    ['accounts', 'accounts', 'Accounts', S.agents.length ? String(S.agents.length) : ''],
+  ];
+  $('#nav').innerHTML = nav.map(([v, ic, label, count]) =>
+    `<button class="nav-item ${S.view === v ? 'on' : ''}" data-view="${v}">${icon(ic)}${label}${count ? `<span class="count">${count}</span>` : ''}</button>`).join('');
   $('#threads').innerHTML = S.threads.map((t) => `
-    <button class="thread-item ${S.view === 'chat' && S.threadId === t.id ? 'on' : ''}" data-id="${t.id}">
-      ${t.running ? '<span class="spinner"></span>' : '<span class="ico">#</span>'}
-      <span class="t">${esc(t.title)}</span><span class="x" data-del="${t.id}" title="Delete">✕</span>
-    </button>`).join('') || '<div class="sub" style="padding:6px 12px">No chats yet.</div>';
+    <button class="thread ${S.view === 'chat' && S.threadId === t.id ? 'on' : ''}" data-id="${t.id}">
+      <span class="t">${esc(t.title)}</span>${t.running ? '<span class="busy"></span>' : ''}
+      <span class="del" data-del="${t.id}" title="Delete chat">${icon('x', 14)}</span></button>`).join('') ||
+    '<div class="faint" style="padding:4px 10px;font-size:12.5px">Your chats will show up here.</div>';
+  renderFoot();
 }
 
-document.querySelector('#nav').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (b) go(b.dataset.view);
-});
+function renderFoot() {
+  const u = S.update || {};
+  let right = '';
+  if (u.state === 'ready') right = `<button class="btn sm primary" id="doUpdate">Restart to update</button>`;
+  else if (u.state === 'downloading') right = `<span class="update-pill">${icon('download', 14)}Updating${u.percent ? ` ${Math.round(u.percent)}%` : ''}</span>`;
+  else if (u.state === 'checking') right = '<span>Checking…</span>';
+  else right = `<button class="icon-btn" id="checkUpdate" title="Check for updates">${icon('refresh', 14)}</button>`;
+  $('#sideFoot').innerHTML = `<span>Version ${esc(S.version || '')}</span><span class="grow"></span>${right}`;
+  const d = $('#doUpdate');
+  if (d) d.onclick = () => call('update:install');
+  const c = $('#checkUpdate');
+  if (c) c.onclick = async () => {
+    const r = await hive.call('update:check');
+    if (r && r.error) toast(r.error, true);
+    else if (r && r.dev) toast('Updates work in the installed app only.');
+  };
+}
+
+$('#nav').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) go(b.dataset.view); });
 $('#threads').addEventListener('click', async (e) => {
   const del = e.target.closest('[data-del]');
   if (del) {
     e.stopPropagation();
-    if (!confirm('Delete this chat? The brain keeps what was learned.')) return;
+    if (!confirm('Delete this chat? Anything saved to the brain stays.')) return;
     await call('thread:delete', del.dataset.del);
-    if (S.threadId === del.dataset.del) go('dash');
+    if (S.threadId === del.dataset.del) go('overview');
     return;
   }
-  const b = e.target.closest('.thread-item');
+  const b = e.target.closest('.thread');
   if (b) openThread(b.dataset.id);
 });
-$('#newChat').onclick = () => newChat();
 
 async function newChat(agentId) {
+  if (!S.agents.length) { go('accounts'); return toast('Add an account first.'); }
   const t = await call('thread:new', { agentId });
   await openThread(t.id);
 }
 
 function go(view) {
   S.view = view;
-  if (view !== 'chat') S.threadId = null;
+  if (view !== 'chat') { S.threadId = null; S.thread = null; }
   render();
 }
 
 function render() {
   main().onclick = null;
   main().onchange = null;
-  renderNav();
-  renderTitle();
-  ({ dash: renderDash, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts }[S.view] || renderDash)();
+  closeMenu();
+  renderSide();
+  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts }[S.view] || renderOverview)();
 }
 
-// ---------------- Mission Control ----------------
-function usageBars(u) {
-  const row = (label, w) => {
-    const has = w.pct != null;
-    return `<div class="bar-row"><span>${label}</span>
-      <div class="bar ${has ? (w.pct > 80 ? 'hot' : '') : 'none'}"><i style="width:${has ? w.pct : 0}%"></i></div>
-      <span class="mono">${fmtTok(w.tokens)}${has ? ' / ' + fmtTok(w.max) : ''}</span></div>`;
-  };
-  let off = '';
-  const lim = u.limit;
-  if (lim) {
-    const resets = lim.resetsAt ? ` · resets ${new Date((lim.resetsAt > 1e12 ? lim.resetsAt : lim.resetsAt * 1000)).toLocaleString()}` : '';
-    const util = lim.utilization != null ? ` · ${Math.round(lim.utilization * (lim.utilization <= 1 ? 100 : 1))}% used` : '';
-    const kind = lim.rateLimitType ? ` (${String(lim.rateLimitType).replace(/_/g, ' ')})` : '';
-    if (lim.status === 'rejected') off = `<div class="official">Plan limit hit${kind}${resets}${lim.message ? '<br>' + esc(lim.message) : ''}</div>`;
-    else if (lim.status) off = `<div class="official ${lim.status === 'allowed' ? 'ok' : ''}">Plan: ${esc(String(lim.status).replace(/_/g, ' '))}${kind}${util}${resets}</div>`;
+function setTop(html, lined) {
+  const t = $('#topbar');
+  t.innerHTML = html || '';
+  t.classList.toggle('lined', !!lined);
+}
+
+// ---------- overview ----------
+function meter(label, w) {
+  const has = w.max > 0;
+  const pct = has ? w.pct : 0;
+  return `<div class="meter"><div class="row"><span>${label}</span><span>${fmtTok(w.tokens)}${has ? ` / ${fmtTok(w.max)}` : ''}</span></div>
+    ${has ? `<div class="track"><div class="fill ${pct >= 100 ? 'full' : pct >= 80 ? 'hot' : ''}" style="width:${pct}%"></div></div>` : ''}</div>`;
+}
+
+function limitNote(lim) {
+  if (!lim || !lim.status) return '';
+  const ts = lim.resetsAt ? new Date(lim.resetsAt > 1e12 ? lim.resetsAt : lim.resetsAt * 1000) : null;
+  const resets = ts ? ` · resets ${ts.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : '';
+  const kind = lim.rateLimitType ? String(lim.rateLimitType).replace(/_/g, ' ') : 'plan';
+  if (lim.status === 'rejected') return `<div class="limit-note" title="${esc(kind)} limit">Limit reached${resets}</div>`;
+  if (lim.status === 'allowed_warning') {
+    const used = lim.utilization != null ? `${Math.round(lim.utilization <= 1 ? lim.utilization * 100 : lim.utilization)}% used` : 'Near limit';
+    return `<div class="limit-note" title="${esc(kind)} limit">${used}${resets}</div>`;
   }
-  const cost = u.d7.cost ? ` · $${u.d7.cost.toFixed(2)} 7d` : '';
-  return `${row('5 hours', u.h5)}${row('7 days', u.d7)}
-    <div class="sub" style="font-size:11px">${u.h5.runs} runs in 5h${cost}</div>${off}`;
+  return '';
 }
 
-function renderDash() {
-  const totals = S.agents.reduce((a, x) => (a.tok += x.usage.h5.tokens, a), { tok: 0 });
-  const working = S.agents.filter((a) => a.state === 'working').length;
-  const limited = S.agents.filter((a) => a.state === 'limited').length;
+function feedText(e) {
+  if (e.type === 'command') return `Ran <code>${esc(e.text.slice(0, 140))}</code>`;
+  if (e.type === 'tool') {
+    const [name, ...rest] = e.text.split(' ');
+    return `${esc(VERBS[name] || name)} <code>${esc(rest.join(' ').slice(0, 140))}</code>`;
+  }
+  return esc(e.text.slice(0, 160));
+}
+
+function renderOverview() {
+  setTop('');
   if (!S.agents.length) {
-    main().innerHTML = `<div class="page"><div class="empty">
-      <h2>No AI accounts yet</h2>
-      <p>Add your Claude Code, Codex and Gemini accounts. Add as many of each as you own.</p>
-      <button class="btn primary" id="goAcc">Add first account</button></div></div>`;
-    $('#goAcc').onclick = () => { go('accounts'); editAgent(); };
+    main().innerHTML = `<div class="page"><div class="page-in"><div class="empty-state">
+      <h2>Connect your first account</h2>
+      <p>Add the Claude Code, Codex and Gemini plans you already pay for. You can add more than one of each.</p>
+      <button class="btn primary" id="firstAcc">${icon('plus', 14)}Add account</button></div></div></div>`;
+    $('#firstAcc').onclick = () => { go('accounts'); editAgent(); };
     return;
   }
-  const feed = S.terminal.filter((e) => e.type !== 'log' && e.type !== 'output').slice(-80).reverse();
-  main().innerHTML = `<div class="page">
-    <div class="page-head"><h1>Mission Control</h1><span class="sub">Every agent, live.</span><span class="grow"></span>
-      <button class="btn primary" id="dashNew">＋ New chat</button></div>
-    <div class="tiles">
-      <div class="card tile"><div class="n">${S.agents.length}</div><div class="l">Accounts</div></div>
-      <div class="card tile"><div class="n" style="color:var(--accent)">${working}</div><div class="l">Working now</div></div>
-      <div class="card tile"><div class="n" style="color:${limited ? 'var(--warn)' : 'inherit'}">${limited}</div><div class="l">At plan limit</div></div>
-      <div class="card tile"><div class="n">${fmtTok(totals.tok)}</div><div class="l">Tokens, last 5 hours</div></div>
+  const working = S.agents.filter((a) => a.state === 'working').length;
+  const limited = S.agents.filter((a) => a.state === 'limited').length;
+  const tok5 = S.agents.reduce((n, a) => n + a.usage.h5.tokens, 0);
+  const runs5 = S.agents.reduce((n, a) => n + a.usage.h5.runs, 0);
+  const feed = S.terminal.filter((e) => ['command', 'tool', 'info', 'error'].includes(e.type)).slice(-40).reverse();
+
+  main().innerHTML = `<div class="page"><div class="page-in">
+    <div class="page-head"><div><h1>Overview</h1><p>Status and usage for every connected account.</p></div><span class="grow"></span>
+      <button class="btn" id="ovNew">${icon('plus', 14)}New chat</button></div>
+    <div class="stats">
+      <div class="stat"><div class="v">${S.agents.length}</div><div class="k">Accounts</div></div>
+      <div class="stat"><div class="v">${working}</div><div class="k">Working now</div></div>
+      <div class="stat"><div class="v">${limited}</div><div class="k">At plan limit</div></div>
+      <div class="stat"><div class="v">${fmtTok(tok5)}</div><div class="k">Tokens · last 5 hours · ${runs5} runs</div></div>
     </div>
-    <div class="dash">
-      <div class="agents">${S.agents.map((a) => `
-        <div class="card agent ${a.state}" style="--c:${a.color}">
-          <div class="agent-top"><span class="dot" style="background:${a.color}"></span><span class="agent-name">${esc(a.name)}</span>
-            <span class="chip ${a.provider}">${esc(provLabel(a.provider))}</span>
-            <span class="state"><span class="dot ${a.state}"></span>${a.state}${a.state === 'working' && a.startedAt ? ' · ' + ago(a.startedAt) : ''}</span></div>
-          ${a.accountLabel ? `<div class="sub" style="margin-top:-6px">${esc(a.accountLabel)}</div>` : ''}
-          <div class="task">${a.state === 'working' ? esc(a.task) : '<span class="sub">Idle — ready for work</span>'}</div>
-          <div class="lastline">${esc(a.lastLine || '—')}</div>
-          ${a.touched.length && a.state === 'working' ? `<div class="sub mono" style="font-size:11px">files: ${esc(a.touched.slice(-3).join(', '))}</div>` : ''}
-          ${usageBars(a.usage)}
-          <div class="agent-actions">
-            ${a.threadId ? `<button class="btn small" data-open="${a.threadId}">Open chat</button>` : `<button class="btn small" data-chat="${a.id}">Chat</button>`}
-            ${a.state === 'working' ? `<button class="btn small danger" data-stop="${a.id}">Stop</button>` : ''}
-            <button class="btn small" data-usage="${a.id}" title="Open the official CLI to see real plan limits">Official usage</button>
-            ${a.state === 'limited' ? `<button class="btn small" data-clear="${a.id}">Clear limit</button>` : ''}
-          </div>
-        </div>`).join('')}
-      </div>
-      <div class="card feed"><h3>Live activity</h3>${feed.map((e) => `
-        <div class="feed-item"><time>${clock(e.t)}</time><span class="who" style="color:${e.color}">${esc(e.agentName)}</span>
-          <span class="what">${e.type === 'command' ? '$ ' : ''}${esc(e.text.slice(0, 160))}</span></div>`).join('') || '<div class="sub" style="padding:0 16px">Nothing yet.</div>'}
-      </div>
-    </div></div>`;
-  $('#dashNew').onclick = () => newChat();
-  main().onclick = async (e) => {
+    <div class="section-title">Accounts</div>
+    <div class="panel"><table class="table">
+      <thead><tr><th>Account</th><th>Status</th><th>Activity</th><th>Last 5 hours</th><th>Last 7 days</th><th></th></tr></thead>
+      <tbody>${S.agents.map((a) => `<tr>
+        <td><div class="who">${avatar(a)}<div style="min-width:0"><div class="n">${esc(a.name)}</div><div class="s">${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''}</div></div></div></td>
+        <td>${statusHtml(a.state, a.state === 'working' && a.startedAt ? `<span class="faint">&nbsp;${ago(a.startedAt)}</span>` : '')}</td>
+        <td class="activity-cell">${a.state === 'working'
+          ? `<div class="a1">${esc(a.task)}</div><div class="a2">${esc(a.lastLine || '')}</div>`
+          : `<div class="a1 faint">${a.state === 'error' ? esc(a.lastError || 'Last run failed') : a.lastLine ? esc(a.lastLine) : 'Idle'}</div>`}</td>
+        <td>${meter('Tokens', a.usage.h5)}${limitNote(a.usage.limit)}</td>
+        <td>${meter('Tokens', a.usage.d7)}${a.usage.d7.cost ? `<div class="limit-note ok">$${a.usage.d7.cost.toFixed(2)} est.</div>` : ''}</td>
+        <td><div class="row-actions">
+          ${a.state === 'working' ? `<button class="icon-btn" data-stop="${a.id}" title="Stop">${icon('stop', 14)}</button>` : ''}
+          ${a.threadId ? `<button class="icon-btn" data-open="${a.threadId}" title="Open chat">${icon('chat', 15)}</button>` : `<button class="icon-btn" data-chat="${a.id}" title="New chat with ${esc(a.name)}">${icon('chat', 15)}</button>`}
+          <button class="icon-btn" data-more="${a.id}" title="More">${icon('more', 15)}</button></div></td>
+      </tr>`).join('')}</tbody></table></div>
+    <div class="section-title">Recent activity</div>
+    <div class="panel">${feed.map((e) => `<div class="feed-row"><time>${clock(e.t)}</time><span class="by">${esc(e.agentName)}</span><span class="what">${feedText(e)}</span></div>`).join('') ||
+      '<div class="explain">Nothing yet. Activity from every account shows here as it happens.</div>'}</div>
+  </div></div>`;
+  $('#ovNew').onclick = () => newChat();
+  main().onclick = (e) => {
     const t = e.target.closest('button');
     if (!t) return;
     if (t.dataset.open) openThread(t.dataset.open);
     if (t.dataset.chat) newChat(t.dataset.chat);
     if (t.dataset.stop) call('agent:stop', t.dataset.stop);
-    if (t.dataset.clear) call('agent:clearLimit', t.dataset.clear);
-    if (t.dataset.usage) consoleResult(await call('agent:usageConsole', t.dataset.usage));
+    if (t.dataset.more) agentMenu(t, t.dataset.more);
   };
 }
 
-function consoleResult(r) {
-  if (r && r.manual) modal(`<h2>Run this in a terminal</h2><p class="sub">Copy and run it to use this account's own login.</p>
-    <pre class="mono" style="white-space:pre-wrap;background:#0c0f15;padding:10px;border-radius:8px;user-select:all">${esc(r.manual)}</pre>
-    <div class="modal-actions"><button class="btn" id="mOk">OK</button></div>`, (m) => { $('#mOk', m).onclick = closeModal; });
+function agentMenu(anchor, id) {
+  const a = agentById(id);
+  openMenu(anchor, [
+    { lead: icon('gauge'), html: 'Check official usage', sub: 'Opens the CLI for this account', run: async () => consoleResult(await call('agent:usageConsole', id)) },
+    { lead: icon('login'), html: 'Sign in again', run: async () => consoleResult(await call('agent:login', id)) },
+    ...(a.state === 'limited' ? [{ lead: icon('refresh'), html: 'Clear limit flag', run: () => call('agent:clearLimit', id) }] : []),
+    'sep',
+    { lead: icon('edit'), html: 'Edit account', run: () => editAgent(cfgAgent(id)) },
+  ]);
 }
 
-// ---------------- Chat ----------------
+function consoleResult(r) {
+  if (r && r.manual) {
+    modal(`<h2>Run this in a terminal</h2><p class="sub">It opens the CLI with this account's own sign-in folder.</p>
+      <pre class="editor" style="min-height:0;white-space:pre-wrap;user-select:all">${esc(r.manual)}</pre>
+      <div class="modal-actions"><button class="btn" id="mOk">Done</button></div>`, (m) => { $('#mOk', m).onclick = closeModal; });
+  }
+}
+
+// ---------- chat ----------
 async function openThread(id) {
   S.view = 'chat';
   S.threadId = id;
   S.thread = await call('thread:get', id);
-  if (!S.thread) return go('dash');
+  if (!S.thread) return go('overview');
   S.pick = S.thread.agentId && agentById(S.thread.agentId) ? S.thread.agentId : (S.agents.find((a) => a.state !== 'working') || S.agents[0] || {}).id;
   render();
 }
 
-function stepHtml(s) {
-  const out = s.output != null ? `<pre>${esc(s.output || '(no output)')}</pre>` : '';
-  if (s.type === 'command') {
-    return `<details class="step ${s.isError ? 'err' : ''}"><summary><span class="k">${s.output == null ? '<span class="spinner"></span>' : '$'}</span><span class="v">${esc(s.command)}</span></summary>${out}</details>`;
-  }
-  return `<details class="step ${s.isError ? 'err' : ''}"><summary><span class="k">${esc(s.name)}</span><span class="v">${esc(s.detail || '')}</span></summary>${out}</details>`;
+const VERBS = { Write: 'Created', Edit: 'Edited', MultiEdit: 'Edited', Read: 'Read', Grep: 'Searched', Glob: 'Listed', WebSearch: 'Searched the web', WebFetch: 'Fetched', Task: 'Delegated', Agent: 'Delegated', TodoWrite: 'Updated plan', Plan: 'Updated plan', NotebookEdit: 'Edited notebook', LS: 'Listed' };
+
+function stepHtml(s, live) {
+  const running = live && s.output == null;
+  const verb = s.type === 'command' ? 'Ran' : VERBS[s.name] || s.name;
+  const obj = s.type === 'command' ? s.command : s.detail || '';
+  const st = running ? '<span class="st"><span class="mini-spin"></span></span>' : s.isError ? '<span class="st faint">failed</span>' : '';
+  return `<details class="step ${s.isError ? 'err' : ''}"><summary><span class="chev">${icon('right', 12)}</span><span class="verb">${esc(verb)}</span><span class="obj">${esc(obj)}</span>${st}</summary>
+    ${running ? '' : `<pre>${esc(s.output || 'No output')}</pre>`}</details>`;
 }
+
+const KIND = { DECISION: 'Decision', TASK: 'Task', DONE: 'Completed', NOTE: 'Note', FACT: 'Fact' };
 
 function msgHtml(m) {
   if (m.role === 'user') {
-    return `<div class="msg-user" data-mid="${m.id}"><div class="to">→ ${esc(m.toName || '')}</div>${esc(m.text)}</div>`;
+    return `<div class="u-wrap" data-mid="${m.id}"><div class="u-to">To ${esc(m.toName || '')}</div><div class="u-msg">${esc(m.text)}</div></div>`;
   }
   const running = m.status === 'running';
-  const tok = m.usage && (m.usage.input || m.usage.output) ? ` · ${fmtTok(m.usage.input + m.usage.output)} tok` : '';
-  const meta = running ? '<span class="spinner"></span> working' : `${m.ms ? Math.round(m.ms / 1000) + 's' : ''}${tok}`;
-  return `<div class="msg-ai" data-mid="${m.id}">
-    ${m.handover ? `<div class="handover">↪ handed over from ${esc(m.handover)} — brain + chat passed along</div>` : ''}
-    <div class="msg-ai-head"><span class="dot" style="background:${m.color}"></span><b>${esc(m.agentName)}</b>
-      <span class="chip ${m.provider}">${esc(provLabel(m.provider))}</span>${m.model ? `<span class="sub mono">${esc(m.model)}</span>` : ''}
-      <span class="meta">${meta}</span></div>
-    ${m.thinking ? `<details class="step"><summary><span class="k">thinking</span><span class="v">${esc(m.thinking.slice(0, 120))}</span></summary><pre>${esc(m.thinking)}</pre></details>` : ''}
-    ${m.steps.length ? `<div class="steps">${m.steps.map(stepHtml).join('')}</div>` : ''}
-    ${m.text ? `<div class="body">${md(m.text)}</div>` : running && !m.steps.length ? '<div class="sub">Reading the brain and starting…</div>' : ''}
-    ${m.brain && m.brain.length ? `<div class="brain-chips">${m.brain.map((b) => `<span class="brain-chip">✦ ${esc(b.kind.toLowerCase())}: ${esc(b.text.slice(0, 90))}</span>`).join('')}</div>` : ''}
-    ${m.error ? `<div class="err-box">${esc(m.error)}</div>` : ''}
+  const tok = m.usage && (m.usage.input || m.usage.output) ? `${fmtTok(m.usage.input + m.usage.output)} tokens` : '';
+  const secs = m.ms ? `${Math.max(1, Math.round(m.ms / 1000))}s` : '';
+  return `<div class="a-msg" data-mid="${m.id}">
+    ${m.handover ? `<div class="handover">Handed over from ${esc(m.handover)}</div>` : ''}
+    <div class="a-head">${avatar(m, true)}<span class="n">${esc(m.agentName)}</span><span class="m">${esc(provLabel(m.provider))}${m.model ? ' · ' + esc(m.model) : ''}</span></div>
+    ${m.thinking ? `<div class="steps"><details class="step"><summary><span class="chev">${icon('right', 12)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
+    ${m.steps.length ? `<div class="steps">${m.steps.map((s) => stepHtml(s, running)).join('')}</div>` : ''}
+    ${m.text ? `<div class="body">${md(m.text)}</div>` : ''}
+    ${running ? `<div class="working-line"><span class="shimmer">${m.steps.length || m.text ? 'Working' : 'Reading the brain'}…</span></div>` : ''}
+    ${m.brain && m.brain.length ? `<div class="saved">${m.brain.map((b) => `<div class="s">${icon('brain', 14)}<span><b>${KIND[b.kind] || b.kind}</b> saved to brain — ${esc(b.text.slice(0, 120))}</span></div>`).join('')}</div>` : ''}
+    ${m.error ? `<div class="err">${esc(m.error)}</div>` : ''}
+    ${!running && !m.error && (secs || tok) ? `<div class="a-foot">${[secs, tok].filter(Boolean).join(' · ')}</div>` : ''}
   </div>`;
 }
 
-function agentPicker() {
-  return S.agents.map((a) => `<button class="agent-opt ${S.pick === a.id ? 'on' : ''}" style="--c:${a.color}" data-pick="${a.id}" title="${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''}">
-    <span class="dot ${a.state === 'working' ? 'working' : ''}" style="background:${a.color}"></span>${esc(a.name)}${a.state === 'limited' ? ' ⚠' : ''}</button>`).join('');
+function pickerHtml() {
+  const a = agentById(S.pick);
+  return a ? `${avatar(a, true)}<span>${esc(a.name)}</span>${icon('down', 14)}` : `<span>Choose account</span>${icon('down', 14)}`;
+}
+
+function composerHtml(t) {
+  const a = agentById(S.pick);
+  const busyHere = a && a.state === 'working' && a.threadId === t.id;
+  return `<div class="composer">
+    <textarea id="draft" rows="1" placeholder="${S.agents.length ? 'Message ' + esc(a ? a.name : 'an account') + '…' : 'Add an account to start'}"></textarea>
+    <div class="composer-bar">
+      <button class="picker" id="pickBtn" title="Who answers">${pickerHtml()}</button>
+      <button class="ws-btn" id="wsBtn" title="Working folder: ${esc(t.workspace)}">${icon('folder', 14)}<span>${esc(t.workspace.split(/[\\/]/).filter(Boolean).pop() || t.workspace)}</span></button>
+      <span class="grow"></span>
+      ${busyHere ? `<button class="send stop" id="stopBtn" title="Stop">${icon('stop', 14)}</button>` : `<button class="send" id="sendBtn" title="Send">${icon('up', 16)}</button>`}
+    </div></div>`;
 }
 
 function renderChat() {
   const t = S.thread;
   if (!t) return;
-  const nearBottom = (() => { const m = $('.msgs'); return !m || m.scrollHeight - m.scrollTop - m.clientHeight < 120; })();
   const draft = $('#draft') ? $('#draft').value : '';
-  main().innerHTML = `
-    <div class="chat-head"><span class="chat-title" id="ctitle" title="Double-click to rename">${esc(t.title)}</span>
-      <span class="chip mono ws" id="cws" title="Working folder for agents in this chat. Click to change.">📁 ${esc(t.workspace)}</span>
-      <span class="grow"></span><span class="sub">${t.messages.filter((m) => m.role === 'assistant').length} replies</span></div>
-    <div class="msgs"><div class="msgs-inner" id="msgList">${t.messages.map(msgHtml).join('') ||
-      `<div class="empty"><h2>What should the hive build?</h2><p>Pick an agent below. Switch agent any time — the next one gets the chat and the shared brain.</p></div>`}</div></div>
-    <div class="composer-wrap"><div class="composer">
-      <textarea id="draft" placeholder="${S.agents.length ? 'Ask anything. @ the brain is automatic.' : 'Add an account first (Accounts tab).'}"></textarea>
-      <div class="composer-bar"><div class="agent-pick" id="pick">${agentPicker()}</div>
-        <button class="btn primary" id="sendBtn">Send ↵</button></div>
-    </div><div class="hint">Enter to send · Shift+Enter new line · Each agent reads the shared brain before it starts and writes back after.</div></div>`;
+  const empty = !t.messages.length;
+  setTop(empty ? '' : `<span class="title" id="ctitle" title="Double-click to rename">${esc(t.title)}</span><span class="grow"></span>
+    <button class="icon-btn" id="chatMore" title="Chat options">${icon('more', 15)}</button>`, !empty);
+  if (empty) {
+    main().innerHTML = `<div class="welcome"><div class="col" style="width:100%">
+      <h1><span class="mark">${icon('logo', 30)}</span>What are we working on?</h1>
+      ${composerHtml(t)}
+      <div class="composer-hint">Every account reads the shared brain first and writes back what it learns.</div></div></div>`;
+  } else {
+    main().innerHTML = `<div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
+      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="composer-hint">Switch account at any time. The next one picks up the chat and the brain.</div></div></div></div>`;
+  }
+  wireComposer(t);
+  const ct = $('#ctitle');
+  if (ct) ct.ondblclick = renameThread;
+  const cm = $('#chatMore');
+  if (cm) cm.onclick = () => openMenu(cm, [
+    { lead: icon('edit'), html: 'Rename', run: renameThread },
+    { lead: icon('folder'), html: 'Open working folder', sub: esc(t.workspace), run: () => call('shell:openPath', t.workspace) },
+    'sep',
+    { lead: icon('trash'), html: 'Delete chat', run: async () => { if (confirm('Delete this chat?')) { await call('thread:delete', t.id); go('overview'); } } },
+  ]);
   const d = $('#draft');
   d.value = draft;
-  d.focus();
   autoGrow(d);
-  d.oninput = () => autoGrow(d);
-  d.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); } };
-  $('#sendBtn').onclick = sendMsg;
-  $('#pick').onclick = (e) => { const b = e.target.closest('[data-pick]'); if (b) { S.pick = b.dataset.pick; $('#pick').innerHTML = agentPicker(); } };
-  $('#ctitle').ondblclick = async () => {
-    const title = prompt('Rename chat', t.title);
-    if (title) { await call('thread:update', { id: t.id, patch: { title } }); t.title = title; renderChat(); }
-  };
-  $('#cws').onclick = async () => {
-    const p = await call('dialog:pickFolder', 'Working folder for this chat');
-    if (p) { await call('thread:update', { id: t.id, patch: { workspace: p } }); t.workspace = p; renderChat(); }
-  };
-  if (nearBottom) scrollBottom();
+  d.focus();
+  scrollBottom();
 }
 
-function autoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(260, el.scrollHeight) + 'px'; }
-function scrollBottom() { const m = $('.msgs'); if (m) m.scrollTop = m.scrollHeight; }
+function wireComposer(t) {
+  const d = $('#draft');
+  d.oninput = () => autoGrow(d);
+  d.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); } };
+  const sb = $('#sendBtn');
+  if (sb) sb.onclick = sendMsg;
+  const st = $('#stopBtn');
+  if (st) st.onclick = () => call('agent:stop', S.pick);
+  const pb = $('#pickBtn');
+  pb.onclick = () => openMenu(pb, [{ label: 'Who should answer' }, ...S.agents.map((a) => ({
+    lead: avatar(a, true),
+    html: `${esc(a.name)}`,
+    sub: `${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''} · ${STATE_LABEL[a.state]}`,
+    checked: a.id === S.pick,
+    run: () => { S.pick = a.id; refreshComposer(); },
+  }))], { above: true });
+  $('#wsBtn').onclick = async () => {
+    const p = await call('dialog:pickFolder', 'Working folder for this chat');
+    if (p) { await call('thread:update', { id: t.id, patch: { workspace: p } }); t.workspace = p; refreshComposer(); }
+  };
+}
+
+function refreshComposer() {
+  const c = $('.composer');
+  if (!c || !S.thread) return;
+  const d = $('#draft');
+  const val = d ? d.value : '';
+  const focused = document.activeElement === d;
+  c.outerHTML = composerHtml(S.thread);
+  wireComposer(S.thread);
+  const nd = $('#draft');
+  nd.value = val;
+  autoGrow(nd);
+  if (focused) nd.focus();
+}
+
+async function renameThread() {
+  const title = prompt('Rename chat', S.thread.title);
+  if (title && title.trim()) {
+    await call('thread:update', { id: S.thread.id, patch: { title: title.trim() } });
+    S.thread.title = title.trim();
+    renderChat();
+  }
+}
+
+function autoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(280, el.scrollHeight) + 'px'; }
+function scrollBottom() { const m = $('#scroll'); if (m) m.scrollTop = m.scrollHeight; }
 
 async function sendMsg() {
   const d = $('#draft');
   const text = d.value.trim();
   if (!text) return;
-  if (!S.pick) return toast('Pick an agent first.', true);
+  if (!S.pick) return toast('Choose an account first.', true);
   const a = agentById(S.pick);
-  if (a && a.state === 'working') return toast(`${a.name} is busy. Pick another agent or wait.`, true);
+  if (a && a.state === 'working') return toast(`${a.name} is busy. Choose another account or wait.`, true);
   d.value = '';
   try {
     await call('chat:send', { threadId: S.threadId, agentId: S.pick, text });
     S.thread = await call('thread:get', S.threadId);
     renderChat();
-    scrollBottom();
   } catch { d.value = text; }
 }
 
@@ -286,8 +430,8 @@ function patchMsg(threadId, msg) {
   S.thread.messages[i] = msg;
   const el = document.querySelector(`[data-mid="${msg.id}"]`);
   if (!el) return;
-  const m = $('.msgs');
-  const near = m.scrollHeight - m.scrollTop - m.clientHeight < 140;
+  const sc = $('#scroll');
+  const near = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
   const open = [...el.querySelectorAll('details')].map((x) => x.open);
   el.outerHTML = msgHtml(msg);
   const nel = document.querySelector(`[data-mid="${msg.id}"]`);
@@ -295,20 +439,17 @@ function patchMsg(threadId, msg) {
   if (near) scrollBottom();
 }
 
-// ---------------- Terminal ----------------
+// ---------- terminal ----------
 function termLine(e) {
-  return `<div class="term-line ${e.type}"><time>${clock(e.t)}</time><span class="who" style="color:${e.color}">${esc(e.agentName)}</span><pre>${esc(e.text)}</pre></div>`;
+  return `<div class="tl ${e.type}"><time>${clock(e.t)}</time><span class="by">${esc(e.agentName)}</span><pre>${esc(e.text)}</pre></div>`;
 }
 
 function renderTerminal() {
+  setTop(`<span class="title">Terminal</span><span class="faint" style="font-size:12.5px">Commands and output from every account</span><span class="grow"></span>
+    <select class="filter" id="tf"><option value="">All accounts</option>${S.agents.map((a) => `<option value="${a.id}" ${S.termFilter === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>`, true);
   const lines = S.terminal.filter((e) => !S.termFilter || e.agentId === S.termFilter);
-  main().innerHTML = `
-    <div class="term-bar"><b>Shared terminal</b><span class="sub">Every command any agent runs shows here.</span><span class="grow"></span>
-      <button class="agent-opt ${!S.termFilter ? 'on' : ''}" data-f="">All</button>
-      ${S.agents.map((a) => `<button class="agent-opt ${S.termFilter === a.id ? 'on' : ''}" style="--c:${a.color}" data-f="${a.id}"><span class="dot" style="background:${a.color}"></span>${esc(a.name)}</button>`).join('')}
-    </div>
-    <div class="term" id="term">${lines.map(termLine).join('') || '<div class="sub">No commands yet.</div>'}</div>`;
-  $('.term-bar').onclick = (e) => { const b = e.target.closest('[data-f]'); if (b) { S.termFilter = b.dataset.f || null; renderTerminal(); } };
+  main().innerHTML = `<div class="term" id="term">${lines.map(termLine).join('') || '<div class="faint">No commands yet.</div>'}</div>`;
+  $('#tf').onchange = (e) => { S.termFilter = e.target.value; renderTerminal(); };
   const t = $('#term');
   t.scrollTop = t.scrollHeight;
 }
@@ -320,93 +461,117 @@ function pushTerm(e) {
     const t = $('#term');
     if (!t) return;
     const near = t.scrollHeight - t.scrollTop - t.clientHeight < 80;
-    if (t.firstElementChild && t.firstElementChild.classList.contains('sub')) t.innerHTML = '';
+    if (t.firstElementChild && t.firstElementChild.classList.contains('faint')) t.innerHTML = '';
     t.insertAdjacentHTML('beforeend', termLine(e));
     if (near) t.scrollTop = t.scrollHeight;
   }
-  if (S.view === 'dash' && e.type !== 'log' && e.type !== 'output') scheduleDash();
+  if (S.view === 'overview' && e.type !== 'log' && e.type !== 'output') scheduleOverview();
 }
 
-// ---------------- Brain ----------------
+// ---------- brain ----------
+const unwrap = (h) => h.replace(/^<p>|<\/p>$/g, '');
+function brainLine(l) {
+  const m = /^- \[(\d{4}-\d\d-\d\d \d\d:\d\d)\] \(([^)]+)\)\s*(.*)$/.exec(l);
+  if (!m) return `<div class="li"><div>${unwrap(md(l.replace(/^- /, '')))}</div></div>`;
+  return `<div class="li"><div><div>${unwrap(md(m[3]))}</div><div class="meta">${esc(m[2])} · ${esc(m[1])}</div></div></div>`;
+}
+
 async function renderBrain() {
   const b = await call('brain:summary');
   if (S.view !== 'brain') return;
-  const tabs = ['overview', 'edit', 'activity'];
+  setTop('');
+  const tabs = [['board', 'Board'], ['files', 'Files'], ['log', 'Activity log']];
   let body = '';
-  if (S.brainTab === 'overview') {
-    body = `<div class="brain-grid">
-      <div class="card brain-box"><h3>Tasks <span class="grow"></span></h3>
-        <div style="display:flex;gap:6px;margin-bottom:10px"><input id="newTask" class="grow" placeholder="Add a task for any agent…"><button class="btn" id="addTask">Add</button></div>
-        <div class="brain-list">${b.tasks.map((l) => {
+  if (S.brainTab === 'board') {
+    const open = b.tasks.filter((l) => /^- \[ \]/.test(l)).length;
+    body = `<div class="cols">
+      <div class="panel list-panel"><div class="lp-head">Tasks <span class="c">${open} open</span></div>
+        <div class="add-row"><input id="newTask" placeholder="Add a task any account can pick up"><button class="btn sm" id="addTask">Add</button></div>
+        <div class="lp-body">${b.tasks.slice().reverse().map((l) => {
           const done = /^- \[x\]/.test(l);
           const id = (/\bT\d+\b/.exec(l) || [''])[0];
-          return `<div class="li task-li ${done ? 'done' : ''}"><input type="checkbox" ${done ? 'checked disabled' : ''} data-task="${id}">${md(l.replace(/^- \[[ x]\]\s*/, '')).replace(/^<p>|<\/p>$/g, '')}</div>`;
-        }).join('') || '<div class="sub">No tasks.</div>'}</div></div>
-      <div class="card brain-box"><h3>Decisions</h3><div class="brain-list">${b.decisions.slice().reverse().map((l) => `<div class="li">${md(l.slice(2)).replace(/^<p>|<\/p>$/g, '')}</div>`).join('') || '<div class="sub">No decisions yet. Agents add them with BRAIN:DECISION.</div>'}</div></div>
-      <div class="card brain-box"><h3>Notes between agents</h3><div class="brain-list">${b.notes.slice().reverse().map((l) => `<div class="li">${md(l.slice(2)).replace(/^<p>|<\/p>$/g, '')}</div>`).join('') || '<div class="sub">No notes yet.</div>'}</div></div>
-      <div class="card brain-box"><h3>How it works</h3><div class="sub" style="font-size:12.5px">
-        Before every turn, the agent gets: project facts, decisions, open tasks, notes, what other agents are doing right now, and recent activity.<br><br>
-        After the turn, any <code>BRAIN:DECISION</code>, <code>BRAIN:TASK</code>, <code>BRAIN:DONE</code>, <code>BRAIN:NOTE</code>, <code>BRAIN:FACT</code> lines in its answer are saved here.<br><br>
-        It is plain markdown. Open the folder in Obsidian to browse links and graph.</div></div>
+          const txt = l.replace(/^- \[[ x]\]\s*/, '');
+          const by = /_\(by ([^,]+), ([^)]+)\)_/.exec(txt);
+          return `<div class="li ${done ? 'done' : ''}"><button class="cb ${done ? 'on' : ''}" ${done ? 'disabled' : `data-task="${id}"`}>${icon('check', 11)}</button>
+            <div><div>${unwrap(md(txt.replace(/\s*_\(by [^)]*\)_/, '').replace(/\s*_\(done by [^)]*\)_/, '')))}</div>${by ? `<div class="meta">${esc(by[1])} · ${esc(by[2])}</div>` : ''}</div></div>`;
+        }).join('') || '<div class="explain">No tasks yet.</div>'}</div></div>
+      <div class="panel list-panel"><div class="lp-head">Decisions <span class="c">binding for every account</span></div>
+        <div class="lp-body">${b.decisions.slice().reverse().map(brainLine).join('') || '<div class="explain">Nothing decided yet. Accounts record decisions here as they work.</div>'}</div></div>
+      <div class="panel list-panel"><div class="lp-head">Notes <span class="c">left by accounts for each other</span></div>
+        <div class="lp-body">${b.notes.slice().reverse().map(brainLine).join('') || '<div class="explain">No notes yet.</div>'}</div></div>
+      <div class="panel list-panel"><div class="lp-head">How the brain works</div>
+        <div class="explain">Before each reply, an account receives the project file, decisions, open tasks, notes, what the other accounts are doing right now, and recent activity.<br><br>
+        When it finishes, lines such as <code>BRAIN:DECISION</code>, <code>BRAIN:TASK</code>, <code>BRAIN:DONE</code>, <code>BRAIN:NOTE</code> and <code>BRAIN:FACT</code> in its reply are saved here.<br><br>
+        Everything is plain Markdown, so you can open the folder as an Obsidian vault.</div></div>
     </div>`;
-  } else if (S.brainTab === 'edit') {
+  } else if (S.brainTab === 'files') {
     const files = ['project.md', 'decisions.md', 'tasks.md', 'notes.md', 'README.md'];
     const f = await call('brain:read', S.brainFile);
-    body = `<div style="display:flex;gap:8px;margin-bottom:10px;align-items:center">
-        <select id="bfile">${files.map((x) => `<option ${x === S.brainFile ? 'selected' : ''}>${x}</option>`).join('')}</select>
-        <span class="sub">Every agent reads project.md before each turn. Put goals, stack, rules here.</span><span class="grow"></span>
-        <button class="btn primary" id="bsave">Save</button></div>
-      <textarea class="editor" id="btext"></textarea>`;
+    body = `<div style="display:flex;gap:10px;margin-bottom:12px;align-items:center">
+        <select class="filter" id="bfile">${files.map((x) => `<option ${x === S.brainFile ? 'selected' : ''}>${x}</option>`).join('')}</select>
+        <span class="faint" style="font-size:12.5px">${S.brainFile === 'project.md' ? 'Read by every account before each reply. Describe the project, stack and rules.' : ''}</span>
+        <span class="grow"></span><button class="btn primary sm" id="bsave">Save</button></div>
+      <textarea class="editor" id="btext" spellcheck="false"></textarea>`;
     setTimeout(() => { const t = $('#btext'); if (t) t.value = f.text; }, 0);
   } else {
-    body = `<div class="card" style="padding:6px 0">${b.activity.slice().reverse().map((l) => `<div class="feed-item"><span class="what">${md(l).replace(/^<p>|<\/p>$/g, '')}</span></div>`).join('') || '<div class="sub" style="padding:10px 16px">No activity yet.</div>'}</div>`;
+    body = `<div class="panel">${b.activity.slice().reverse().map((l) => {
+      const m = /^(\S+) (\d\d:\d\d) \*\*(.+?)\*\* (.*)$/.exec(l);
+      return m ? `<div class="feed-row"><time>${esc(m[2])}</time><span class="by">${esc(m[3])}</span><span class="what">${esc(m[4])}</span></div>` : `<div class="feed-row"><span></span><span></span><span class="what">${esc(l)}</span></div>`;
+    }).join('') || '<div class="explain">No activity yet.</div>'}</div>`;
   }
-  main().innerHTML = `<div class="page">
-    <div class="page-head"><h1>Brain</h1><span class="chip mono" title="${esc(b.dir)}">${esc(b.dir)}</span><span class="grow"></span>
-      <button class="btn" id="bopen">Open folder</button><button class="btn" id="bmove">Use Obsidian vault…</button></div>
-    <div class="tabs">${tabs.map((x) => `<button class="tab ${S.brainTab === x ? 'on' : ''}" data-tab="${x}">${{ overview: 'Overview', edit: 'Edit files', activity: 'Activity log' }[x]}</button>`).join('')}</div>
-    ${body}</div>`;
+  main().innerHTML = `<div class="page"><div class="page-in">
+    <div class="page-head"><div><h1>Brain</h1><p>Shared memory every account reads before it works.</p></div><span class="grow"></span>
+      <button class="btn ghost" id="bmove" title="Point the brain at another folder, like an Obsidian vault">Change folder</button>
+      <button class="btn" id="bopen">${icon('external', 14)}Open folder</button></div>
+    <div class="path" style="margin:-12px 0 20px" title="${esc(b.dir)}">${esc(b.dir)}</div>
+    <div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${S.brainTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}</div>
+    ${body}</div></div>`;
   $('.tabs').onclick = (e) => { const x = e.target.closest('[data-tab]'); if (x) { S.brainTab = x.dataset.tab; renderBrain(); } };
   $('#bopen').onclick = () => call('brain:openFolder');
-  $('#bmove').onclick = async () => { const r = await call('brain:chooseFolder'); if (r && r.dir) toast('Brain moved to ' + r.dir); };
+  $('#bmove').onclick = async () => { const r = await call('brain:chooseFolder'); if (r && r.dir) { toast('Brain folder changed.'); renderBrain(); } };
   const add = $('#addTask');
   if (add) {
     const doAdd = async () => { const v = $('#newTask').value.trim(); if (v) { await call('brain:addTask', v); renderBrain(); } };
     add.onclick = doAdd;
     $('#newTask').onkeydown = (e) => { if (e.key === 'Enter') doAdd(); };
-    main().onchange = async (e) => { if (e.target.dataset.task) { await call('brain:toggleTask', e.target.dataset.task); renderBrain(); } };
+    main().onclick = async (e) => { const c = e.target.closest('[data-task]'); if (c) { await call('brain:toggleTask', c.dataset.task); renderBrain(); } };
   }
   const bs = $('#bsave');
   if (bs) {
     $('#bfile').onchange = (e) => { S.brainFile = e.target.value; renderBrain(); };
-    bs.onclick = async () => { await call('brain:write', { name: S.brainFile, text: $('#btext').value }); toast('Saved. Every agent sees it next turn.'); };
+    bs.onclick = async () => { await call('brain:write', { name: S.brainFile, text: $('#btext').value }); toast('Saved. Accounts will see it on their next reply.'); };
   }
 }
 
-// ---------------- Accounts ----------------
+// ---------- accounts ----------
 function renderAccounts() {
-  main().innerHTML = `<div class="page">
-    <div class="page-head"><h1>Accounts</h1><span class="sub">One row per subscription login. Add many of the same kind.</span><span class="grow"></span>
-      <button class="btn primary" id="addAgent">＋ Add account</button></div>
-    <div class="note" style="margin-bottom:14px">
-      <b>How it works:</b> Hivemind drives the official CLIs (<code>claude</code>, <code>codex</code>, <code>gemini</code>) that come with your plans.
-      Each account gets its own private login folder, so two Claude accounts never mix. Click <b>Sign in</b> once per account.
-      Your Google AI plan (the one Antigravity uses) works through <b>Gemini CLI</b> with the same Google login.
-    </div>
-    <div class="acc-list">${S.agents.map((a) => `
-      <div class="card acc"><span class="dot ${a.state}" style="background:${a.color}"></span>
-        <div class="info"><div><b>${esc(a.name)}</b> <span class="chip ${a.provider}">${esc(provLabel(a.provider))}</span></div>
-          <div class="sub">${esc(a.accountLabel || 'no label')} · ${a.state}</div></div>
-        <button class="btn small" data-check="${a.id}">Test</button>
-        ${a.provider !== 'custom' ? `<button class="btn small" data-login="${a.id}">Sign in</button>` : ''}
-        <button class="btn small" data-edit="${a.id}">Edit</button>
-        <button class="btn small danger" data-del="${a.id}">Remove</button>
-      </div>`).join('') || '<div class="empty">No accounts yet.</div>'}
-    </div>
-    <div class="card" style="margin-top:20px;padding:14px 16px">
-      <b>Default working folder</b><div class="sub" style="margin:4px 0 8px">New chats start here. Change per chat from the chat header.</div>
-      <span class="chip mono">${esc(S.config.defaultWorkspace)}</span> <button class="btn small" id="setWs">Change</button>
-    </div></div>`;
+  setTop('');
+  main().innerHTML = `<div class="page"><div class="page-in">
+    <div class="page-head"><div><h1>Accounts</h1><p>Each row is one subscription login. Add as many of each kind as you have.</p></div><span class="grow"></span>
+      <button class="btn primary" id="addAgent">${icon('plus', 14)}Add account</button></div>
+    <div class="notice">Hivemind runs the official command-line tools that come with your plans: <b>Claude Code</b>, <b>Codex CLI</b> and <b>Gemini CLI</b>.
+      Every account keeps its own sign-in folder, so two accounts of the same kind never share a login.
+      Your Google AI plan, the same one Antigravity uses, connects through Gemini CLI with your Google account.</div>
+    ${S.agents.length ? `<div class="panel"><table class="table">
+      <thead><tr><th>Account</th><th>Type</th><th>Permissions</th><th>Status</th><th></th></tr></thead>
+      <tbody>${S.agents.map((a) => {
+        const c = cfgAgent(a.id) || {};
+        return `<tr>
+        <td><div class="who">${avatar(a)}<div style="min-width:0"><div class="n">${esc(a.name)}</div><div class="s">${esc(a.accountLabel || 'No label')}</div></div></div></td>
+        <td class="muted">${esc(provLabel(a.provider))}</td>
+        <td class="muted">${{ safe: 'Read only', auto_edit: 'Edit files', full: 'Full access' }[c.approval] || 'Edit files'}</td>
+        <td>${statusHtml(a.state)}</td>
+        <td><div class="row-actions">
+          <button class="btn sm ghost" data-check="${a.id}">Test</button>
+          ${a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
+          <button class="icon-btn" data-edit="${a.id}" title="Edit">${icon('edit', 14)}</button>
+          <button class="icon-btn" data-del="${a.id}" title="Remove">${icon('trash', 14)}</button></div></td></tr>`;
+      }).join('')}</tbody></table></div>` : '<div class="panel"><div class="empty-state"><h2>No accounts yet</h2><p>Add one to get started.</p></div></div>'}
+    <div class="section-title">Default working folder</div>
+    <div class="panel" style="display:flex;align-items:center;gap:12px;padding:12px 16px">
+      ${icon('folder')}<span class="path grow">${esc(S.config.defaultWorkspace)}</span>
+      <button class="btn sm" id="setWs">Change</button></div>
+  </div></div>`;
   $('#addAgent').onclick = () => editAgent();
   $('#setWs').onclick = async () => {
     const p = await call('dialog:pickFolder', 'Default working folder');
@@ -415,60 +580,70 @@ function renderAccounts() {
   main().onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.edit) editAgent(S.config.agents.find((x) => x.id === b.dataset.edit));
-    if (b.dataset.del && confirm('Remove this account from Hivemind? (Its login folder stays on disk.)')) {
+    if (b.dataset.edit) editAgent(cfgAgent(b.dataset.edit));
+    if (b.dataset.del && confirm('Remove this account from Hivemind? Its sign-in folder stays on disk.')) {
       await call('agent:delete', b.dataset.del);
       S.config.agents = S.config.agents.filter((x) => x.id !== b.dataset.del);
     }
     if (b.dataset.login) {
-      const a = S.config.agents.find((x) => x.id === b.dataset.login);
+      const a = cfgAgent(b.dataset.login);
       const p = S.providers.find((x) => x.id === a.provider);
       const r = await call('agent:login', a.id);
       if (r.manual) consoleResult(r); else toast(p.loginHint);
     }
     if (b.dataset.check) {
-      b.textContent = '…';
+      b.textContent = 'Testing…';
       const r = await call('agent:check', b.dataset.check);
       b.textContent = 'Test';
-      toast(r.ok ? `OK: ${r.text}` : r.text, !r.ok);
+      toast(r.ok ? `Found ${r.text}` : r.text, !r.ok);
     }
   };
 }
 
+const SETUP = {
+  claude: 'Install with <code>npm i -g @anthropic-ai/claude-code</code>. Works with Pro and Max plans. After adding, choose <b>Sign in</b> and type <code>/login</code>.',
+  codex: 'Install with <code>npm i -g @openai/codex</code>. Works with ChatGPT Plus and Pro plans. After adding, choose <b>Sign in</b>.',
+  gemini: 'Install with <code>npm i -g @google/gemini-cli</code>. Sign in with the Google account that has your AI Pro or Ultra plan.',
+  custom: 'Any command-line tool that reads a prompt from standard input and prints a reply.',
+};
+
 function editAgent(a) {
   const isNew = !a;
   a = a || { provider: 'claude', approval: 'auto_edit', limits: {} };
+  let approval = a.approval || 'auto_edit';
   const count = (p) => S.config.agents.filter((x) => x.provider === p).length;
-  modal(`<h2>${isNew ? 'Add account' : 'Edit ' + esc(a.name)}</h2>
+  modal(`<h2>${isNew ? 'Add account' : 'Edit account'}</h2><p class="sub">${isNew ? 'Connect one subscription login.' : esc(a.name)}</p>
     <div class="form">
-      <label>Type<select id="f_provider">${S.providers.map((p) => `<option value="${p.id}" ${p.id === a.provider ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
-      <label>Name<input id="f_name" value="${esc(a.name || '')}" placeholder="e.g. Claude #1"></label>
-      <label>Account label<input id="f_label" value="${esc(a.accountLabel || '')}" placeholder="e.g. work Max plan"></label>
-      <label>Model (optional)<input id="f_model" value="${esc(a.model || '')}" placeholder="CLI default"></label>
-      <label>Permissions<select id="f_approval">
-        <option value="safe" ${a.approval === 'safe' ? 'selected' : ''}>Read only — can look, cannot change</option>
-        <option value="auto_edit" ${a.approval === 'auto_edit' ? 'selected' : ''}>Auto edit — edits files in the working folder</option>
-        <option value="full" ${a.approval === 'full' ? 'selected' : ''}>Full auto — any command, no sandbox (careful)</option></select></label>
-      <label>CLI path (optional)<input id="f_cli" value="${esc(a.cliPath || '')}" placeholder="on PATH by default"></label>
-      <label>Token budget per 5 hours (optional)<input id="f_l5" type="number" min="0" value="${(a.limits || {}).tokens5h || ''}" placeholder="for the % bar"></label>
-      <label>Token budget per week (optional)<input id="f_lw" type="number" min="0" value="${(a.limits || {}).tokensWeek || ''}" placeholder="for the % bar"></label>
-      <label class="full" id="f_extra_wrap">Extra args (custom CLI)<input id="f_extra" value="${esc(a.extraArgs || '')}" placeholder="args; prompt is sent on stdin"></label>
-      <label class="check full"><input type="checkbox" id="f_default" ${a.useDefaultLogin ? 'checked' : ''}> Use this PC's normal login for this CLI (pick for one account per type, if you already signed in)</label>
-      <label class="check full" id="f_plain_wrap"><input type="checkbox" id="f_plain" ${a.plainOutput ? 'checked' : ''}> Plain text output (turn on only if your Gemini CLI is old and fails with JSON)</label>
+      <label class="field">Type<select id="f_provider">${S.providers.map((p) => `<option value="${p.id}" ${p.id === a.provider ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
+      <label class="field">Name<input id="f_name" value="${esc(a.name || '')}"></label>
+      <label class="field">Label<input id="f_label" value="${esc(a.accountLabel || '')}" placeholder="Work, Personal, Max plan…"></label>
+      <label class="field">Model<input id="f_model" value="${esc(a.model || '')}" placeholder="Default"></label>
+      <div class="field full">Permissions
+        <div class="seg" id="f_seg">
+          <button data-v="safe">Read only</button><button data-v="auto_edit">Edit files</button><button data-v="full">Full access</button></div>
+        <span class="help" id="f_seg_help"></span></div>
+      <label class="field">5-hour token budget<input id="f_l5" type="number" min="0" value="${(a.limits || {}).tokens5h || ''}" placeholder="Optional"><span class="help">Shows a usage bar on Overview.</span></label>
+      <label class="field">Weekly token budget<input id="f_lw" type="number" min="0" value="${(a.limits || {}).tokensWeek || ''}" placeholder="Optional"></label>
+      <label class="field full">CLI location<input id="f_cli" value="${esc(a.cliPath || '')}" placeholder="Found on PATH automatically"></label>
+      <label class="field full" id="f_extra_wrap">Arguments<input id="f_extra" value="${esc(a.extraArgs || '')}" placeholder="The prompt is sent on standard input"></label>
+      <label class="check full"><input type="checkbox" id="f_default" ${a.useDefaultLogin ? 'checked' : ''}><span>Use the sign-in already on this PC<span class="help">For one account per type that you signed into before installing Hivemind.</span></span></label>
+      <label class="check full" id="f_plain_wrap"><input type="checkbox" id="f_plain" ${a.plainOutput ? 'checked' : ''}><span>Plain text output<span class="help">Only for older Gemini CLI versions that fail with structured output.</span></span></label>
     </div>
-    <div class="note" style="margin-top:14px" id="f_note"></div>
-    <div class="modal-actions"><button class="btn" id="f_cancel">Cancel</button><button class="btn primary" id="f_save">${isNew ? 'Add' : 'Save'}</button></div>`, (m) => {
+    <div class="setup" id="f_note"></div>
+    <div class="modal-actions"><button class="btn ghost" id="f_cancel">Cancel</button><button class="btn primary" id="f_save">${isNew ? 'Add account' : 'Save'}</button></div>`, (m) => {
+    const segHelp = { safe: 'Can read files and answer. Cannot change anything.', auto_edit: 'Can edit files inside the chat\'s working folder.', full: 'Can run any command without a sandbox. Use with care.' };
+    const syncSeg = () => {
+      for (const b of m.querySelectorAll('#f_seg button')) b.classList.toggle('on', b.dataset.v === approval);
+      $('#f_seg_help', m).textContent = segHelp[approval];
+    };
+    $('#f_seg', m).onclick = (e) => { const b = e.target.closest('button'); if (b) { approval = b.dataset.v; syncSeg(); } };
+    syncSeg();
     const sync = () => {
       const p = $('#f_provider', m).value;
       $('#f_extra_wrap', m).style.display = p === 'custom' ? '' : 'none';
       $('#f_plain_wrap', m).style.display = p === 'gemini' ? '' : 'none';
-      if (isNew && !$('#f_name', m).dataset.touched) $('#f_name', m).value = `${provLabel(p).split(' ')[0]} #${count(p) + 1}`;
-      $('#f_note', m).innerHTML = {
-        claude: 'Needs <b>Claude Code</b>: <code>npm i -g @anthropic-ai/claude-code</code>. Works with Pro / Max plans. After adding, click <b>Sign in</b> and type <code>/login</code>.',
-        codex: 'Needs <b>Codex CLI</b>: <code>npm i -g @openai/codex</code>. Works with ChatGPT Plus / Pro plans. After adding, click <b>Sign in</b>.',
-        gemini: 'Needs <b>Gemini CLI</b>: <code>npm i -g @google/gemini-cli</code>. Sign in with the Google account that has your AI Pro / Ultra plan (same plan as Antigravity).',
-        custom: 'Any command line tool that reads a prompt on stdin and prints an answer.',
-      }[p];
+      if (isNew && !$('#f_name', m).dataset.touched) $('#f_name', m).value = `${provLabel(p).split(' ')[0]} ${count(p) + 1}`;
+      $('#f_note', m).innerHTML = SETUP[p];
     };
     $('#f_name', m).oninput = (e) => (e.target.dataset.touched = 1);
     $('#f_provider', m).onchange = sync;
@@ -479,49 +654,49 @@ function editAgent(a) {
       const saved = await call('agent:save', {
         id: a.id, color: a.color,
         provider: $('#f_provider', m).value, name: $('#f_name', m).value, accountLabel: $('#f_label', m).value,
-        model: $('#f_model', m).value, approval: $('#f_approval', m).value, cliPath: $('#f_cli', m).value,
+        model: $('#f_model', m).value, approval, cliPath: $('#f_cli', m).value,
         extraArgs: $('#f_extra', m).value, useDefaultLogin: $('#f_default', m).checked, plainOutput: $('#f_plain', m).checked,
         limits: { tokens5h: $('#f_l5', m).value, tokensWeek: $('#f_lw', m).value },
       });
       const i = S.config.agents.findIndex((x) => x.id === saved.id);
       if (i >= 0) S.config.agents[i] = saved; else S.config.agents.push(saved);
       closeModal();
-      toast(isNew ? `Added ${saved.name}. Now click Sign in.` : 'Saved.');
+      toast(isNew ? `${saved.name} added. Choose Sign in to connect it.` : 'Saved.');
       render();
     };
   });
 }
 
-// ---------------- live updates ----------------
-let dashTimer = null;
-function scheduleDash() {
-  if (dashTimer) return;
-  dashTimer = setTimeout(() => { dashTimer = null; if (S.view === 'dash') renderDash(); }, 400);
+// ---------- live updates ----------
+let ovTimer = null;
+function scheduleOverview() {
+  if (ovTimer) return;
+  ovTimer = setTimeout(() => { ovTimer = null; if (S.view === 'overview') renderOverview(); }, 400);
 }
 
 hive.on('push:agents', (agents) => {
   S.agents = agents;
-  renderTitle();
-  if (S.view === 'dash') scheduleDash();
-  if (S.view === 'chat' && $('#pick')) $('#pick').innerHTML = agentPicker();
-  if (S.view === 'accounts') renderAccounts();
+  renderSide();
+  if (S.view === 'overview') scheduleOverview();
+  if (S.view === 'chat') refreshComposer();
+  if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
 });
 hive.on('push:msg', ({ threadId, msg }) => patchMsg(threadId, msg));
 hive.on('push:threads', (threads) => {
   S.threads = threads;
-  renderNav();
-  // A reply finished: pull the final copy of the thread.
+  renderSide();
   if (S.view === 'chat' && S.threadId) {
     call('thread:get', S.threadId).then((t) => {
       if (!t || S.threadId !== t.id) return;
-      const changed = !S.thread || t.messages.length !== S.thread.messages.length;
+      const changed = !S.thread || t.messages.length !== S.thread.messages.length || t.title !== S.thread.title;
       S.thread = t;
       if (changed) renderChat();
     });
   }
 });
 hive.on('push:terminal', pushTerm);
-hive.on('push:brain', () => { if (S.view === 'brain' && S.brainTab !== 'edit') renderBrain(); });
+hive.on('push:brain', () => { if (S.view === 'brain' && S.brainTab !== 'files') renderBrain(); });
+hive.on('push:update', (u) => { S.update = u; renderFoot(); });
 
 (async function boot() {
   const st = await call('state:get');

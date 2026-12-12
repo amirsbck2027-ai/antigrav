@@ -9,7 +9,8 @@
   "scripts": {
     "start": "electron .",
     "check": "node --check src/main.js && node --check src/preload.js && node --check renderer/app.js && node test/hub.test.js",
-    "dist:win": "electron-builder --win portable --x64"
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "release": "electron-builder --win nsis --x64 --publish always"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -18,8 +19,10 @@
   "build": {
     "appId": "app.hivemind.desktop",
     "productName": "Hivemind",
+    "copyright": "Hivemind",
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "files": [
       "src/**",
@@ -28,12 +31,35 @@
     ],
     "win": {
       "target": [
-        "portable"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
       ],
-      "signAndEditExecutable": false
+      "icon": "build/icon.png",
+      "signAndEditExecutable": true
     },
-    "portable": {
-      "artifactName": "Hivemind-${version}-portable.exe"
-    }
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Hivemind-Setup-${version}.exe",
+      "shortcutName": "Hivemind",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "amirsbck2027-ai",
+        "repo": "antigrav",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

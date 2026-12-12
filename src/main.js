@@ -9,7 +9,7 @@ const { Hub, IS_WIN, quoteCmd } = require('./hub');
 const { PROVIDERS, getProvider } = require('./providers');
 const { readJson, writeJson, uid } = require('./store');
 
-const COLORS = ['#7aa2ff', '#ff9e64', '#9ece6a', '#bb9af7', '#f7768e', '#2ac3de', '#e0af68', '#73daca'];
+const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
 
 let win;
 let config;
@@ -43,10 +43,10 @@ function createWindow() {
     height: 900,
     minWidth: 980,
     minHeight: 620,
-    backgroundColor: '#0b0d12',
+    backgroundColor: '#1f1e1c',
     title: 'Hivemind',
     titleBarStyle: 'hidden',
-    titleBarOverlay: IS_WIN ? { color: '#0b0d12', symbolColor: '#c9cfdb', height: 38 } : undefined,
+    titleBarOverlay: IS_WIN ? { color: '#1f1e1c', symbolColor: '#a6a39a', height: 47 } : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -97,7 +97,15 @@ function registerIpc() {
     threads: hub.threadList(),
     terminal: hub.terminal,
     platform: process.platform,
+    version: app.getVersion(),
+    update: updateState,
   }));
+  h('update:check', () => checkForUpdates(true));
+  h('update:install', () => {
+    if (updateState.state !== 'ready') return { error: 'No update is ready yet.' };
+    setImmediate(() => autoUpdater.quitAndInstall(true, true));
+    return { ok: true };
+  });
 
   // ---- threads / chat ----
   h('thread:get', (id) => hub.thread(id));
@@ -216,6 +224,44 @@ function registerIpc() {
   h('shell:openPath', (p) => shell.openPath(p));
 }
 
+// ---- auto update from GitHub Releases ----
+// A new release is made when a version tag (v1.2.3) is pushed. The installed app finds it,
+// downloads it in the background, and installs it on restart.
+let autoUpdater = null;
+let updateState = { state: 'idle' };
+function setUpdate(s) {
+  updateState = s;
+  send('push:update', s);
+}
+function setupUpdates() {
+  if (!app.isPackaged) return;
+  try {
+    ({ autoUpdater } = require('electron-updater'));
+  } catch {
+    return;
+  }
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => updateState.state !== 'ready' && setUpdate({ state: 'checking' }));
+  autoUpdater.on('update-available', (i) => setUpdate({ state: 'downloading', version: i.version, percent: 0 }));
+  autoUpdater.on('download-progress', (p) => setUpdate({ ...updateState, state: 'downloading', percent: p.percent }));
+  autoUpdater.on('update-downloaded', (i) => setUpdate({ state: 'ready', version: i.version }));
+  autoUpdater.on('update-not-available', () => setUpdate({ state: 'current' }));
+  autoUpdater.on('error', (e) => updateState.state !== 'ready' && setUpdate({ state: 'error', message: String(e && e.message || e).slice(0, 300) }));
+  checkForUpdates();
+  setInterval(checkForUpdates, 30 * 60 * 1000);
+}
+async function checkForUpdates(manual) {
+  if (!autoUpdater) return { dev: true };
+  if (updateState.state === 'ready' || updateState.state === 'downloading') return { ok: true };
+  try {
+    await autoUpdater.checkForUpdates();
+    return { ok: true };
+  } catch (e) {
+    return manual ? { error: 'Could not check for updates: ' + String(e.message || e).split('\n')[0].slice(0, 160) } : { ok: false };
+  }
+}
+
 app.whenReady().then(() => {
   loadConfig();
   brain = new Brain(config.brainDir);
@@ -228,6 +274,7 @@ app.whenReady().then(() => {
   hub.on('brain', () => send('push:brain'));
   registerIpc();
   createWindow();
+  win.webContents.once('did-finish-load', setupUpdates);
   // Usage windows roll over time, so refresh the numbers now and then.
   setInterval(() => hub.pushStatus(), 30000);
 });

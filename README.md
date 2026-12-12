@@ -2,7 +2,9 @@
 
 One desktop chat app for all your AI coding plans — Claude Code, Codex, Gemini — with a **shared brain** so they work together instead of against each other.
 
-![dashboard](docs/dashboard.png)
+![chat](docs/chat.png)
+
+![overview](docs/dashboard.png)
 
 ## What it does
 
@@ -27,15 +29,32 @@ Hivemind does not use any private API. It runs the official command-line tools t
 
 Google Antigravity has no command-line tool, so your Google AI Pro/Ultra plan is used through **Gemini CLI** with the same Google account.
 
-## Use it
+## Install
 
-1. Download `Hivemind-x.y.z-portable.exe` (from the GitHub Actions run, or build it yourself) and run it.
+1. Download `Hivemind-Setup-x.y.z.exe` from the latest GitHub Release (or from a workflow run's artifacts) and run it. It installs per user, no admin needed.
 2. Install the CLIs you need (table above). Node.js 20+ required for them.
-3. **Accounts → Add account** for each login. Then click **Sign in** — a console opens with that account's private folder; finish login there.
-4. **Brain → Edit files → project.md**: write what the project is, the stack, rules.
-5. **New chat**, pick an agent, go.
+3. **Accounts → Add account** for each login, then **Sign in**. A console opens with that account's private folder; finish login there.
+4. **Brain → Files → project.md**: describe the project, the stack and your rules.
+5. **New chat**, pick an account, go.
 
-Permissions per account: *Read only*, *Auto edit* (default — edits files in the chat's working folder), or *Full auto* (no sandbox; careful).
+Permissions per account: *Read only*, *Edit files* (default, inside the chat's working folder), or *Full access* (no sandbox).
+
+## Updates
+
+The installed app checks GitHub Releases on start and every 30 minutes. A new version downloads in the background; the sidebar shows **Restart to update**, or it installs the next time you quit.
+
+To ship a version, push a tag:
+
+```bash
+git tag v0.2.0
+```
+```bash
+git push origin v0.2.0
+```
+
+The workflow sets the app version from the tag, builds the installer, and publishes the release with `latest.yml`, which is what installed apps read.
+
+The app downloads updates without a token, so **releases must be publicly readable**: either make this repository public, or publish releases to a separate public repository (change `build.publish` in `package.json` and give the workflow a token with access to it).
 
 ## Brain protocol
 
@@ -55,7 +74,7 @@ BRAIN:FACT Target is Windows 11
 npm install
 npm start              # run in dev
 npm run check          # syntax check + hub tests with fake CLIs
-npm run dist:win       # dist/Hivemind-<version>-portable.exe
+npm run dist:win       # dist/Hivemind-Setup-<version>.exe
 ```
 
 Data lives in `%APPDATA%\Hivemind` (config, chats, usage, per-account login folders, default brain).

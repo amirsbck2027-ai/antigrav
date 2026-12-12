@@ -196,7 +196,8 @@ class Hub extends EventEmitter {
       usage: { input: 0, output: 0, cost: 0 }, gotDone: false, stderr: '', raw: '',
     });
     this.brain.log(agent.name, `started in ${cwd}: "${short(text, 140)}"`);
-    this.term(agent, threadId, 'info', `▶ ${cli} ${args.join(' ')}   (in ${cwd})`);
+    this.term(agent, threadId, 'info', `Started in ${cwd}`);
+    this.term(agent, threadId, 'log', `${cli} ${args.join(' ')}`);
     this.pushStatus();
 
     let child;
@@ -364,7 +365,7 @@ class Hub extends EventEmitter {
       this.brain.log(agent.name, `finished: ${short((text || '').replace(/\s+/g, ' '), 160) || '(no text)'}`);
       this.live[agent.id] = { state: 'idle', lastLine: short((text || '').split('\n').pop(), 140) };
     }
-    this.term(agent, thread.id, err ? 'error' : 'info', err ? `✖ ${err}` : `✔ done in ${Math.round(msg.ms / 1000)}s`);
+    this.term(agent, thread.id, err ? 'error' : 'info', err || `Finished in ${Math.max(1, Math.round(msg.ms / 1000))}s`);
     thread.updated = Date.now();
     this.saveThreads();
     this.emit('msg', { threadId: thread.id, msg });
