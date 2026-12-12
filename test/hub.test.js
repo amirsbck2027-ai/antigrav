@@ -375,7 +375,7 @@ function run(threadId, agentId, text, extra = {}) {
   const { Remote } = require('../src/remote');
   const http = require('http');
   config.remote = { port: 47000 + Math.floor(Math.random() * 2000) };
-  const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {} });
+  const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {}, builtInRelay: '' });
   const rs = await rem.start();
   assert.ok(rs.on, rs.error);
   const key = config.remote.key;
@@ -437,7 +437,7 @@ function run(threadId, agentId, text, extra = {}) {
   const dev = await startDevRelay(0);
   const relayUrl = `http://127.0.0.1:${dev.port}`;
   config.remote = { port: 49000 + Math.floor(Math.random() * 900), relayOn: true, relayUrl };
-  const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {} });
+  const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {}, builtInRelay: '' });
   await rem.start();
   const until = async (fn, ms = 5000, what = 'condition') => {
     const t0 = Date.now();
@@ -554,6 +554,7 @@ function run(threadId, agentId, text, extra = {}) {
     r2.setRelay({ on: true, url: '' });
     await until(() => r2.status().relay.state === 'on', 5000, 'built-in relay back on');
     r2.stop();
+    assert.strictEqual(new Remote({ hub, getConfig: () => cfg2, saveConfig: () => {} }).builtInRelay, 'https://hivemind-relay.amirs3486j.workers.dev', 'package.json relay is the default');
     // No built-in relay and no address: stays off, and turning it on asks for an address.
     const cfg3 = { ...config, remote: { port: 49000 + Math.floor(Math.random() * 900) } };
     const r3 = new Remote({ hub, getConfig: () => cfg3, saveConfig: () => {}, builtInRelay: '' });
