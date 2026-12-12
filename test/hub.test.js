@@ -539,9 +539,12 @@ function run(threadId, agentId, text, extra = {}) {
   rem.stop();
   // Built-in relay: a new install connects with no address pasted and no switch flipped.
   {
-    const cfg2 = { ...config, remote: { port: 49000 + Math.floor(Math.random() * 900) } };
+    // A port the system hands out, so Windows' reserved port ranges never get in the way.
+    const freePort = () => new Promise((res) => { const s = require('net').createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
+    const cfg2 = { ...config, remote: { port: await freePort() } };
     const r2 = new Remote({ hub, getConfig: () => cfg2, saveConfig: () => {}, builtInRelay: relayUrl + '/' });
-    await r2.start();
+    const st2 = await r2.start();
+    assert.ok(st2.on, st2.error);
     await until(() => r2.status().relay.state === 'on', 5000, 'built-in relay joins by itself');
     const s2 = r2.status();
     assert.strictEqual(s2.relay.on, true);
@@ -556,7 +559,7 @@ function run(threadId, agentId, text, extra = {}) {
     r2.stop();
     assert.strictEqual(new Remote({ hub, getConfig: () => cfg2, saveConfig: () => {} }).builtInRelay, 'https://hivemind-relay.amirs3486j.workers.dev', 'package.json relay is the default');
     // No built-in relay and no address: stays off, and turning it on asks for an address.
-    const cfg3 = { ...config, remote: { port: 49000 + Math.floor(Math.random() * 900) } };
+    const cfg3 = { ...config, remote: { port: await freePort() } };
     const r3 = new Remote({ hub, getConfig: () => cfg3, saveConfig: () => {}, builtInRelay: '' });
     await r3.start();
     assert.strictEqual(r3.status().relay.on, false);
