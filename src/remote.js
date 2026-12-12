@@ -10,6 +10,10 @@ const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { RelayLink, newRoom, newKey: newRelayKey } = require('./relay-client');
 
+// The relay every copy of Hivemind uses unless the user pastes their own. Set once in
+// package.json ("hivemind": { "relayUrl": "https://..." }) before a release.
+const BUILT_IN_RELAY = String(process.env.HIVEMIND_RELAY_URL || ((require('../package.json').hivemind || {}).relayUrl) || '').trim().replace(/\/+$/, '');
+
 const UI_DIR = path.join(__dirname, '..', 'renderer', 'remote');
 const SHARED = path.join(__dirname, '..', 'renderer');
 const FILES = {
@@ -68,8 +72,9 @@ function lanUrls(port) {
 }
 
 class Remote {
-  constructor({ hub, getConfig, saveConfig, onChange }) {
+  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay }) {
     this.hub = hub;
+    this.builtInRelay = builtInRelay === undefined ? BUILT_IN_RELAY : String(builtInRelay || '').replace(/\/+$/, '');
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
     this.onChange = onChange || (() => {});
@@ -94,17 +99,27 @@ class Remote {
     return c.remote;
   }
 
+  // The user's own relay if they pasted one, otherwise the built-in one.
+  relayUrl(r = this.cfg()) {
+    return String(r.relayUrl || this.builtInRelay || '').replace(/\/+$/, '');
+  }
+
+  // The relay is on unless the user turned it off. With no relay address at all it stays off.
+  relayOn(r = this.cfg()) {
+    return r.relayOn === undefined ? !!this.relayUrl(r) : !!r.relayOn;
+  }
+
   // ---------- relay: reach the phone from anywhere ----------
   relayPair() {
     const r = this.cfg();
-    return `${String(r.relayUrl || '').replace(/\/+$/, '')}/#r=${r.relayRoom}&k=${r.relayKey}`;
+    return `${this.relayUrl(r)}/#r=${r.relayRoom}&k=${r.relayKey}`;
   }
 
   startRelay() {
     const r = this.cfg();
     this.stopRelay();
-    if (!r.relayOn || !r.relayUrl || !(this.server && this.server.listening)) return;
-    this.link = new RelayLink({ url: r.relayUrl, room: r.relayRoom, key: r.relayKey, route: (m, p, b) => this.route(m, p, b), onChange: () => this.onChange() });
+    if (!this.relayOn(r) || !this.relayUrl(r) || !(this.server && this.server.listening)) return;
+    this.link = new RelayLink({ url: this.relayUrl(r), room: r.relayRoom, key: r.relayKey, route: (m, p, b) => this.route(m, p, b), onChange: () => this.onChange() });
     this.link.start();
   }
 
@@ -119,6 +134,7 @@ class Remote {
       if (u && !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(u)) throw new Error('Use the relay address, like https://hivemind-relay.you.workers.dev');
       r.relayUrl = u;
     }
+    if (on === true && !this.relayUrl(r)) throw new Error('Paste your relay address first.');
     if (typeof on === 'boolean') r.relayOn = on;
     this.saveConfig();
     this.startRelay();
@@ -133,10 +149,10 @@ class Remote {
     const urls = on ? lanUrls(r.port).map((u) => ({ ...u, pair: `${u.url}/?k=${k}` })) : [];
     if (this.tunnel.url) urls.unshift({ kind: 'tunnel', name: 'Anywhere (Cloudflare)', url: this.tunnel.url, pair: `${this.tunnel.url}/?k=${k}` });
     const l = this.link;
-    if (on && l && l.state === 'on') urls.unshift({ kind: 'relay', name: 'Anywhere (relay)', url: r.relayUrl, pair: this.relayPair() });
+    if (on && l && l.state === 'on') urls.unshift({ kind: 'relay', name: 'Anywhere (relay)', url: this.relayUrl(r), pair: this.relayPair() });
     return {
       on, port: r.port, urls, error: this.error, clients: this.clients.size + (l ? l.phoneCount : 0), lastSeen: this.lastSeen,
-      relay: { on: !!r.relayOn, url: r.relayUrl || '', state: l ? l.state : 'off', error: l ? l.error : '', phones: l ? l.phoneCount : 0 },
+      relay: { on: this.relayOn(r), url: r.relayUrl || '', builtIn: this.builtInRelay || '', state: l ? l.state : 'off', error: l ? l.error : '', phones: l ? l.phoneCount : 0 },
       tunnel: { ...this.tunnel }, cloudflared: this.cloudflared || null,
     };
   }

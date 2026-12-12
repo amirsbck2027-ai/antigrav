@@ -4,6 +4,9 @@
   "version": "0.1.0",
   "description": "One chat app for all your AI coding subscriptions, with a shared brain.",
   "main": "src/main.js",
+  "hivemind": {
+    "relayUrl": ""
+  },
   "author": "Hivemind",
   "license": "MIT",
   "scripts": {

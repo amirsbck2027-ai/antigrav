@@ -537,6 +537,31 @@ function run(threadId, agentId, text, extra = {}) {
   }
   ph.ws.close();
   rem.stop();
+  // Built-in relay: a new install connects with no address pasted and no switch flipped.
+  {
+    const cfg2 = { ...config, remote: { port: 49000 + Math.floor(Math.random() * 900) } };
+    const r2 = new Remote({ hub, getConfig: () => cfg2, saveConfig: () => {}, builtInRelay: relayUrl + '/' });
+    await r2.start();
+    await until(() => r2.status().relay.state === 'on', 5000, 'built-in relay joins by itself');
+    const s2 = r2.status();
+    assert.strictEqual(s2.relay.on, true);
+    assert.strictEqual(s2.relay.url, '', 'no address stored');
+    assert.strictEqual(s2.relay.builtIn, relayUrl);
+    assert.ok(s2.urls[0].kind === 'relay' && s2.urls[0].pair.startsWith(`${relayUrl}/#r=${cfg2.remote.relayRoom}&k=`), JSON.stringify(s2.urls[0]));
+    r2.setRelay({ on: false });
+    assert.strictEqual(r2.status().relay.on, false);
+    assert.strictEqual(r2.status().relay.state, 'off');
+    r2.setRelay({ on: true, url: '' });
+    await until(() => r2.status().relay.state === 'on', 5000, 'built-in relay back on');
+    r2.stop();
+    // No built-in relay and no address: stays off, and turning it on asks for an address.
+    const cfg3 = { ...config, remote: { port: 49000 + Math.floor(Math.random() * 900) } };
+    const r3 = new Remote({ hub, getConfig: () => cfg3, saveConfig: () => {}, builtInRelay: '' });
+    await r3.start();
+    assert.strictEqual(r3.status().relay.on, false);
+    assert.throws(() => r3.setRelay({ on: true }), /relay address/);
+    r3.stop();
+  }
   await dev.close();
   }
 

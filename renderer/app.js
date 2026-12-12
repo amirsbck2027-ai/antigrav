@@ -2610,11 +2610,11 @@ function paintRemoteDot() {
 const RC_KINDS = { relay: ['Anywhere', 'globe'], lan: ['Same Wi-Fi', 'wifi'], vpn: ['Tailscale / VPN', 'shield'], tunnel: ['Cloudflare', 'globe'] };
 function relayRow(r) {
   const x = r.relay || {};
-  const text = !x.on ? 'Reach this computer from any network through your own relay. Paste its address, then scan the QR code again. Messages are encrypted on both ends; the relay cannot read them.'
+  const text = !x.on ? (x.builtIn ? 'Reach this computer from any network. Messages are encrypted on both ends; the relay cannot read them.' : 'Reach this computer from any network through your own relay. Paste its address, then scan the QR code again. Messages are encrypted on both ends; the relay cannot read them.')
     : x.state === 'on' ? `<span class="rc-live ${x.phones ? 'on' : ''}"><i></i>${x.phones ? `Connected · ${x.phones} phone${x.phones > 1 ? 's' : ''}` : 'Connected · the QR code now works anywhere'}</span>`
     : x.error ? esc(x.error) : 'Connecting…';
   return `${setRow('Hivemind relay', text, `<button class="switch ${x.on ? 'on' : ''}" id="rcRelay" role="switch" aria-checked="${!!x.on}"><i></i></button>`)}
-    <div class="rc-relay"><input class="set-in" id="rcRelayUrl" placeholder="https://hivemind-relay.you.workers.dev" value="${esc(x.url || '')}" spellcheck="false"></div>`;
+    <div class="rc-relay"><input class="set-in" id="rcRelayUrl" placeholder="${x.builtIn ? 'Own relay address (optional, leave empty for the built-in one)' : 'https://hivemind-relay.you.workers.dev'}" value="${esc(x.url || '')}" spellcheck="false"></div>`;
 }
 const rcPick = () => { const r = S.remote || { urls: [] }; return r.urls.find((u) => u.kind === S.remoteKind) || r.urls[0]; };
 function remoteCardHtml() {
@@ -2683,7 +2683,7 @@ function wireRemote() {
     if (b.id === 'rcRelay') {
       const url = ($('#rcRelayUrl') || {}).value || '';
       const on = !(S.remote.relay && S.remote.relay.on);
-      if (on && !url.trim()) { toast('Paste your relay address first.', true); $('#rcRelayUrl').focus(); return; }
+      if (on && !url.trim() && !(S.remote.relay && S.remote.relay.builtIn)) { toast('Paste your relay address first.', true); $('#rcRelayUrl').focus(); return; }
       const r = await call('remote:relay', { on, url: url.trim() });
       if (r && !r.error) { S.remote = r; if (on) S.remoteKind = 'relay'; paintRemote(); } else if (r) toast(r.error, true);
     }
