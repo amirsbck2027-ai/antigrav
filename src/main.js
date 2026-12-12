@@ -268,9 +268,16 @@ function setupUpdates() {
   autoUpdater.on('download-progress', (p) => setUpdate({ ...updateState, state: 'downloading', percent: p.percent }));
   autoUpdater.on('update-downloaded', (i) => setUpdate({ state: 'ready', version: i.version }));
   autoUpdater.on('update-not-available', () => setUpdate({ state: 'current' }));
-  autoUpdater.on('error', (e) => updateState.state !== 'ready' && setUpdate({ state: 'error', message: String(e && e.message || e).slice(0, 300) }));
+  autoUpdater.on('error', (e) => updateState.state !== 'ready' && setUpdate({ state: 'error', message: updateError(e) }));
   checkForUpdates();
   setInterval(checkForUpdates, 30 * 60 * 1000);
+}
+function updateError(e) {
+  const m = String((e && e.message) || e);
+  if (/\b(404|401|403)\b|not found|authentication token/i.test(m))
+    return 'GitHub did not let the app see the releases. The repository is private: make it public so updates can download.';
+  if (/ENOTFOUND|ETIMEDOUT|ECONNRESET|net::/i.test(m)) return 'No connection to GitHub. Check your internet and try again.';
+  return m.split('\n')[0].slice(0, 200);
 }
 async function checkForUpdates(manual) {
   if (!autoUpdater) return { dev: true };
@@ -279,7 +286,7 @@ async function checkForUpdates(manual) {
     await autoUpdater.checkForUpdates();
     return { ok: true };
   } catch (e) {
-    return manual ? { error: 'Could not check for updates: ' + String(e.message || e).split('\n')[0].slice(0, 160) } : { ok: false };
+    return manual ? { error: 'Could not check for updates. ' + updateError(e) } : { ok: false };
   }
 }
 
