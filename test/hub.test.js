@@ -521,6 +521,20 @@ function run(threadId, agentId, text, extra = {}) {
   assert.throws(() => rem.setRelay({ url: 'http://example.com' }), /relay address/);
   rem.setRelay({ on: false });
   assert.strictEqual(rem.status().relay.state, 'off');
+  // An address that is a plain web page (like a new "Hello World" Worker) says so quickly.
+  {
+    const http = require('http');
+    const hello = http.createServer((q, res) => res.end('Hello World!'));
+    await new Promise((r) => hello.listen(0, '127.0.0.1', r));
+    const { RelayLink } = require('../src/relay-client');
+    const lk = new RelayLink({ url: `http://127.0.0.1:${hello.address().port}`, room: 'r'.repeat(22), key: 'k'.repeat(43), route: () => ({ status: 200, body: {} }) });
+    const t0 = Date.now();
+    lk.start();
+    await until(() => /not the Hivemind relay/.test(lk.error), 5000, 'hello-world address explained');
+    assert.ok(Date.now() - t0 < 5000);
+    lk.stop();
+    hello.close();
+  }
   ph.ws.close();
   rem.stop();
   await dev.close();

@@ -26,7 +26,10 @@ Idle connections hibernate, and keep-alive pings are answered without waking the
 
 1. Make a free Cloudflare account.
 2. In this folder: `npm install`, then `npx wrangler login`, then `npx wrangler deploy`.
-3. Wrangler prints the address, like `https://hivemind-relay.<you>.workers.dev`.
+   If you already made a Worker called `hivemind-relay` in the Cloudflare dashboard, Wrangler asks
+   whether to replace it. Answer yes: the dashboard's "Hello World" code is not the relay.
+3. Wrangler prints the address, like `https://hivemind-relay.<you>.workers.dev`. Opening it in a
+   browser shows the phone page, not "Hello World!".
 4. In Hivemind: Settings → Phone remote → Hivemind relay. Paste the address and turn it on.
 5. Pick **Anywhere** above the QR code and scan it with the phone.
 

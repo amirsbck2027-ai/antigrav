@@ -101,8 +101,19 @@ class RelayLink {
       this.onChange();
     });
     ws.on('message', (data) => this.onFrame(data.toString('utf8')));
-    ws.on('unexpected-response', (_req, res) => { this.lastErr = `Relay answered ${res.statusCode}.`; });
-    ws.on('error', (e) => { this.lastErr = e.message; });
+    // With this listener set, ws leaves the request open, so close it here. Otherwise the
+    // computer waits for the handshake to time out and only says "handshake timed out".
+    let answered = '';
+    ws.on('unexpected-response', (_req, res) => {
+      const c = res.statusCode;
+      answered = c === 200 || c === 404
+        ? 'This address is not the Hivemind relay yet. In the relay folder run npx wrangler deploy, then try again.'
+        : `The relay answered with error ${c}.`;
+      this.lastErr = answered;
+      res.resume();
+      ws.terminate(); // ends the request and fires close, which retries with this message
+    });
+    ws.on('error', (e) => { this.lastErr = answered || (/handshake has timed out/i.test(e.message) ? 'The relay did not answer in time. Check the address and your internet.' : e.message); });
     ws.on('close', (code, reason) => {
       clearInterval(this.pinger);
       if (this.ws !== ws) return;
