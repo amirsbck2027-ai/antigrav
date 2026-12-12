@@ -3,6 +3,7 @@
 // Local counts are a fallback. The real plan limits (planlimits.js) are stored in `plans`.
 
 const { readJson, writeJson } = require('./store');
+const { poolForModel } = require('./planlimits');
 
 const H5 = 5 * 3600e3;
 const D7 = 7 * 24 * 3600e3;
@@ -14,6 +15,33 @@ class Usage {
     this.data.runs = this.data.runs || {};
     this.data.limits = this.data.limits || {};
     this.data.plans = this.data.plans || {};
+    this.data.prompts = this.data.prompts || {};
+  }
+
+  // Web chat accounts have no usage API. Count prompts sent (from Hivemind and typed in the
+  // page) per local day, and compare with the daily limit the user set for that account.
+  notePrompt(agent) {
+    (this.data.prompts[agent.id] = this.data.prompts[agent.id] || []).push(Date.now());
+    this.webPlan(agent);
+    this.save();
+  }
+
+  webPlan(agent) {
+    const day = new Date();
+    day.setHours(0, 0, 0, 0);
+    const list = (this.data.prompts[agent.id] || []).filter((t) => t >= day.getTime() - 7 * 864e5);
+    this.data.prompts[agent.id] = list;
+    const today = list.filter((t) => t >= day.getTime()).length;
+    const max = +agent.dailyPrompts || 0;
+    const next = day.getTime() + 864e5;
+    const windows = max > 0 ? [{ id: 'day', label: 'Prompts today', used: Math.min(100, (today / max) * 100), resetsAt: next, count: today, max }] : [];
+    const prev = this.data.plans[agent.id] || {};
+    this.data.plans[agent.id] = {
+      windows, local: true, today, max, plan: '', at: Date.now(), checkedAt: Date.now(),
+      note: max > 0 ? `${today} of ${max} prompts today` : `${today} ${today === 1 ? 'prompt' : 'prompts'} today`,
+      limitedUntil: prev.limitedUntil && prev.limitedUntil > Date.now() ? prev.limitedUntil : null,
+    };
+    return this.data.plans[agent.id];
   }
 
   // Real plan usage read from the provider. Keeps the last good windows if a read fails.
@@ -27,10 +55,17 @@ class Usage {
   }
 
   // Worst window: the one closest to its limit.
-  planPeak(agentId) {
+  // For Antigravity only the pool of the model in use counts (Gemini vs Claude & GPT).
+  planPeak(agentId, model) {
     const p = this.data.plans[agentId];
     if (!p || !p.windows || !p.windows.length) return null;
-    return p.windows.reduce((a, w) => (w.used > a.used ? w : a));
+    let list = p.windows;
+    if (list.some((w) => w.pool)) {
+      const pool = poolForModel(model || '');
+      const mine = list.filter((w) => w.pool === pool || !w.pool);
+      if (mine.length) list = mine;
+    }
+    return list.reduce((a, w) => (w.used > a.used ? w : a));
   }
 
   save() {
@@ -72,7 +107,7 @@ class Usage {
       d7: { ...d7, max: lim.tokensWeek || 0, pct: pct(d7.tokens, lim.tokensWeek) },
       windowResetsAt: oldest5h ? oldest5h.t + H5 : null,
       limit: this.data.limits[agent.id] || null,
-      plan: this.data.plans[agent.id] || null,
+      plan: /-web$/.test(agent.provider) ? this.webPlan(agent) : this.data.plans[agent.id] || null,
     };
   }
 }

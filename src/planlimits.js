@@ -189,6 +189,23 @@ async function codexUsage(agent, profileDir) {
 }
 
 // ---------------- Antigravity ----------------
+// Antigravity has two quota pools: Gemini models, and Claude + GPT models. Each has a 5-hour and a weekly limit.
+function poolOf(label) {
+  const l = String(label || '').toLowerCase();
+  if (/claude|sonnet|opus|haiku|gpt|oss|openai|anthropic/.test(l)) return 'other';
+  if (/gemini|flash|\bpro\b|google/.test(l)) return 'gemini';
+  return '';
+}
+const POOL_NAME = { gemini: 'Gemini models', other: 'Claude & GPT models' };
+function tagPools(r) {
+  for (const w of r.windows || []) w.pool = poolOf(w.label);
+  return r;
+}
+// The model a run uses decides which pool it spends.
+function poolForModel(model) {
+  return poolOf(model) || 'gemini';
+}
+
 const LABEL_KEYS = ['displayName', 'display_name', 'name', 'label', 'title', 'model', 'modelGroup', 'model_group', 'group', 'limit', 'limitName', 'limit_name', 'window', 'quota', 'id'];
 
 // Walks any JSON and keeps objects that hold a percentage, naming them after their labels.
@@ -252,18 +269,53 @@ async function agyUsage(agent, { cli, env }) {
   if (out) {
     try {
       const parsed = parseAgy(JSON.parse(out.slice(out.indexOf(out.trimStart()[0]))));
-      if (parsed.windows.length) return parsed;
+      if (parsed.windows.length) return tagPools(parsed);
     } catch {}
     const t = parseAgyText(out);
-    if (t.windows.length) return t;
+    if (t.windows.length) return tagPools(t);
   }
   const txt = await runCli(cli, ['usage'], env);
   const t = parseAgyText(txt.out);
-  if (t.windows.length) return t;
+  if (t.windows.length) return tagPools(t);
   const msg = (r.errOut || txt.errOut || r.out || (r.err && r.err.message) || '').trim().split('\n').slice(-1)[0];
   if (r.err && r.err.code === 'ENOENT') return { error: 'Antigravity CLI not found.' };
   if (/api key/i.test(msg)) return { error: 'Signed in with an API key. Check usage in Google AI Studio.' };
   return { error: msg ? msg.slice(0, 200) : 'No quota data from agy usage.' };
+}
+
+// `agy models` lists the models this account can use. Output shape is not documented,
+// so read JSON if it comes, else one model per line.
+function parseModelList(out) {
+  const txt = String(out || '').trim();
+  const names = [];
+  const add = (v) => { v = String(v || '').trim(); if (v && v.length < 80 && !names.includes(v)) names.push(v); };
+  try {
+    const j = JSON.parse(txt);
+    const walk = (o) => {
+      if (typeof o === 'string') return add(o);
+      if (Array.isArray(o)) return o.forEach(walk);
+      if (o && typeof o === 'object') {
+        const n = o.label || o.displayName || o.display_name || o.name || o.id || o.model;
+        if (typeof n === 'string') add(n);
+        else Object.values(o).forEach((v) => typeof v === 'object' && walk(v));
+      }
+    };
+    walk(j);
+    return names;
+  } catch {}
+  for (let l of txt.split(/\r?\n/)) {
+    l = l.replace(/^[\s*•>\-–|│]+/, '').replace(/[│|]+\s*$/, '').replace(/\s+\((current|default|selected)\)\s*$/i, '').trim();
+    if (!l || /^(available|models?|usage|name\b|-{3,}|={3,})/i.test(l) || /[:=]\s*$/.test(l)) continue;
+    add(l.split(/\s{2,}|\t/)[0]);
+  }
+  return names.slice(0, 40);
+}
+
+async function agyModels({ cli, env }) {
+  let r = await runCli(cli, ['models', '--json'], env, 20000);
+  let list = r.err ? [] : parseModelList(r.out);
+  if (!list.length) { r = await runCli(cli, ['models'], env, 20000); list = r.err ? [] : parseModelList(r.out); }
+  return list;
 }
 
 // ---------------- entry ----------------
@@ -285,4 +337,4 @@ async function fetchPlan(agent, ctx) {
   }
 }
 
-module.exports = { fetchPlan, parseClaude, parseCodex, parseAgy, parseAgyText, codexFromLogs, toMs };
+module.exports = { agyModels, parseModelList, poolOf, poolForModel, POOL_NAME, tagPools, runCli, fetchPlan, parseClaude, parseCodex, parseAgy, parseAgyText, codexFromLogs, toMs };

@@ -56,8 +56,9 @@ class Team {
   }
 
   usable(agent) {
-    const peak = this.hub.usage.planPeak(agent.id);
-    return !(peak && peak.used >= 98 && (!peak.resetsAt || peak.resetsAt > Date.now()));
+    const peak = this.hub.usage.planPeak(agent.id, agent.model);
+    const max = +((this.hub.getConfig().settings || {}).teamMaxPct) || 98;
+    return !(peak && peak.used >= max && (!peak.resetsAt || peak.resetsAt > Date.now()));
   }
 
   roster(members, leadId) {

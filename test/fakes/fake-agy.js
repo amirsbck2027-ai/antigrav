@@ -1,10 +1,15 @@
 #!/usr/bin/env node
 // Mimics `agy --input-format stream-json --output-format stream-json`.
 const args = process.argv.slice(2);
+if (args[0] === 'models') {
+  process.stdout.write('Available models:\n  Gemini 3.5 Pro (current)\n  Gemini 3.5 Flash\n  Claude Sonnet 5.5\n  Claude Opus 5.5\n  GPT-OSS 120B\n');
+  process.exit(0);
+}
 if (args[0] === 'usage') {
   // Shape is a guess at `agy usage --json`; the parser is shape-agnostic.
   process.stdout.write(JSON.stringify({ quotas: [
-    { modelGroup: 'Gemini Pro', limits: [{ window: '5-hour', remainingFraction: 0.58, resetTime: new Date(Date.now() + 2.3 * 3600e3).toISOString() }, { window: 'Weekly', remainingFraction: 0.81, resetTime: new Date(Date.now() + 4 * 86400e3).toISOString() }] },
+    { modelGroup: 'Gemini models', limits: [{ window: '5-hour', remainingFraction: 0.58, resetTime: new Date(Date.now() + 2.3 * 3600e3).toISOString() }, { window: 'Weekly', remainingFraction: 0.81, resetTime: new Date(Date.now() + 4 * 86400e3).toISOString() }] },
+    { modelGroup: 'Claude and GPT models', limits: [{ window: '5-hour', remainingFraction: 0.12, resetTime: new Date(Date.now() + 1.1 * 3600e3).toISOString() }, { window: 'Weekly', remainingFraction: 0.47, resetTime: new Date(Date.now() + 4 * 86400e3).toISOString() }] },
   ] }) + '\n');
   process.exit(0);
 }

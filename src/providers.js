@@ -278,9 +278,10 @@ const antigravity = {
     }
     return ev;
   },
-  models: [],
+  // Shown until `agy models` answers. Gemini models use one quota pool, Claude and GPT models the other.
+  models: ['Gemini 3 Pro', 'Gemini 3 Flash', 'Claude Sonnet 5.5', 'Claude Opus 5.5', 'GPT-OSS 120B'],
   efforts: [],
-  strengths: 'Gemini models with a very large context, UI and web work, research',
+  strengths: 'Gemini, Claude and GPT models with separate quota pools, very large context, UI and web work, research',
   loginCommand: 'agy',
   loginHint: 'Pick Google sign-in and finish in the browser. Then type /quit.',
   usageCommand: 'agy usage',
@@ -374,7 +375,27 @@ const custom = {
   usageHint: '',
 };
 
-const PROVIDERS = { claude, codex, antigravity, gemini, custom };
+// ---------------- Web chat apps ----------------
+// The normal Gemini and ChatGPT chat sites, signed in inside Hivemind. No CLI: main.js drives
+// the page (webapps.js). They have no file access, so they get writing, research and review work.
+function webProvider(id, label, site, strengths, hint) {
+  return {
+    id, label, web: true, site, defaultCli: '', supportsResume: true,
+    profileEnv() { return {}; },
+    buildArgs() { return []; },
+    parseLine() { return []; },
+    models: [], efforts: [], strengths,
+    loginCommand: '', loginHint: hint, usageCommand: '', usageHint: '',
+  };
+}
+const geminiWeb = webProvider('gemini-web', 'Gemini app', 'gemini',
+  'research, writing, ideas, long documents and second opinions (web chat, cannot open or edit files)',
+  'Open Web apps and sign in to Gemini with this Google account.');
+const chatgptWeb = webProvider('chatgpt-web', 'ChatGPT app', 'chatgpt',
+  'writing, research, ideas, explanations and reviews (web chat, cannot open or edit files)',
+  'Open Web apps and sign in to ChatGPT with this account.');
+
+const PROVIDERS = { claude, codex, antigravity, gemini, 'gemini-web': geminiWeb, 'chatgpt-web': chatgptWeb, custom };
 
 // Stderr lines that are never the real problem.
 const NOISE_RE = /256-color|YOLO mode is enabled|Ripgrep is not available|Loaded cached credentials|DeprecationWarning|ExperimentalWarning|--trace-deprecation|^\s*at .+\(.+:\d+:\d+\)$/i;

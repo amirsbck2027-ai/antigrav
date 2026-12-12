@@ -25,6 +25,11 @@ const agentById = (id) => S.agents.find((a) => a.id === id);
 const cfgAgent = (id) => S.config.agents.find((a) => a.id === id);
 const provLabel = (id) => (S.providers.find((p) => p.id === id) || {}).label || id;
 const colorOf = (id) => (agentById(id) || {}).color || 'var(--faint)';
+const isWeb = (a) => !!a && /-web$/.test(a.provider || '');
+const setting = (k) => ((S.config && S.config.settings) || {})[k];
+// Antigravity spends one of two pools depending on the model.
+const poolOf = (label) => { const l = String(label || '').toLowerCase(); return /claude|sonnet|opus|haiku|gpt|oss|openai|anthropic/.test(l) ? 'other' : /gemini|flash|\bpro\b|google/.test(l) ? 'gemini' : ''; };
+const POOL_NAME = { gemini: 'Gemini', other: 'Claude & GPT' };
 const STATE_LABEL = { idle: 'Ready', working: 'Working', error: 'Error', limited: 'At limit' };
 const IS_MAC = /mac/i.test(navigator.platform);
 const MOD = IS_MAC ? '⌘' : 'Ctrl';
@@ -70,19 +75,19 @@ function closeModal() {
 $('#modalBack').addEventListener('mousedown', (e) => { if (e.target.id === 'modalBack') closeModal(); });
 
 // Popover menu. items: [{ html, sub, lead, checked, disabled, run }] or 'sep' or { label }
-function openMenu(anchor, items, { above } = {}) {
+function openMenu(anchor, items, { above, at } = {}) {
   const m = $('#menu');
   m.innerHTML = items.map((it, i) => {
     if (it === 'sep') return '<div class="menu-sep"></div>';
     if (it.label) return `<div class="menu-label">${esc(it.label)}</div>`;
-    return `<button class="menu-item" data-i="${i}" ${it.disabled ? 'disabled' : ''}>${it.lead || ''}
+    return `<button class="menu-item ${it.info ? 'info' : ''}" data-i="${i}" ${it.disabled || it.info ? 'disabled' : ''}>${it.lead || ''}
       <span class="txt"><div>${it.html}</div>${it.sub ? `<div class="s">${it.sub}</div>` : ''}</span>
       ${it.checked ? `<span class="ck">${icon('check')}</span>` : ''}</button>`;
   }).join('');
   m.classList.remove('show');
   void m.offsetWidth;
   m.classList.add('show');
-  const r = anchor.getBoundingClientRect();
+  const r = at ? { left: at.x, right: at.x, top: at.y, bottom: at.y } : anchor.getBoundingClientRect();
   const mh = m.offsetHeight;
   const mw = m.offsetWidth;
   const up = above || r.bottom + mh > window.innerHeight - 8;
@@ -122,21 +127,67 @@ $('#newChat').onclick = () => newChat();
 
 function renderSide() {
   const working = S.agents.filter((a) => a.state === 'working').length;
+  const webCount = S.agents.filter((a) => isWeb(a)).length;
   const nav = [
     ['overview', 'overview', 'Overview', working ? `${working} working` : '', !!working],
     ['terminal', 'terminal', 'Terminal', '', false],
     ['brain', 'brain', 'Brain', '', false],
+    ['web', 'globe', 'Web apps', webCount ? String(webCount) : '', false],
     ['accounts', 'accounts', 'Accounts', S.agents.length ? String(S.agents.length) : '', false],
+    ['settings', 'gear', 'Settings', '', false],
   ];
   $('#nav').innerHTML = nav.map(([v, ic, label, count, live]) =>
     `<button class="nav-item ${S.view === v ? 'on' : ''}" data-view="${v}">${icon(ic)}${label}${count ? `<span class="count ${live ? 'live' : ''}">${count}</span>` : ''}</button>`).join('');
-  $('#threads').innerHTML = S.threads.map((t) => `
-    <button class="thread ${S.view === 'chat' && S.threadId === t.id ? 'on' : ''}" data-id="${t.id}">
-      <span class="t">${esc(t.title)}</span>${t.running ? '<span class="busy"></span>' : ''}
-      <span class="del" data-del="${t.id}" title="Delete chat">${icon('x', 14)}</span></button>`).join('') ||
-    '<div class="faint" style="padding:4px 10px;font-size:12.5px">Your chats will show up here.</div>';
+  $('#threads').innerHTML = threadsHtml();
   moveNavInd();
   renderFoot();
+}
+
+// Chats in the sidebar: pinned first, then by day.
+function threadGroups() {
+  const day = new Date(); day.setHours(0, 0, 0, 0);
+  const t0 = day.getTime();
+  const groups = [['Pinned', []], ['Today', []], ['Yesterday', []], ['Previous 7 days', []], ['Older', []]];
+  for (const t of S.threads) {
+    const g = t.pinned ? 0 : t.updated >= t0 ? 1 : t.updated >= t0 - 864e5 ? 2 : t.updated >= t0 - 7 * 864e5 ? 3 : 4;
+    groups[g][1].push(t);
+  }
+  groups[0][1].sort((a, b) => b.updated - a.updated);
+  return groups.filter((g) => g[1].length);
+}
+function threadRow(t) {
+  const who = t.team ? `<span class="t-ic" title="Team chat">${icon('team', 13)}</span>` : '';
+  return `<div class="thread ${S.view === 'chat' && S.threadId === t.id ? 'on' : ''} ${t.pinned ? 'pinned' : ''}" data-id="${t.id}" role="button" tabindex="0">
+      ${who}<span class="t">${esc(t.title)}</span>${t.running ? '<span class="busy"></span>' : t.pinned ? `<span class="pin-ic">${icon('pin', 12)}</span>` : ''}
+      <button class="t-more" data-tmore="${t.id}" title="Chat options">${icon('more', 14)}</button></div>`;
+}
+function threadsHtml() {
+  if (!S.threads.length) return '<div class="side-empty">Your chats will show up here.</div>';
+  return threadGroups().map(([label, list]) => `<div class="side-label">${label}</div>${list.map(threadRow).join('')}`).join('');
+}
+function threadMenu(anchor, id, at) {
+  const t = S.threads.find((x) => x.id === id);
+  if (!t) return;
+  openMenu(anchor, [
+    { lead: icon('pin'), html: t.pinned ? 'Unpin' : 'Pin to top', run: () => call('thread:update', { id, patch: { pinned: !t.pinned } }) },
+    { lead: icon('edit'), html: 'Rename', run: () => renameThreadId(id) },
+    { lead: icon('copy'), html: 'Duplicate', sub: 'New chat with the same messages', run: async () => { const n = await call('thread:duplicate', id); openThread(n.id); } },
+    { lead: icon('folder'), html: 'Open working folder', sub: esc(t.workspace || ''), run: () => call('shell:openPath', t.workspace) },
+    'sep',
+    { lead: icon('trash'), html: '<span class="bad-t">Delete</span>', run: () => deleteThread(id) },
+  ], { at });
+}
+async function deleteThread(id) {
+  if (!(await confirmBox('Delete this chat?', 'Anything saved to the brain stays.'))) return;
+  await call('thread:delete', id);
+  if (S.threadId === id) go('overview');
+}
+async function renameThreadId(id) {
+  const t = S.threads.find((x) => x.id === id) || S.thread;
+  const title = await askBox('Rename chat', t ? t.title : '');
+  if (!title || !title.trim()) return;
+  await call('thread:update', { id, patch: { title: title.trim() } });
+  if (S.thread && S.thread.id === id) { S.thread.title = title.trim(); if (S.view === 'chat') renderChat(); }
 }
 
 function moveNavInd() {
@@ -172,17 +223,22 @@ async function checkUpdates() {
 }
 
 $('#nav').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) go(b.dataset.view); });
-$('#threads').addEventListener('click', async (e) => {
-  const del = e.target.closest('[data-del]');
-  if (del) {
-    e.stopPropagation();
-    if (!(await confirmBox('Delete this chat?', 'Anything saved to the brain stays.'))) return;
-    await call('thread:delete', del.dataset.del);
-    if (S.threadId === del.dataset.del) go('overview');
-    return;
-  }
+$('#threads').addEventListener('click', (e) => {
+  const m = e.target.closest('[data-tmore]');
+  if (m) { e.stopPropagation(); threadMenu(m, m.dataset.tmore); return; }
   const b = e.target.closest('.thread');
   if (b) openThread(b.dataset.id);
+});
+$('#threads').addEventListener('contextmenu', (e) => {
+  const b = e.target.closest('.thread');
+  if (!b) return;
+  e.preventDefault();
+  threadMenu(b, b.dataset.id, { x: e.clientX, y: e.clientY });
+});
+$('#threads').addEventListener('keydown', (e) => {
+  const b = e.target.closest('.thread');
+  if (b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openThread(b.dataset.id); }
+  if (b && e.key === 'Delete') deleteThread(b.dataset.id);
 });
 
 async function newChat(agentId, team) {
@@ -204,7 +260,8 @@ function render() {
   main().onchange = null;
   closeMenu();
   renderSide();
-  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts }[S.view] || renderOverview)();
+  ({ overview: renderOverview, chat: renderChat, terminal: renderTerminal, brain: renderBrain, accounts: renderAccounts, web: renderWeb, settings: renderSettings }[S.view] || renderOverview)();
+  webSync();
 }
 
 // Plays the page-enter animation only when the page itself changes, not on live refresh.
@@ -282,24 +339,60 @@ function untilText(t) {
   return 'resets in ' + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${Math.max(1, m)}m`);
 }
 
-const PROV_SHORT = { claude: 'Claude', codex: 'ChatGPT', antigravity: 'Google', gemini: 'Google' };
+const PROV_SHORT = { claude: 'Claude', codex: 'ChatGPT', antigravity: 'Google', gemini: 'Google', 'gemini-web': 'Gemini', 'chatgpt-web': 'ChatGPT' };
+
+// "5h", "Week", "Opus wk" from a window label.
+function winShort(w) {
+  const l = String(w.label || '').toLowerCase();
+  let base = /5.?h|five/.test(l) ? '5h' : /week|7.?d|seven/.test(l) ? 'Week' : /today|day/.test(l) ? 'Today' : String(w.label || '').replace(/^(gemini models|claude & gpt models)\s*·\s*/i, '');
+  const m = /opus|sonnet/.exec(l);
+  if (m && base === 'Week') base = m[0][0].toUpperCase() + m[0].slice(1) + ' wk';
+  return base.length > 18 ? base.slice(0, 17) + '…' : base;
+}
+const liveUsed = (w) => (w.resetsAt && w.resetsAt < Date.now() ? 0 : Math.round(w.used));
+function poolsOf(p) {
+  const ws = (p && p.windows) || [];
+  if (!ws.some((w) => w.pool)) return null;
+  const out = {};
+  for (const w of ws) (out[w.pool || 'gemini'] = out[w.pool || 'gemini'] || []).push(w);
+  return out;
+}
 
 // The real numbers from the provider, like /usage shows them.
 function planHtml(a) {
   const p = a.usage.plan;
+  if (isWeb(a)) return webPlanHtml(a);
   if (!p || !p.windows || !p.windows.length) return '';
   const now = Date.now();
-  const rows = p.windows.slice(0, 3).map((w) => {
+  const pools = poolsOf(p);
+  const rowOf = (w) => {
     const reset = w.resetsAt && w.resetsAt < now;
     const used = reset ? 0 : Math.round(w.used);
     const left = 100 - used;
     return `<div class="meter plan"><div class="row"><span class="l">${esc(w.label)}</span><span class="${used >= 90 ? 'hot-t' : ''}">${used}% used</span></div>
       <div class="track"><div class="fill ${used >= 100 ? 'full' : used >= 80 ? 'hot' : ''}" style="width:${used}%"></div></div>
       <div class="sub-row"><span>${left}% left</span><span>${esc(reset ? 'reset' : w.resetText || untilText(w.resetsAt))}</span></div></div>`;
-  }).join('');
+  };
+  const rows = pools
+    ? Object.entries(pools).map(([k, ws]) => `<div class="pool"><div class="pool-h"><span class="pool-dot ${k}"></span>${esc(POOL_NAME[k] || k)}${poolOf(a.model) === k || (!a.model && k === 'gemini') ? '<span class="pool-tag">in use</span>' : ''}</div>
+      <div class="pool-rows">${ws.slice(0, 2).map((w) => rowOf({ ...w, label: winShort(w) === '5h' ? '5-hour' : winShort(w) === 'Week' ? 'Weekly' : w.label })).join('')}</div></div>`).join('')
+    : p.windows.slice(0, 3).map(rowOf).join('');
   const plan = p.plan ? ' · ' + esc(String(p.plan).replace(/^\w/, (c) => c.toUpperCase())) : '';
   const src = `<span class="live-src ${p.stale ? 'stale' : ''}" title="${esc(p.stale ? p.error || '' : 'Read from your ' + (PROV_SHORT[a.provider] || '') + ' account')}"><i></i>${p.stale ? 'Last known' : 'Live'}${plan} · ${ago(p.checkedAt || p.at)} ago</span>`;
   return `<div class="plan-box">${rows}<div class="plan-foot">${src}${p.note ? `<span class="faint">${esc(p.note)}</span>` : ''}</div></div>`;
+}
+
+function webPlanHtml(a) {
+  const p = a.usage.plan || {};
+  const w = (p.windows || [])[0];
+  const lim = a.usage.limit && a.usage.limit.status === 'rejected';
+  const used = w ? Math.round(w.used) : 0;
+  return `<div class="plan-box web-plan">
+    <div class="meter plan"><div class="row"><span class="l">Prompts today</span><span class="${used >= 90 ? 'hot-t' : ''}">${p.today || 0}${w ? ` / ${w.max}` : ''}</span></div>
+      <div class="track"><div class="fill ${used >= 100 ? 'full' : used >= 80 ? 'hot' : ''}" style="width:${w ? used : 0}%"></div></div>
+      <div class="sub-row"><span>${w ? `${Math.max(0, w.max - (p.today || 0))} left` : 'Set a daily limit in Edit account'}</span><span>${w ? 'resets at midnight' : ''}</span></div></div>
+    ${lim ? `<div class="plan-err">${icon('alert', 13)}<span>${esc(a.usage.limit.message || 'Limit reached')}</span></div>` : ''}
+    <div class="plan-foot"><span class="live-src local"><i></i>Counted on this PC</span></div></div>`;
 }
 
 function cardInner(a) {
@@ -315,7 +408,8 @@ function cardInner(a) {
       <div>${meter('Last 7 days', a.usage.d7)}${a.usage.d7.cost ? `<div class="limit-note ok">$${a.usage.d7.cost.toFixed(2)} est.</div>` : ''}</div></div>
       ${a.usage.plan && a.usage.plan.error ? `<div class="plan-err">${icon('alert', 13)}<span>Plan limits: ${esc(a.usage.plan.error)}</span></div>` : ''}`}
     <div class="card-foot">
-      <span class="t">${a.usage.h5.runs} ${a.usage.h5.runs === 1 ? 'run' : 'runs'} · ${fmtTok(a.usage.h5.tokens)} tokens in 5h</span><span class="grow"></span>
+      <span class="t">${isWeb(a) ? `${provLabel(a.provider)} · web chat` : `${a.usage.h5.runs} ${a.usage.h5.runs === 1 ? 'run' : 'runs'} · ${fmtTok(a.usage.h5.tokens)} tokens in 5h`}</span><span class="grow"></span>
+      ${isWeb(a) ? `<button class="icon-btn" data-webopen="${a.id}" title="Open the ${esc(provLabel(a.provider))} page">${icon('globe', 14)}</button>` : ''}
       ${a.state === 'working' ? `<button class="icon-btn" data-stop="${a.id}" title="Stop">${icon('stop', 14)}</button>` : ''}
       ${a.threadId ? `<button class="btn sm ghost" data-open="${a.threadId}">${icon('chat', 14)}Open chat</button>` : `<button class="btn sm ghost" data-chat="${a.id}">${icon('chat', 14)}New chat</button>`}
       <button class="icon-btn" data-more="${a.id}" title="More">${icon('more', 15)}</button></div>`;
@@ -392,6 +486,7 @@ function renderOverview() {
     if (t.dataset.chat) newChat(t.dataset.chat);
     if (t.dataset.stop) call('agent:stop', t.dataset.stop);
     if (t.dataset.more) agentMenu(t, t.dataset.more);
+    if (t.dataset.webopen) openWeb(t.dataset.webopen);
   };
   if (enterIfNew('overview')) countUp(main());
 }
@@ -418,6 +513,14 @@ function patchOverview() {
 
 function agentMenu(anchor, id) {
   const a = agentById(id);
+  if (isWeb(a)) {
+    return openMenu(anchor, [
+      { lead: icon('globe'), html: `Open ${esc(provLabel(a.provider))}`, sub: 'Sign in or chat in the real page', run: () => openWeb(id) },
+      ...(a.state === 'limited' ? [{ lead: icon('refresh'), html: 'Clear limit flag', run: () => call('agent:clearLimit', id) }] : []),
+      'sep',
+      { lead: icon('edit'), html: 'Edit account', run: () => editAgent(cfgAgent(id)) },
+    ]);
+  }
   openMenu(anchor, [
     { lead: icon('refresh'), html: 'Refresh plan limits', sub: 'Reads them from the provider now', run: async () => { await call('usage:refresh', id); toast('Plan limits updated.'); } },
     { lead: icon('gauge'), html: 'Open official usage', sub: 'Opens the CLI for this account', run: async () => consoleResult(await call('agent:usageConsole', id)) },
@@ -590,16 +693,104 @@ function teamBtnHtml(t) {
 function modelLabel() {
   const a = cfgAgent(S.pick) || {};
   const m = modelSel();
+  if (isWeb(a)) return `${icon('globe', 14)}<span>${esc(provLabel(a.provider))}</span>`;
   const name = m.model || a.model || 'Default model';
   const eff = m.effort ? ` · ${m.effort === 'high' && a.provider === 'claude' ? 'think hard' : m.effort}` : '';
   return `${icon('cpu', 14)}<span>${esc(name)}${esc(eff)}</span>`;
+}
+
+// ---------- usage under the text box (like the Claude Code status line) ----------
+function miniBar(used) {
+  return `<span class="mini-bar"><i class="${used >= 100 ? 'full' : used >= (setting('warnPct') || 80) ? 'hot' : ''}" style="width:${Math.min(100, used)}%"></i></span>`;
+}
+function winChip(w, dim) {
+  const used = liveUsed(w);
+  return `<span class="u-win ${dim ? 'dim' : ''} ${used >= (setting('warnPct') || 80) ? 'hot' : ''}" title="${esc(w.label)}: ${used}% used${w.resetsAt ? ' · ' + untilText(w.resetsAt) : ''}">${esc(winShort(w))} ${miniBar(used)}<b>${used}%</b></span>`;
+}
+function usageLineHtml(t) {
+  if (setting('composerUsage') === false || !t) return '';
+  if (isTeam(t)) {
+    const sel = teamSel(t);
+    return `<button class="u-line" id="uLine"><span class="u-who">${icon('team', 13)}Team</span>${sel.ids.map((id) => {
+      const a = agentById(id);
+      if (!a) return '';
+      const ws = ((a.usage.plan || {}).windows || []);
+      const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
+      const none = isWeb(a) ? `<b class="faint">${(a.usage.plan || {}).today || 0} today</b>` : '<b class="faint">—</b>';
+      return `<span class="u-mem" title="${esc(a.name)}">${avatar(a, 'xs')}${peak == null ? none : `${miniBar(peak)}<b>${peak}%</b>`}</span>`;
+    }).join('')}</button>`;
+  }
+  const a = agentById(S.pick);
+  if (!a) return '';
+  const p = a.usage.plan || {};
+  const ws = p.windows || [];
+  const m = modelSel().model || a.model || '';
+  let body = '';
+  let reset = '';
+  if (isWeb(a)) {
+    const w = ws[0];
+    body = `<span class="u-win ${w && w.used >= (setting('warnPct') || 80) ? 'hot' : ''}">Today ${w ? miniBar(w.used) : ''}<b>${p.today || 0}${w ? ` / ${w.max}` : ''}</b> ${(w ? w.max : p.today) === 1 ? 'prompt' : 'prompts'}</span>`;
+    if (a.state === 'limited') reset = '<span class="u-reset bad-t">limit reached</span>';
+  } else if (ws.length) {
+    const pools = poolsOf(p);
+    if (pools) {
+      const active = poolOf(m) || 'gemini';
+      // The pool this model spends gets full meters; the other pool just its highest number.
+      body = Object.entries(pools).sort(([k]) => (k === active ? -1 : 1)).map(([k, list]) => {
+        const peak = Math.max(...list.map(liveUsed));
+        return k === active
+          ? `<span class="u-pool on"><span class="pool-dot ${k}"></span>${esc(POOL_NAME[k] || k)}${list.slice(0, 2).map((w) => winChip(w)).join('')}</span>`
+          : `<span class="u-pool" title="${esc(POOL_NAME[k])} models: ${peak}% used (not used by this model)"><span class="pool-dot ${k}"></span>${esc(POOL_NAME[k] || k)} <b>${peak}%</b></span>`;
+      }).join('');
+      const peak = (pools[active] || ws).reduce((x, w) => (liveUsed(w) > liveUsed(x) ? w : x));
+      reset = peak.resetsAt ? `<span class="u-reset">${esc(untilText(peak.resetsAt))}</span>` : '';
+    } else {
+      body = ws.slice(0, 3).map((w) => winChip(w)).join('');
+      const peak = ws.reduce((x, w) => (liveUsed(w) > liveUsed(x) ? w : x));
+      reset = peak.resetsAt || peak.resetText ? `<span class="u-reset">${esc(peak.resetText || untilText(peak.resetsAt))}</span>` : '';
+    }
+    if (p.stale) reset += '<span class="u-reset" title="Could not refresh. Showing the last numbers read.">last known</span>';
+  } else {
+    body = `<span class="u-win dim">${fmtTok(a.usage.h5.tokens)} tokens in 5h</span>${p.error ? `<span class="u-reset" title="${esc(p.error)}">limits unavailable</span>` : ''}`;
+  }
+  return `<button class="u-line" id="uLine" title="Plan usage. Click for details."><span class="u-who"><i style="background:${a.color}"></i>${esc(a.name)}</span>${body}${reset}</button>`;
+}
+function refreshUsageLine() {
+  const el = $('#usageLine');
+  if (!el || !S.thread) return;
+  const h = usageLineHtml(S.thread);
+  if (el._h === h) return;
+  el._h = h;
+  el.innerHTML = h;
+  const b = $('#uLine');
+  if (b) b.onclick = () => usageMenu(b);
+}
+function usageMenu(btn) {
+  const t = S.thread;
+  const ids = isTeam(t) ? teamSel(t).ids : [S.pick];
+  const items = [];
+  for (const id of ids) {
+    const a = agentById(id);
+    if (!a) continue;
+    const p = a.usage.plan || {};
+    items.push({ label: `${a.name} · ${provLabel(a.provider)}` });
+    const ws = p.windows || [];
+    if (!ws.length) items.push({ html: isWeb(a) ? `${p.today || 0} prompts today` : 'No plan numbers yet', sub: esc(p.error || (isWeb(a) ? 'Set a daily limit in Edit account to see a meter.' : 'They show after the first refresh.')), info: true, run() {} });
+    for (const w of ws) {
+      const used = liveUsed(w);
+      items.push({ lead: `<span class="pool-dot ${w.pool || ''}"></span>`, html: `${esc(w.pool ? POOL_NAME[w.pool] + ' · ' + winShort(w) : w.label)} <b class="${used >= 80 ? 'hot-t' : ''}">${used}%</b>`, sub: esc([`${100 - used}% left`, w.resetText || untilText(w.resetsAt)].filter(Boolean).join(' · ')), info: true, run() {} });
+    }
+  }
+  items.push('sep', { lead: icon('refresh'), html: 'Refresh now', run: async () => { await call('usage:refresh'); toast('Plan limits updated.'); } });
+  if (!isTeam(t) && !isWeb(agentById(S.pick))) items.push({ lead: icon('gauge'), html: 'Open official usage', run: async () => consoleResult(await call('agent:usageConsole', S.pick)) });
+  openMenu(btn, items, { above: true });
 }
 
 function composerHtml(t) {
   const a = agentById(S.pick);
   const team = isTeam(t);
   const busyHere = team ? teamRunning(t) : a && a.state === 'working' && a.threadId === t.id;
-  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : `Ask ${a ? a.name : 'an account'} anything. Type / for skills and commands.`;
+  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Ask ${a.name} anything. It answers in the real ${provLabel(a.provider)}.` : `Ask ${a ? a.name : 'an account'} anything. Type / for skills and commands.`;
   return `<div class="composer ${busyHere ? 'busy' : ''} ${team ? 'team' : ''}" id="composer">
     <span class="c-sweep"></span><div class="slash-pop" id="slashPop"></div>
     ${team && busyHere ? teamStrip(t) : ''}
@@ -644,6 +835,7 @@ function renderChat() {
     main().innerHTML = `<div class="welcome ${team ? 'team' : ''}"><canvas class="sky" id="sky"></canvas><div class="col">
       <h1><span class="mark">${icon(team ? 'team' : 'logo', 34)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
       ${composerHtml(t)}
+      <div class="status-line" id="usageLine"></div>
       <div class="chips">${chips.map(([ic, label], i) => `<button class="chip" data-chip="${i}" style="--i:${i}">${icon(ic, 14)}${esc(label)}</button>`).join('')}</div>
       <div class="composer-hint" style="margin-top:18px">${team ? 'The lead splits the work, members build at the same time, then the lead checks it all fits.' : 'Every account reads the shared brain first and writes back what it learns.'}</div></div></div>`;
     main().onclick = (e) => {
@@ -658,7 +850,7 @@ function renderChat() {
     startSky($('#sky'));
   } else {
     main().innerHTML = `<div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
-      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="composer-hint">${team ? 'Team mode: the lead plans, members work in parallel, then the lead reviews.' : 'Switch account at any time. The next one picks up the chat and the brain.'}</div></div></div></div>`;
+      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div>`;
     main().onclick = (e) => {
       const g = e.target.closest('[data-goto]');
       if (g) { const el = document.querySelector(`[data-mid="${g.dataset.goto}"]`); if (el) { el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } return; }
@@ -674,7 +866,9 @@ function renderChat() {
   if (ct) ct.ondblclick = renameThread;
   const cm = $('#chatMore');
   if (cm) cm.onclick = () => openMenu(cm, [
+    { lead: icon('pin'), html: (S.threads.find((x) => x.id === t.id) || {}).pinned ? 'Unpin' : 'Pin to top', run: () => call('thread:update', { id: t.id, patch: { pinned: !(S.threads.find((x) => x.id === t.id) || {}).pinned } }) },
     { lead: icon('edit'), html: 'Rename', run: renameThread },
+    { lead: icon('copy'), html: 'Duplicate', run: async () => { const n = await call('thread:duplicate', t.id); openThread(n.id); } },
     { lead: icon('folder'), html: 'Open working folder', sub: esc(t.workspace), run: () => call('shell:openPath', t.workspace) },
     'sep',
     { lead: icon('trash'), html: 'Delete chat', run: async () => { if (await confirmBox('Delete this chat?', 'Anything saved to the brain stays.')) { await call('thread:delete', t.id); go('overview'); } } },
@@ -685,6 +879,7 @@ function renderChat() {
   syncSend();
   d.focus();
   moveModeInd(true);
+  refreshUsageLine();
   scrollBottom();
 }
 
@@ -785,16 +980,37 @@ function planShort(a) {
   return w ? ` · ${Math.round(w.used)}% of ${w.label.replace(/ limit$/, '')}` : '';
 }
 
-function modelMenu(btn) {
+S.models = {};
+async function modelMenu(btn) {
   const a = cfgAgent(S.pick);
   if (!a) return;
+  if (isWeb(a)) return openWeb(a.id);
   const p = S.providers.find((x) => x.id === a.provider) || {};
   const m = modelSel();
+  let list = p.models || [];
+  if (a.provider === 'antigravity') {
+    if (!S.models[a.id]) { btn.classList.add('loading'); S.models[a.id] = await hive.call('models:list', a.id).catch(() => null); btn.classList.remove('loading'); }
+    if (S.models[a.id] && S.models[a.id].models) list = S.models[a.id].models;
+  }
+  const pick = (x) => ({ html: esc(x), checked: m.model === x, run: () => { m.model = x; refreshComposer(); } });
+  let modelItems;
+  if (a.provider === 'antigravity') {
+    const plan = (agentById(a.id) || {}).usage.plan;
+    const pools = poolsOf(plan) || {};
+    const head = (k) => {
+      const ws = pools[k] || [];
+      const peak = ws.length ? Math.max(...ws.map(liveUsed)) : null;
+      return { label: `${POOL_NAME[k]} models${peak != null ? ` · ${peak}% used` : ''}` };
+    };
+    const g = list.filter((x) => (poolOf(x) || 'gemini') === 'gemini');
+    const o = list.filter((x) => poolOf(x) === 'other');
+    modelItems = [...(g.length ? [head('gemini'), ...g.map(pick)] : []), ...(o.length ? [head('other'), ...o.map(pick)] : [])];
+  } else modelItems = list.map(pick);
   const items = [
     { label: 'Model' },
     { html: `Account default${a.model ? ` (${esc(a.model)})` : ''}`, checked: !m.model, run: () => { m.model = ''; refreshComposer(); } },
-    ...(p.models || []).map((x) => ({ html: esc(x), checked: m.model === x, run: () => { m.model = x; refreshComposer(); } })),
-    { lead: icon('edit'), html: 'Other model…', sub: 'Type any model name the CLI accepts', run: async () => { const v = await askBox('Model name', m.model || a.model || '', 'For example gpt-5-codex or gemini-3-pro'); if (v != null) { m.model = v.trim(); refreshComposer(); } } },
+    ...modelItems,
+    { lead: icon('edit'), html: 'Other model…', sub: 'Type any model name the CLI accepts', run: async () => { const v = await askBox('Model name', m.model || a.model || '', a.provider === 'antigravity' ? 'Run agy models to see the exact names' : 'For example gpt-5-codex or opus'); if (v != null) { m.model = v.trim(); refreshComposer(); } } },
   ];
   if ((p.efforts || []).length) {
     items.push('sep', { label: a.provider === 'claude' ? 'Thinking' : 'Reasoning effort' },
@@ -818,7 +1034,12 @@ function wireComposer(t) {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickSlash(SL.sel); return; }
       if (e.key === 'Escape') { e.stopPropagation(); closeSlash(); return; }
     }
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      const modKey = IS_MAC ? e.metaKey : e.ctrlKey;
+      if (setting('sendKey') === 'mod-enter' && !modKey) return;
+      e.preventDefault();
+      sendMsg();
+    }
   };
   d.onblur = () => setTimeout(closeSlash, 120);
   d.onpaste = (e) => {
@@ -890,6 +1111,7 @@ function refreshComposer() {
   syncSend();
   moveModeInd(true);
   if (focused) nd.focus();
+  refreshUsageLine();
 }
 
 async function renameThread() {
@@ -1398,9 +1620,9 @@ function renderAccounts() {
   main().innerHTML = `<div class="page"><div class="page-in">
     <div class="page-head"><div><h1>Accounts</h1><p>Each row is one subscription login. Add as many of each kind as you have.</p></div><span class="grow"></span>
       <button class="btn primary" id="addAgent">${icon('plus', 14)}Add account</button></div>
-    <div class="notice">Hivemind runs the official command-line tools that come with your plans: <b>Claude Code</b>, <b>Codex CLI</b> and <b>Antigravity CLI</b>.
-      Every account keeps its own sign-in folder, so two accounts of the same kind never share a login.
-      Your Google AI Pro or Ultra plan connects through <b>Antigravity CLI</b>. Google switched off Gemini CLI for personal plans, so use Gemini CLI only with a paid API key.</div>
+    <div class="notice">Coding accounts run the official tools that come with your plans: <b>Claude Code</b>, <b>Codex CLI</b> and <b>Antigravity CLI</b>.
+      <b>Gemini app</b> and <b>ChatGPT app</b> accounts use the normal web chats, signed in inside Hivemind.
+      Every account keeps its own sign-in, so two accounts of the same kind never share a login.</div>
     ${S.agents.length ? `<div class="panel"><table class="table">
       <thead><tr><th>Account</th><th>Type</th><th>Permissions</th><th>Status</th><th></th></tr></thead>
       <tbody>${S.agents.map((a) => {
@@ -1408,35 +1630,26 @@ function renderAccounts() {
         return `<tr>
         <td><div class="who">${avatar(a)}<div style="min-width:0"><div class="n">${esc(a.name)}</div><div class="s">${esc(a.accountLabel || 'No label')}</div></div></div></td>
         <td class="muted">${esc(provLabel(a.provider))}</td>
-        <td class="muted">${{ safe: 'Read only', auto_edit: 'Edit files', full: 'Full access' }[c.approval] || 'Edit files'}</td>
+        <td class="muted">${isWeb(a) ? 'Chat only' : { safe: 'Read only', auto_edit: 'Edit files', full: 'Full access' }[c.approval] || 'Edit files'}</td>
         <td>${statusHtml(a.state)}</td>
         <td><div class="row-actions">
           <button class="btn sm ghost" data-check="${a.id}">Test</button>
-          ${a.provider !== 'custom' ? `<button class="btn sm ghost" data-abil="${a.id}" title="Skills, commands, MCP servers">${icon('sparkle', 13)}Skills</button>` : ''}
-          ${a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
+          ${a.provider !== 'custom' && !isWeb(a) ? `<button class="btn sm ghost" data-abil="${a.id}" title="Skills, commands, MCP servers">${icon('sparkle', 13)}Skills</button>` : ''}
+          ${isWeb(a) ? `<button class="btn sm" data-webopen="${a.id}">${icon('globe', 14)}Open</button>` : a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
           <button class="icon-btn" data-edit="${a.id}" title="Edit">${icon('edit', 14)}</button>
           <button class="icon-btn" data-del="${a.id}" title="Remove">${icon('trash', 14)}</button></div></td></tr>`;
       }).join('')}</tbody></table></div>` : '<div class="panel"><div class="empty-state"><h2>No accounts yet</h2><p>Add one to get started.</p></div></div>'}
-    <div class="section-title">Default working folder</div>
-    <div class="panel" style="display:flex;align-items:center;gap:12px;padding:12px 16px">
-      ${icon('folder')}<span class="path grow" style="max-width:none">${esc(S.config.defaultWorkspace)}</span>
-      <button class="btn sm" id="setWs">Change</button></div>
-    <div class="section-title">Appearance</div>
-    <div class="themes">${THEMES.map((t) => `<button class="theme-card ${theme === t.id ? 'on' : ''}" data-theme-pick="${t.id}">
-      <div class="sw" style="background:${t.bg}"><span class="bar" style="background:${t.side}"></span><i></i><u></u><b style="background:${t.accent}"></b></div>
-      <div class="nm">${t.name}</div><div class="ds">${t.desc}</div></button>`).join('')}</div>
+    <div class="set-hint">${icon('gear', 14)}<span>Default folder, theme and defaults for new accounts are in <button class="link" id="toSettings">Settings</button>.</span></div>
   </div></div>`;
   enterIfNew('accounts');
   $('#addAgent').onclick = () => editAgent();
-  $('#setWs').onclick = async () => {
-    const p = await call('dialog:pickFolder', 'Default working folder');
-    if (p) { S.config = await call('config:set', { defaultWorkspace: p }); renderAccounts(); }
-  };
+  $('#toSettings').onclick = () => go('settings');
   main().onclick = async (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.themePick) setTheme(b.dataset.themePick);
     if (b.dataset.abil) showAbilities(b.dataset.abil);
+    if (b.dataset.webopen) openWeb(b.dataset.webopen);
     if (b.dataset.edit) editAgent(cfgAgent(b.dataset.edit));
     if (b.dataset.del && await confirmBox('Remove this account?', 'Its sign-in folder stays on disk, so you can add it back later.', 'Remove')) {
       await call('agent:delete', b.dataset.del);
@@ -1460,14 +1673,16 @@ function renderAccounts() {
 const SETUP = {
   claude: 'Install with <code>npm i -g @anthropic-ai/claude-code</code>. Works with Pro and Max plans. After adding, choose <b>Sign in</b> and type <code>/login</code>.',
   codex: 'Install with <code>npm i -g @openai/codex</code>. Works with ChatGPT Plus and Pro plans. After adding, choose <b>Sign in</b>.',
-  antigravity: 'Install on Windows: open PowerShell and run <code>irm https://antigravity.google/cli/install.ps1 | iex</code>. Then choose <b>Sign in</b> and pick Google with the account that has your AI Pro or Ultra plan.<br>Your first Google account should use the sign-in already on this PC. Extra Google accounts get their own folder, but Antigravity may keep sign-ins in Windows Credential Manager, so test that each one shows the right plan.',
+  antigravity: 'Antigravity has two quota pools: one for Gemini models and one for Claude and GPT models. Hivemind shows both and picks the pool from the model you choose.<br>Install on Windows: open PowerShell and run <code>irm https://antigravity.google/cli/install.ps1 | iex</code>. Then choose <b>Sign in</b> and pick Google with the account that has your AI Pro or Ultra plan.<br>Your first Google account should use the sign-in already on this PC. Extra Google accounts get their own folder, but Antigravity may keep sign-ins in Windows Credential Manager, so test that each one shows the right plan.',
   gemini: 'Google switched off Gemini CLI for personal Google plans. Use <b>Antigravity CLI</b> for AI Pro or Ultra. Gemini CLI still works with a paid Gemini API key (set <code>GEMINI_API_KEY</code>) or a Code Assist Standard or Enterprise license.',
   custom: 'Any command-line tool that reads a prompt from standard input and prints a reply.',
+  'gemini-web': 'The normal Gemini chat at gemini.google.com, with the limits of your Google AI plan (not Antigravity). After adding, sign in on the page that opens. Nothing to install.',
+  'chatgpt-web': 'The normal ChatGPT chat at chatgpt.com. Its messages do not use Codex limits. After adding, sign in on the page that opens. Nothing to install.',
 };
 
-function editAgent(a) {
+function editAgent(a, kind) {
   const isNew = !a;
-  a = a || { provider: 'claude', approval: 'auto_edit', limits: {} };
+  a = a || { provider: kind || 'claude', approval: setting('defaultApproval') || 'auto_edit', shareSetup: setting('shareSetup') !== false, limits: {} };
   let approval = a.approval || 'auto_edit';
   const count = (p) => S.config.agents.filter((x) => x.provider === p).length;
   modal(`<h2>${isNew ? 'Add account' : 'Edit account'}</h2><p class="sub">${isNew ? 'Connect one subscription login.' : esc(a.name)}</p>
@@ -1475,16 +1690,17 @@ function editAgent(a) {
       <label class="field">Type<select id="f_provider">${S.providers.map((p) => `<option value="${p.id}" ${p.id === a.provider ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
       <label class="field">Name<input id="f_name" value="${esc(a.name || '')}"></label>
       <label class="field">Label<input id="f_label" value="${esc(a.accountLabel || '')}" placeholder="Work, Personal, Max plan…"></label>
-      <label class="field">Model<input id="f_model" value="${esc(a.model || '')}" placeholder="Default"></label>
-      <div class="field full">Permissions
+      <label class="field" id="f_model_wrap">Model<input id="f_model" value="${esc(a.model || '')}" placeholder="Default"></label>
+      <label class="field" id="f_daily_wrap">Daily prompt limit<input id="f_daily" type="number" min="0" value="${a.dailyPrompts || ''}" placeholder="None"><span class="help">The number your plan allows per day, for the meter. Gemini shows it in its own limit message.</span></label>
+      <div class="field full" id="f_perm_wrap">Permissions
         <div class="seg" id="f_seg"><span class="seg-ind"></span>
           <button data-v="safe">Read only</button><button data-v="auto_edit">Edit files</button><button data-v="full">Full access</button></div>
         <span class="help" id="f_seg_help"></span></div>
-      <label class="field">5-hour token budget<input id="f_l5" type="number" min="0" value="${(a.limits || {}).tokens5h || ''}" placeholder="Optional"><span class="help">Only used when the real plan limit cannot be read.</span></label>
-      <label class="field">Weekly token budget<input id="f_lw" type="number" min="0" value="${(a.limits || {}).tokensWeek || ''}" placeholder="Optional"></label>
-      <label class="field full">CLI location<input id="f_cli" value="${esc(a.cliPath || '')}" placeholder="Found automatically"></label>
+      <label class="field cli-only">5-hour token budget<input id="f_l5" type="number" min="0" value="${(a.limits || {}).tokens5h || ''}" placeholder="Optional"><span class="help">Only used when the real plan limit cannot be read.</span></label>
+      <label class="field cli-only">Weekly token budget<input id="f_lw" type="number" min="0" value="${(a.limits || {}).tokensWeek || ''}" placeholder="Optional"></label>
+      <label class="field full cli-only">CLI location<input id="f_cli" value="${esc(a.cliPath || '')}" placeholder="Found automatically"></label>
       <label class="field full" id="f_extra_wrap">Arguments<input id="f_extra" value="${esc(a.extraArgs || '')}" placeholder="The prompt is sent on standard input"></label>
-      <label class="check full"><input type="checkbox" id="f_default" ${a.useDefaultLogin ? 'checked' : ''}><span>Use the sign-in already on this PC<span class="help">For one account per type that you signed into before installing Hivemind.</span></span></label>
+      <label class="check full cli-only"><input type="checkbox" id="f_default" ${a.useDefaultLogin ? 'checked' : ''}><span>Use the sign-in already on this PC<span class="help">For one account per type that you signed into before installing Hivemind.</span></span></label>
       <label class="check full" id="f_share_wrap"><input type="checkbox" id="f_share" ${a.shareSetup !== false ? 'checked' : ''}><span>Use my skills, plugins and MCP servers<span class="help">Links the skills, slash commands, subagents, plugins, MCP servers and memory files from your main install into this account, so it works like the real app. Sign-ins are never shared.</span></span></label>
       <label class="check full" id="f_plain_wrap"><input type="checkbox" id="f_plain" ${a.plainOutput ? 'checked' : ''}><span>Plain text output<span class="help">Only for older Gemini CLI versions that fail with structured output.</span></span></label>
     </div>
@@ -1503,14 +1719,21 @@ function editAgent(a) {
     requestAnimationFrame(syncSeg);
     const sync = () => {
       const p = $('#f_provider', m).value;
+      const web = /-web$/.test(p);
+      for (const el of $$('.cli-only', m)) el.style.display = web ? 'none' : '';
+      $('#f_model_wrap', m).style.display = web ? 'none' : '';
+      $('#f_perm_wrap', m).style.display = web ? 'none' : '';
+      $('#f_daily_wrap', m).style.display = web ? '' : 'none';
       $('#f_extra_wrap', m).style.display = p === 'custom' ? '' : 'none';
       $('#f_plain_wrap', m).style.display = p === 'gemini' ? '' : 'none';
-      $('#f_share_wrap', m).style.display = p === 'custom' || $('#f_default', m).checked ? 'none' : '';
-      if (isNew && !$('#f_name', m).dataset.touched) $('#f_name', m).value = `${provLabel(p).split(' ')[0]} ${count(p) + 1}`;
+      $('#f_share_wrap', m).style.display = p === 'custom' || web || $('#f_default', m).checked ? 'none' : '';
+      if (isNew && !$('#f_name', m).dataset.touched) $('#f_name', m).value = `${web ? provLabel(p) : provLabel(p).split(' ')[0]} ${count(p) + 1}`;
       if (isNew) $('#f_default', m).checked = p === 'antigravity' && count(p) === 0;
+      if (isNew && web && !$('#f_daily', m).dataset.touched) $('#f_daily', m).value = p === 'gemini-web' ? 100 : '';
       $('#f_note', m).innerHTML = SETUP[p];
     };
     $('#f_name', m).oninput = (e) => (e.target.dataset.touched = 1);
+    $('#f_daily', m).oninput = (e) => (e.target.dataset.touched = 1);
     $('#f_provider', m).onchange = sync;
     $('#f_default', m).onchange = sync;
     sync();
@@ -1522,15 +1745,255 @@ function editAgent(a) {
         provider: $('#f_provider', m).value, name: $('#f_name', m).value, accountLabel: $('#f_label', m).value,
         model: $('#f_model', m).value, approval, cliPath: $('#f_cli', m).value,
         extraArgs: $('#f_extra', m).value, useDefaultLogin: $('#f_default', m).checked, plainOutput: $('#f_plain', m).checked, shareSetup: $('#f_share', m).checked,
-        limits: { tokens5h: $('#f_l5', m).value, tokensWeek: $('#f_lw', m).value },
+        limits: { tokens5h: $('#f_l5', m).value, tokensWeek: $('#f_lw', m).value }, dailyPrompts: $('#f_daily', m).value,
       });
       const i = S.config.agents.findIndex((x) => x.id === saved.id);
       if (i >= 0) S.config.agents[i] = saved; else S.config.agents.push(saved);
       closeModal();
-      toast(isNew ? `${saved.name} added. Choose Sign in to connect it.` : 'Saved.');
+      const web = /-web$/.test(saved.provider);
+      toast(isNew ? (web ? `${saved.name} added. Sign in on the page.` : `${saved.name} added. Choose Sign in to connect it.`) : 'Saved.');
+      if (isNew && web) { await new Promise((r) => setTimeout(r, 150)); return openWeb(saved.id); }
       render();
     };
   });
+}
+
+// ---------- web apps (Gemini app, ChatGPT app) ----------
+// The real page is a native view laid over #webFrame by the main process. Menus and dialogs
+// are drawn by this page, so the view hides while one is open.
+S.webId = null; S.webNav = {}; S.webShown = false;
+function overlayOpen() {
+  return $('#menu').classList.contains('show') || $('#modalBack').classList.contains('show') || $('#palBack').classList.contains('show');
+}
+function webSync() {
+  const f = $('#webFrame');
+  const want = S.view === 'web' && S.webId && f && !overlayOpen();
+  if (want) {
+    const r = f.getBoundingClientRect();
+    const key = `${S.webId}:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`;
+    if (S.webShown === key) return;
+    S.webShown = key;
+    hive.call('web:show', { id: S.webId, bounds: { x: r.x, y: r.y, width: r.width, height: r.height } }).then((n) => { if (n && n.id) setWebNav(n); });
+  } else if (S.webShown) {
+    S.webShown = false;
+    hive.call('web:hide');
+  }
+}
+new MutationObserver(() => webSync()).observe($('#menu'), { attributes: true, attributeFilter: ['class'] });
+new MutationObserver(() => webSync()).observe($('#modalBack'), { attributes: true, attributeFilter: ['class'] });
+new MutationObserver(() => webSync()).observe($('#palBack'), { attributes: true, attributeFilter: ['class'] });
+window.addEventListener('resize', () => webSync());
+
+function openWeb(id) {
+  S.webId = id;
+  go('web');
+}
+function setWebNav(n) {
+  S.webNav[n.id] = n;
+  if (S.view !== 'web' || n.id !== S.webId) return;
+  const b = $('#wBack'); const f = $('#wFwd'); const u = $('#wUrl'); const fr = $('#webFrame');
+  if (b) b.disabled = !n.canBack;
+  if (f) f.disabled = !n.canForward;
+  if (u) u.textContent = (n.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
+  if (fr) fr.classList.toggle('loading', !!n.loading);
+}
+
+const WEB_KINDS = [
+  { id: 'gemini-web', name: 'Gemini app', desc: 'gemini.google.com with your Google One AI plan. Uses the chat limits of the Gemini app, not Antigravity.', color: '#8ab4f8' },
+  { id: 'chatgpt-web', name: 'ChatGPT app', desc: 'chatgpt.com with your ChatGPT plan. Normal chat messages, separate from Codex usage.', color: '#8fb996' },
+];
+function addWebAccount(kind) {
+  go('accounts');
+  editAgent(null, kind);
+}
+
+function renderWeb() {
+  const list = S.agents.filter(isWeb);
+  setTop(`<span class="title">Web apps</span><span class="grow"></span>${searchBtn()}`, true);
+  wireTop();
+  if (!list.length) {
+    main().innerHTML = `<div class="page"><div class="page-in narrow">
+      <div class="page-head"><div><h1>Web apps</h1><p>Use the normal Gemini and ChatGPT chats with the plans you already have. They join chats and teams like any other account.</p></div></div>
+      <div class="web-kinds stagger">${WEB_KINDS.map((k, i) => `<button class="web-kind" data-addweb="${k.id}" style="--i:${i}"><span class="wk-ic" style="color:${k.color};background:color-mix(in srgb, ${k.color} 14%, transparent)">${icon('globe', 20)}</span>
+        <span class="wk-t"><b>${k.name}</b><span>${k.desc}</span></span><span class="btn sm">${icon('plus', 13)}Add</span></button>`).join('')}</div>
+      <div class="notice">Each web account keeps its own sign-in, so you can add several Google or OpenAI accounts. Hivemind types into the real page for you and reads the answer back, so the plan limits are the same as in your browser. Web chats cannot open or change files, so in a team they get writing, research and review work.</div>
+    </div></div>`;
+    main().onclick = (e) => { const b = e.target.closest('[data-addweb]'); if (b) addWebAccount(b.dataset.addweb); };
+    enterIfNew('web-empty');
+    return;
+  }
+  if (!list.some((a) => a.id === S.webId)) S.webId = list[0].id;
+  const a = agentById(S.webId);
+  const n = S.webNav[a.id] || {};
+  main().innerHTML = `<div class="web">
+    <div class="web-bar">
+      <div class="web-tabs">${list.map((x) => `<button class="web-tab ${x.id === a.id ? 'on' : ''}" data-wtab="${x.id}">${avatar(x, 'xs')}<span>${esc(x.name)}</span>${x.state === 'working' ? '<span class="busy"></span>' : ''}</button>`).join('')}
+        <button class="web-tab add" id="wAdd" title="Add a web account">${icon('plus', 13)}</button></div>
+      <span class="grow"></span>
+    </div>
+    <div class="web-tools">
+      <button class="icon-btn" id="wBack" title="Back" ${n.canBack ? '' : 'disabled'}>${icon('back', 15)}</button>
+      <button class="icon-btn" id="wFwd" title="Forward" ${n.canForward ? '' : 'disabled'}>${icon('forward', 15)}</button>
+      <button class="icon-btn" id="wReload" title="Reload">${icon('refresh', 14)}</button>
+      <button class="icon-btn" id="wHome" title="New chat on this site">${icon('home', 14)}</button>
+      <div class="web-url"><span class="lock">${icon('shield', 12)}</span><span id="wUrl">${esc((n.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '') || 'loading…')}</span></div>
+      <button class="btn sm ghost" id="wBrain" title="Put the shared brain into the message box, then type your question">${icon('brain', 14)}Add brain context</button>
+      <button class="btn sm ghost" id="wSave" title="Save the last answer on the page as a brain note">${icon('save', 14)}Save reply</button>
+      <button class="icon-btn" id="wMore" title="More">${icon('more', 15)}</button>
+    </div>
+    <div class="web-frame ${n.loading !== false ? 'loading' : ''}" id="webFrame"><div class="wf-hint"><span class="mini-spin"></span>Loading ${esc(provLabel(a.provider))}…</div></div>
+  </div>`;
+  enterIfNew('web');
+  const id = a.id;
+  const navTo = (action) => hive.call('web:nav', { id, action }).then((r) => r && r.id && setWebNav(r));
+  $('#wBack').onclick = () => navTo('back');
+  $('#wFwd').onclick = () => navTo('forward');
+  $('#wReload').onclick = () => navTo('reload');
+  $('#wHome').onclick = () => navTo('home');
+  $('#wAdd').onclick = () => openMenu($('#wAdd'), WEB_KINDS.map((k) => ({ lead: icon('globe'), html: `Add ${k.name}`, run: () => addWebAccount(k.id) })));
+  $('#wBrain').onclick = async () => { await call('web:pasteBrain', id); toast('Brain context added. Type your question and send.'); };
+  $('#wSave').onclick = async () => { const r = await call('web:saveReply', id); toast('Saved to the brain.'); S.lastSaved = r.name; };
+  $('#wMore').onclick = () => openMenu($('#wMore'), [
+    { lead: icon('external'), html: 'Open in browser', run: () => navTo('external') },
+    { lead: icon('chat'), html: 'New Hivemind chat with this account', run: () => newChat(id) },
+    { lead: icon('edit'), html: 'Edit account', sub: 'Name, daily prompt limit', run: () => editAgent(cfgAgent(id)) },
+    'sep',
+    { lead: icon('login'), html: '<span class="bad-t">Sign out</span>', sub: 'Clears this account\'s cookies', run: async () => { if (await confirmBox('Sign out of this web account?', 'Its cookies and saved site data are removed from Hivemind.', 'Sign out')) { await call('web:signOut', id); S.webShown = false; renderWeb(); } } },
+  ]);
+  main().onclick = (e) => { const t = e.target.closest('[data-wtab]'); if (t && t.dataset.wtab !== S.webId) { S.webId = t.dataset.wtab; S.webShown = false; renderWeb(); } };
+  S.webShown = false;
+  requestAnimationFrame(webSync);
+  if (S.webRO) S.webRO.disconnect();
+  S.webRO = new ResizeObserver(() => webSync());
+  S.webRO.observe($('#webFrame'));
+}
+
+// ---------- settings ----------
+const SET_SECTIONS = [['general', 'General', 'gear'], ['appearance', 'Appearance', 'theme'], ['usage', 'Usage and limits', 'gauge'], ['team', 'Team mode', 'team'], ['accounts', 'New accounts', 'accounts'], ['brain', 'Brain', 'brain'], ['updates', 'Updates', 'download'], ['data', 'Data', 'inbox'], ['keys', 'Shortcuts', 'keyboard']];
+function segCtl(key, opts) {
+  const v = setting(key);
+  return `<div class="seg sm" data-set="${key}"><span class="seg-ind"></span>${opts.map(([val, label]) => `<button data-v='${JSON.stringify(val)}' class="${v === val ? 'on' : ''}">${esc(label)}</button>`).join('')}</div>`;
+}
+function toggleCtl(key) {
+  return `<button class="switch ${setting(key) ? 'on' : ''}" data-tog="${key}" role="switch" aria-checked="${!!setting(key)}"><i></i></button>`;
+}
+function setRow(title, desc, ctl) {
+  return `<div class="set-row"><div class="set-t"><div class="n">${title}</div>${desc ? `<div class="d">${desc}</div>` : ''}</div><div class="set-c">${ctl}</div></div>`;
+}
+function updateText() {
+  const u = S.update || {};
+  return { checking: 'Checking for updates…', downloading: `Downloading ${u.version || 'update'} · ${Math.round(u.percent || 0)}%`, ready: `Version ${u.version} is ready. Restart to install.`, current: 'You have the latest version.', error: u.message || 'Could not check for updates.' }[u.state] || 'Updates come from GitHub Releases.';
+}
+function renderSettings() {
+  setTop(`<span class="grow"></span>${searchBtn()}`);
+  wireTop();
+  const theme = document.documentElement.dataset.theme;
+  const keys = [['New chat', `${MOD} N`], ['New team chat', `${MOD} ⇧ N`], ['Search and commands', `${MOD} K`], ['Overview, Terminal, Brain, Web apps, Accounts', `${MOD} 1 – 5`], ['Settings', `${MOD} ,`], ['Send message', setting('sendKey') === 'mod-enter' ? `${MOD} Enter` : 'Enter'], ['New line', setting('sendKey') === 'mod-enter' ? 'Enter' : '⇧ Enter'], ['Close a dialog', 'Esc']];
+  main().innerHTML = `<div class="page settings"><div class="page-in">
+    <div class="page-head"><div><h1>Settings</h1><p>How Hivemind looks, behaves and watches your plans.</p></div></div>
+    <div class="set-wrap">
+      <nav class="set-nav" id="setNav">${SET_SECTIONS.map(([id, label, ic], i) => `<button data-sec="${id}" class="${i ? '' : 'on'}">${icon(ic, 15)}${label}</button>`).join('')}</nav>
+      <div class="set-body" id="setBody">
+        <section id="sec-general"><h3>General</h3><div class="set-card">
+          ${setRow('Default working folder', esc(S.config.defaultWorkspace), '<button class="btn sm" id="sWs">Change</button>')}
+          ${setRow('Send messages with', 'The other key adds a new line.', segCtl('sendKey', [['enter', 'Enter'], ['mod-enter', `${MOD} Enter`]]))}
+          ${setRow('Notify me when work finishes', 'A desktop notice when a chat or team run ends while Hivemind is in the background.', toggleCtl('notifyDone'))}
+        </div></section>
+        <section id="sec-appearance"><h3>Appearance</h3><div class="set-card">
+          <div class="set-row col"><div class="set-t"><div class="n">Theme</div></div>
+            <div class="themes">${THEMES.map((t) => `<button class="theme-card ${theme === t.id ? 'on' : ''}" data-theme-pick="${t.id}">
+              <div class="sw" style="background:${t.bg}"><span class="bar" style="background:${t.side}"></span><i></i><u></u><b style="background:${t.accent}"></b></div>
+              <div class="nm">${t.name}</div><div class="ds">${t.desc}</div></button>`).join('')}</div></div>
+          ${setRow('Density', 'Compact fits more on screen.', segCtl('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']]))}
+          ${setRow('Text size', '', segCtl('fontSize', [[12.5, 'Small'], [13.5, 'Default'], [14.5, 'Large'], [15.5, 'Larger']]))}
+          ${setRow('Reduce motion', 'Turns off most animations.', toggleCtl('reduceMotion'))}
+        </div></section>
+        <section id="sec-usage"><h3>Usage and limits</h3><div class="set-card">
+          ${setRow('Show usage under the text box', 'Like the Claude Code status line: plan use and reset time for the account you are talking to.', toggleCtl('composerUsage'))}
+          ${setRow('Read plan limits every', 'Also read after every run.', segCtl('refreshMin', [[2, '2 min'], [5, '5 min'], [10, '10 min'], [30, '30 min']]))}
+          ${setRow('Warn me at', 'Meters turn amber from this point.', segCtl('warnPct', [[70, '70%'], [80, '80%'], [90, '90%']]))}
+          ${setRow('Read limits now', 'From Claude, ChatGPT and Antigravity.', '<button class="btn sm" id="sRefresh">' + icon('refresh', 13) + 'Refresh</button>')}
+        </div></section>
+        <section id="sec-team"><h3>Team mode</h3><div class="set-card">
+          ${setRow('Skip members above', 'Team mode does not give work to an account whose plan use is past this point.', segCtl('teamMaxPct', [[90, '90%'], [95, '95%'], [98, '98%'], [100, 'Never skip']]))}
+        </div></section>
+        <section id="sec-accounts"><h3>New accounts</h3><div class="set-card">
+          ${setRow('Default permissions', 'You can change it per account.', segCtl('defaultApproval', [['safe', 'Read only'], ['auto_edit', 'Edit files'], ['full', 'Full access']]))}
+          ${setRow('Share my skills, plugins and MCP servers', 'New accounts link the setup from your main install.', toggleCtl('shareSetup'))}
+          ${setRow('Manage accounts', `${S.agents.length} connected`, '<button class="btn sm" id="sAcc">Open Accounts</button>')}
+        </div></section>
+        <section id="sec-brain"><h3>Brain</h3><div class="set-card">
+          ${setRow('Brain folder', `<span id="sBrainDir">${esc(S.brainDir || 'Your Hivemind data folder')}</span>`, '<button class="btn sm ghost" id="sBrainOpen">Open</button><button class="btn sm" id="sBrainPick">Change</button>')}
+        </div></section>
+        <section id="sec-updates"><h3>Updates</h3><div class="set-card">
+          ${setRow(`Hivemind ${esc(S.version || '')}`, `<span id="sUpd">${esc(updateText())}</span>`, S.update && S.update.state === 'ready' ? '<button class="btn sm primary" id="sInstall">Restart to update</button>' : '<button class="btn sm" id="sCheck">Check now</button>')}
+          ${setRow('Download updates on their own', 'New versions install the next time you restart.', toggleCtl('autoUpdate'))}
+        </div></section>
+        <section id="sec-data"><h3>Data</h3><div class="set-card">
+          ${setRow('Data folder', esc(S.dataDir || ''), '<button class="btn sm ghost" id="sData">Open</button>')}
+          ${setRow('Delete chats', `${S.threads.filter((t) => !t.pinned).length} chats that are not pinned. The brain is kept.`, '<button class="btn sm danger-ghost" id="sClear">Delete…</button>')}
+        </div></section>
+        <section id="sec-keys"><h3>Shortcuts</h3><div class="set-card">
+          ${keys.map(([k, v]) => setRow(esc(k), '', `<span class="kbd lg">${esc(v)}</span>`)).join('')}
+        </div></section>
+      </div></div></div></div>`;
+  enterIfNew('settings');
+  requestAnimationFrame(() => $$('.settings .seg').forEach(moveSeg));
+  hive.call('brain:summary').then((b) => { if (b && b.dir) { S.brainDir = b.dir; const el = $('#sBrainDir'); if (el) el.textContent = b.dir; } });
+  const body = $('#setBody');
+  const scroller = $('.settings');
+  $('#setNav').onclick = (e) => { const b = e.target.closest('[data-sec]'); if (b) $(`#sec-${b.dataset.sec}`).scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); };
+  scroller.onscroll = () => {
+    let cur = SET_SECTIONS[0][0];
+    for (const [id] of SET_SECTIONS) { const el = $(`#sec-${id}`); if (el && el.getBoundingClientRect().top < 160) cur = id; }
+    $$('#setNav button').forEach((b) => b.classList.toggle('on', b.dataset.sec === cur));
+  };
+  body.onclick = async (e) => {
+    const sb = e.target.closest('.seg[data-set] button');
+    if (sb) { const seg = sb.closest('.seg'); saveSetting(seg.dataset.set, JSON.parse(sb.dataset.v)); $$('button', seg).forEach((x) => x.classList.toggle('on', x === sb)); moveSeg(seg); return; }
+    const tg = e.target.closest('[data-tog]');
+    if (tg) { const v = !tg.classList.contains('on'); tg.classList.toggle('on', v); tg.setAttribute('aria-checked', v); saveSetting(tg.dataset.tog, v); return; }
+    const th = e.target.closest('[data-theme-pick]');
+    if (th) { setTheme(th.dataset.themePick); $$('.theme-card').forEach((x) => x.classList.toggle('on', x === th)); return; }
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.id === 'sWs') { const p = await call('dialog:pickFolder', 'Default working folder'); if (p) { S.config = await call('config:set', { defaultWorkspace: p }); renderSettings(); } }
+    if (b.id === 'sRefresh') { b.classList.add('spinning'); try { await call('usage:refresh'); toast('Plan limits updated.'); } finally { b.classList.remove('spinning'); } }
+    if (b.id === 'sAcc') go('accounts');
+    if (b.id === 'sBrainOpen') call('brain:openFolder');
+    if (b.id === 'sBrainPick') { const r = await call('brain:chooseFolder'); if (r.dir) { S.brainDir = r.dir; renderSettings(); } }
+    if (b.id === 'sCheck') checkUpdates();
+    if (b.id === 'sInstall') call('update:install');
+    if (b.id === 'sData') call('shell:openPath', S.dataDir);
+    if (b.id === 'sClear') {
+      const list = S.threads.filter((t) => !t.pinned);
+      if (!list.length) return toast('No chats to delete.');
+      if (!(await confirmBox(`Delete ${list.length} ${list.length === 1 ? 'chat' : 'chats'}?`, 'Pinned chats and the brain are kept.'))) return;
+      for (const t of list) await call('thread:delete', t.id);
+      toast('Chats deleted.');
+      renderSettings();
+    }
+  };
+}
+function moveSeg(seg) {
+  const on = $('button.on', seg);
+  const ind = $('.seg-ind', seg);
+  if (!on || !ind) return;
+  ind.style.width = on.offsetWidth + 'px';
+  ind.style.transform = `translateX(${on.offsetLeft}px)`;
+}
+async function saveSetting(k, v) {
+  S.config.settings = { ...(S.config.settings || {}), [k]: v };
+  applySettings();
+  const c = await call('config:set', { settings: { [k]: v } });
+  if (c && c.settings) S.config.settings = c.settings;
+}
+function applySettings() {
+  const st = (S.config && S.config.settings) || {};
+  const r = document.documentElement;
+  r.dataset.density = st.density || 'comfortable';
+  r.style.setProperty('--fs', (st.fontSize || 13.5) + 'px');
+  r.classList.toggle('calm', !!st.reduceMotion);
 }
 
 // ---------- command palette ----------
@@ -1548,7 +2011,9 @@ function paletteItems() {
     { g: 'Go to', ic: 'overview', t: 'Overview', k: `${MOD} 1`, run: () => go('overview') },
     { g: 'Go to', ic: 'terminal', t: 'Terminal', k: `${MOD} 2`, run: () => go('terminal') },
     { g: 'Go to', ic: 'brain', t: 'Brain', k: `${MOD} 3`, run: () => go('brain') },
-    { g: 'Go to', ic: 'accounts', t: 'Accounts', k: `${MOD} 4`, run: () => go('accounts') },
+    { g: 'Go to', ic: 'globe', t: 'Web apps', hint: 'Gemini and ChatGPT chats', k: `${MOD} 4`, run: () => go('web') },
+    { g: 'Go to', ic: 'accounts', t: 'Accounts', k: `${MOD} 5`, run: () => go('accounts') },
+    { g: 'Go to', ic: 'gear', t: 'Settings', k: `${MOD} ,`, run: () => go('settings') },
     ...S.agents.map((a) => ({ g: 'Chat with', ic: 'chat', t: a.name, hint: `${provLabel(a.provider)} · ${STATE_LABEL[a.state]}`, run: () => newChat(a.id) })),
     ...S.threads.map((t) => ({ g: 'Chats', ic: 'chat', t: t.title, hint: ago(t.updated), run: () => openThread(t.id) })),
     ...(S.notes || []).map((f) => ({ g: 'Brain notes', ic: 'note', t: f.name, hint: f.folder || 'brain', run: () => openNote(f.path) })),
@@ -1606,7 +2071,8 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'k' || k === 'p') { e.preventDefault(); $('#palBack').classList.contains('show') ? closePalette() : openPalette(); }
   else if (k === 'n') { e.preventDefault(); newChat(null, e.shiftKey); }
-  else if (['1', '2', '3', '4'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'accounts'][+k - 1]); }
+  else if (['1', '2', '3', '4', '5'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'web', 'accounts'][+k - 1]); }
+  else if (k === ',') { e.preventDefault(); go('settings'); }
 });
 
 // ---------- live updates ----------
@@ -1622,8 +2088,12 @@ hive.on('push:agents', (agents) => {
   if (S.view === 'overview') scheduleOverview();
   if (S.view === 'chat') refreshComposer();
   if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
+  if (S.view === 'web') {
+    const ids = agents.filter(isWeb).map((a) => a.id + a.state + a.name).join();
+    if (ids !== S.webIds) { S.webIds = ids; if (!overlayOpen()) renderWeb(); }
+  }
 });
-hive.on('push:msg', ({ threadId, msg }) => patchMsg(threadId, msg));
+hive.on('push:msg', ({ threadId, msg }) => { maybeNotify(threadId, msg); patchMsg(threadId, msg); });
 hive.on('push:threads', (threads) => {
   S.threads = threads;
   renderSide();
@@ -1650,12 +2120,31 @@ hive.on('push:brain', () => {
     } else if (S.brainTab === 'board' || S.brainTab === 'log') renderBrain();
   }, 400);
 });
-hive.on('push:update', (u) => { S.update = u; renderFoot(); });
+hive.on('push:update', (u) => { S.update = u; renderFoot(); const el = $('#sUpd'); if (el) el.textContent = updateText(); });
+hive.on('push:web', (n) => setWebNav(n));
+
+// Desktop notice when a run ends while the window is in the background.
+const lastStatus = {};
+function maybeNotify(threadId, msg) {
+  const prev = lastStatus[msg.id];
+  lastStatus[msg.id] = msg.status;
+  if (!setting('notifyDone') || document.hasFocus() || !prev) return;
+  const live = (st) => st === 'running' || ['planning', 'reviewing'].includes(st) || (msg.role === 'team' && st === 'running');
+  if (!live(prev) || live(msg.status)) return;
+  const t = S.threads.find((x) => x.id === threadId);
+  const who = msg.role === 'team' ? 'Team' : msg.agentName || 'Hivemind';
+  const ok = msg.status === 'done';
+  try {
+    const n = new Notification(`${who} ${ok ? 'finished' : msg.status === 'stopped' ? 'stopped' : 'hit a problem'}`, { body: (t ? t.title + ' · ' : '') + String(ok ? (msg.summary || msg.text || '') : (msg.error || '')).replace(/\s+/g, ' ').slice(0, 140), silent: false });
+    n.onclick = () => { window.focus(); openThread(threadId); };
+  } catch {}
+}
 window.addEventListener('resize', moveNavInd);
 
 (async function boot() {
   const st = await call('state:get');
   Object.assign(S, st);
+  applySettings();
   if (S.config.theme && S.config.theme !== document.documentElement.dataset.theme) {
     document.documentElement.dataset.theme = S.config.theme;
     localStorage.setItem('theme', S.config.theme);

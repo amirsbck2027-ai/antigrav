@@ -197,5 +197,55 @@ function run(threadId, agentId, text) {
   assert.strictEqual(usage.data.plans.a1.windows.length, 1, 'keeps last good numbers on error');
   assert.ok(usage.data.plans.a1.stale);
 
+  // ---- Antigravity pools + model list ----
+  const tagged = pl.tagPools({ windows: [{ label: 'Gemini models · 5-hour', used: 20 }, { label: 'Claude and GPT models · weekly', used: 100, resetsAt: Date.now() + 1e6 }] });
+  assert.deepStrictEqual(tagged.windows.map((w) => w.pool), ['gemini', 'other']);
+  usage.setPlan('a5', { ...tagged, at: Date.now() });
+  assert.strictEqual(usage.planPeak('a5', '').used, 20, 'default model uses the Gemini pool');
+  assert.strictEqual(usage.planPeak('a5', 'Claude Opus 5.5').used, 100, 'Claude model uses the other pool');
+  assert.notStrictEqual(hub.agentStatus().find((a) => a.id === 'a5').state, 'limited', 'full Claude pool does not block Gemini');
+  assert.deepStrictEqual(pl.parseModelList('Available models:\n  * Gemini 3 Pro (current)\n  * Claude Opus 5.5\n  * GPT-OSS 120B\n'), ['Gemini 3 Pro', 'Claude Opus 5.5', 'GPT-OSS 120B']);
+  assert.deepStrictEqual(pl.parseModelList('{"models":[{"label":"Gemini 3 Flash"},{"label":"Claude Sonnet 5.5"}]}'), ['Gemini 3 Flash', 'Claude Sonnet 5.5']);
+
+  // ---- web chat accounts (Gemini app / ChatGPT app) ----
+  config.agents.push({ id: 'w1', name: 'Gemini app 1', provider: 'gemini-web', dailyPrompts: 4, limits: {} });
+  const sent = [];
+  hub.web = {
+    stopped: false,
+    async run(agent, { prompt, resumeUrl, onText }) {
+      sent.push({ prompt, resumeUrl });
+      onText('Thinking about it');
+      await new Promise((r) => setTimeout(r, 30));
+      if (/limit please/.test(prompt)) return { sent: true, text: '', limited: "Gemini: You've reached your limit for Gemini Pro until 5 PM" };
+      return { sent: true, url: 'https://gemini.google.com/app/abc123def', text: 'Web answer.\nBRAIN:NOTE web chats work' };
+    },
+    stop() {},
+  };
+  const tw = hub.newThread({});
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'hello from a file');
+  const wm = await new Promise((resolve) => {
+    const on = ({ msg }) => { if (msg.agentId === 'w1' && msg.status !== 'running') { hub.off('msg', on); resolve(msg); } };
+    hub.on('msg', on);
+    hub.send({ threadId: tw.id, agentId: 'w1', text: 'summarise', attachments: [path.join(dir, 'notes.txt')] });
+  });
+  assert.strictEqual(wm.status, 'done', JSON.stringify(wm));
+  assert.strictEqual(wm.text, 'Web answer.');
+  assert.ok(sent[0].prompt.includes('hello from a file'), 'text files are pasted into web prompts');
+  assert.ok(sent[0].prompt.includes('cannot open or change files'));
+  assert.strictEqual(hub.thread(tw.id).sessions.w1, 'https://gemini.google.com/app/abc123def');
+  const ws1 = hub.agentStatus().find((a) => a.id === 'w1');
+  assert.strictEqual(ws1.usage.plan.today, 1);
+  assert.strictEqual(Math.round(ws1.usage.plan.windows[0].used), 25);
+  const wm2 = await run(tw.id, 'w1', 'again, limit please');
+  assert.strictEqual(sent[1].resumeUrl, 'https://gemini.google.com/app/abc123def', 'continues the same web conversation');
+  assert.strictEqual(wm2.status, 'error');
+  assert.strictEqual(hub.agentStatus().find((a) => a.id === 'w1').state, 'limited');
+
+  // ---- chat list: pin, duplicate ----
+  hub.updateThread(tw.id, { pinned: true });
+  assert.strictEqual(hub.threadList().find((x) => x.id === tw.id).pinned, true);
+  const dup = hub.duplicateThread(tw.id);
+  assert.ok(dup.title.endsWith('(copy)') && !dup.pinned && dup.messages.length === hub.thread(tw.id).messages.length && !Object.keys(dup.sessions).length);
+
   console.log('hub tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });

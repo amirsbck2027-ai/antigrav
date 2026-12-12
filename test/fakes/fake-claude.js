@@ -15,6 +15,7 @@ process.stdin.on('end', () => {
         { id: '1', agent: 'Codex #1', title: 'Build API', details: 'make api.js', after: [] },
         { id: '2', agent: 'Claude #1', title: 'Write docs', details: 'docs', after: [] },
         { id: '3', agent: 'claude #1', title: 'Test API', details: 'test api.js', after: ['1'] },
+        ...(/"ChatGPT app 1"/.test(input) ? [{ id: '4', agent: 'ChatGPT app 1', title: 'Review the docs', details: 'read the docs task result and suggest fixes', after: ['2'] }] : []),
       ] }) + '\n\`\`\`';
     } else if (team === 'review') text = `All good. sawResults=${input.includes('Codex here.')}`;
     else text = `Task ${team[1]} done. sawDeps=${input.includes('Results of the tasks you waited for')}`;

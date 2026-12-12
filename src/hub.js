@@ -42,6 +42,7 @@ class Hub extends EventEmitter {
     this.terminal = []; // shared terminal feed for every agent
     this.waiters = new Map(); // msgId -> resolve, for code that awaits a run
     this.team = new Team(this);
+    this.web = null; // set by main.js: drives Gemini / ChatGPT web chats
     // Anything left "running" from a crash is not running now.
     for (const t of this.threads) {
       for (const m of t.messages) {
@@ -82,10 +83,21 @@ class Hub extends EventEmitter {
   updateThread(id, patch) {
     const t = this.thread(id);
     if (!t) return null;
-    for (const k of ['title', 'workspace', 'agentId']) if (k in patch) t[k] = patch[k];
+    for (const k of ['title', 'workspace', 'agentId', 'pinned']) if (k in patch) t[k] = patch[k];
     this.saveThreads();
     this.emit('thread', t);
     return t;
+  }
+
+  duplicateThread(id) {
+    const t = this.thread(id);
+    if (!t) throw new Error('Chat not found.');
+    const copy = JSON.parse(JSON.stringify(t));
+    Object.assign(copy, { id: uid('t_'), title: `${t.title} (copy)`, pinned: false, sessions: {}, created: Date.now(), updated: Date.now() });
+    copy.messages = copy.messages.filter((m) => m.status !== 'running');
+    this.threads.unshift(copy);
+    this.saveThreads();
+    return copy;
   }
 
   deleteThread(id) {
@@ -97,7 +109,8 @@ class Hub extends EventEmitter {
 
   threadList() {
     return this.threads.map((t) => ({
-      id: t.id, title: t.title, updated: t.updated, workspace: t.workspace,
+      id: t.id, title: t.title, updated: t.updated, workspace: t.workspace, pinned: !!t.pinned, agentId: t.agentId,
+      team: t.messages.some((m) => m.role === 'team'),
       running: t.messages.some((m) => m.status === 'running'),
     }));
   }
@@ -110,10 +123,10 @@ class Hub extends EventEmitter {
       const u = this.usage.summary(a);
       let state = l.state || 'idle';
       if (state === 'idle' && u.limit && u.limit.status === 'rejected') state = 'limited';
-      const peak = this.usage.planPeak(a.id);
+      const peak = this.usage.planPeak(a.id, a.model);
       if (state === 'idle' && peak && peak.used >= 100 && (!peak.resetsAt || peak.resetsAt > Date.now())) state = 'limited';
       return {
-        id: a.id, name: a.name, provider: a.provider, accountLabel: a.accountLabel, color: a.color,
+        id: a.id, name: a.name, provider: a.provider, accountLabel: a.accountLabel, color: a.color, model: a.model || '',
         state, task: l.task || '', threadId: l.threadId || null, startedAt: l.startedAt || null,
         lastLine: l.lastLine || '', touched: (l.touched || []).slice(-10), lastError: l.lastError || '',
         usage: u,
@@ -145,7 +158,11 @@ class Hub extends EventEmitter {
   }
 
   buildPrompt(agent, thread, userText, resumeId, attachments) {
-    const parts = [this.brain.context({ agent, others: this.othersWorking(agent.id) })];
+    const web = getProvider(agent.provider).web;
+    // A web chat that goes on in the same conversation already saw the brain; keep follow-ups short.
+    const parts = web && resumeId
+      ? ['(Same Hivemind chat as before. Keep using BRAIN: lines for anything worth saving.)']
+      : [this.brain.context({ agent, others: this.othersWorking(agent.id) })];
     const prior = thread.messages.slice(0, -1); // all but the new user message
     let history;
     if (resumeId) {
@@ -172,6 +189,9 @@ class Hub extends EventEmitter {
         parts.push(`${who}: ${clip(body, 2500)}`);
       }
     }
+    if (web && !resumeId) {
+      parts.push('', 'NOTE: you are answering in a web chat. You cannot open or change files. Anything you need from a file is in this message. Still use the BRAIN: lines so your work is saved.');
+    }
     parts.push('', this.userBlock(userText, attachments));
     return parts.join('\n');
   }
@@ -187,6 +207,7 @@ class Hub extends EventEmitter {
   }
 
   prepare(agent, thread, text) {
+    if (getProvider(agent.provider).web) return { text, label: null };
     const profileDir = path.join(this.dataDir, 'profiles', agent.id);
     fs.mkdirSync(profileDir, { recursive: true });
     syncShared(agent, profileDir);
@@ -222,7 +243,22 @@ class Hub extends EventEmitter {
     const x = this.prepare(agent, thread, text);
     if (x.label) userMsg.command = x.label;
     const resumeId = provider.supportsResume ? thread.sessions[agentId] : null;
-    const prompt = this.buildPrompt(agent, thread, x.text, resumeId, files);
+    let ask = x.text;
+    let promptFiles = files;
+    if (provider.web && files.length) {
+      // Web chats cannot open files, so text files go in the message itself.
+      const parts = files.map((f) => {
+        if (IMG_RE.test(f)) return `[Image not sent to a web chat: ${path.basename(f)}]`;
+        try {
+          const st = fs.statSync(f);
+          const body = fs.readFileSync(f, 'utf8').slice(0, 40000);
+          return `--- FILE ${path.basename(f)}${st.size > 40000 ? ' (first 40k chars)' : ''} ---\n${body}`;
+        } catch { return `[Could not read ${path.basename(f)}]`; }
+      });
+      ask = `${x.text}\n\n${parts.join('\n\n')}`;
+      promptFiles = [];
+    }
+    const prompt = this.buildPrompt(agent, thread, ask, resumeId, promptFiles);
     this.startRun(agent, thread, msg, prompt, { resumeId, model, effort, images: files.filter((f) => IMG_RE.test(f)), task: text });
     return { ok: true, msgId: msg.id };
   }
@@ -242,6 +278,7 @@ class Hub extends EventEmitter {
   startRun(agent, thread, msg, prompt, opts = {}) {
     const provider = getProvider(agent.provider);
     const done = new Promise((resolve) => this.waiters.set(msg.id, resolve));
+    if (provider.web) { this.startWeb(agent, thread, msg, prompt, opts); return done; }
     const threadId = thread.id;
     const run = { ...agent, model: opts.model || agent.model, approval: opts.approval || agent.approval };
     if (opts.effort && agent.provider === 'claude' && opts.effort === 'high') prompt += '\n\nultrathink';
@@ -330,6 +367,45 @@ class Hub extends EventEmitter {
       live.endInput = () => { try { child.stdin.end(); } catch {} };
     } else child.stdin.end(payload);
     return done;
+  }
+
+  // One turn in a web chat (Gemini app or ChatGPT app), typed into the real page.
+  async startWeb(agent, thread, msg, prompt, opts) {
+    const text = opts.task || msg.taskTitle || '';
+    const live = (this.live[agent.id] = {
+      state: 'working', task: short(text, 200), threadId: thread.id, startedAt: Date.now(), lastLine: 'opening the chat…', touched: [], msg,
+      usage: { input: 0, output: 0, cost: 0 }, web: true,
+    });
+    this.brain.log(agent.name, `started a web chat turn: "${short(text, 140)}"`);
+    this.term(agent, thread.id, 'info', `Sending to ${getProvider(agent.provider).label}`);
+    this.pushStatus();
+    if (!this.web) return this.finish(agent, thread, msg, 'Web chats are not available here.');
+    let pushTimer = null;
+    let r;
+    try {
+      r = await this.web.run(agent, {
+        prompt,
+        resumeUrl: opts.resumeId || null,
+        onText: (t) => {
+          msg.text = t;
+          live.lastLine = short(t.trim().split('\n').pop(), 140);
+          if (!pushTimer) pushTimer = setTimeout(() => { pushTimer = null; this.emit('msg', { threadId: thread.id, msg }); this.pushStatusSoon(); }, 120);
+        },
+        onStatus: (s) => { live.lastLine = s; this.pushStatusSoon(); },
+      });
+    } catch (e) {
+      r = { error: e.message || String(e) };
+    }
+    clearTimeout(pushTimer);
+    if (r.text != null) msg.text = r.text;
+    if (r.url) thread.sessions[agent.id] = r.url;
+    if (r.sent) this.usage.notePrompt(agent);
+    if (r.limited) {
+      this.usage.setLimit(agent.id, { source: 'web', status: 'rejected', message: short(r.limited, 300) });
+      live.limited = true;
+      if (!r.error) r.error = r.limited;
+    }
+    this.finish(agent, thread, msg, live.stopped ? 'Stopped by you.' : r.error || '');
   }
 
   onLine(agent, provider, line, handle, live) {
@@ -430,7 +506,7 @@ class Hub extends EventEmitter {
     if (err) {
       msg.status = 'error';
       msg.error = err;
-      const limited = LIMIT_RE.test(err) || LIMIT_RE.test(live.stderr || '');
+      const limited = !!live.limited || LIMIT_RE.test(err) || LIMIT_RE.test(live.stderr || '');
       if (limited) this.usage.setLimit(agent.id, { source: 'error', status: 'rejected', message: short(err, 300) });
       // A resume id that fails once is likely stale. Start fresh next time.
       if (thread.sessions[agent.id] && /session|resume|conversation/i.test(err)) delete thread.sessions[agent.id];
@@ -439,7 +515,7 @@ class Hub extends EventEmitter {
     } else {
       msg.status = 'done';
       const lim = this.usage.data.limits[agent.id];
-      if (lim && lim.source === 'error') this.usage.clearLimit(agent.id);
+      if (lim && (lim.source === 'error' || lim.source === 'web')) this.usage.clearLimit(agent.id);
       this.brain.log(agent.name, `finished: ${short((text || '').replace(/\s+/g, ' '), 160) || '(no text)'}`);
       this.live[agent.id] = { state: 'idle', lastLine: short((text || '').split('\n').pop(), 140) };
     }
@@ -457,6 +533,11 @@ class Hub extends EventEmitter {
 
   stop(agentId) {
     const l = this.live[agentId];
+    if (l && l.web && l.state === 'working') {
+      l.stopped = true;
+      if (this.web) this.web.stop(agentId);
+      return;
+    }
     if (l && l.child) {
       l.stopped = true;
       killTree(l.child);

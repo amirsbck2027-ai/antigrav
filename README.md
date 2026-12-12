@@ -18,6 +18,11 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 - **Real plan limits.** The same 5-hour and weekly numbers the official apps show: Claude's `/usage`, Codex's `/status` (or the last numbers in Codex's own session logs), and `agy usage --json` for Antigravity. They refresh every 5 minutes and after each run; local token counts are the fallback.
 - **Brain graph.** An Obsidian-style graph of the brain: notes, `[[links]]`, missing notes, and agents glowing next to the notes they wrote. Click for a preview with backlinks, double-click to open. A notes view with read/edit, backlinks and clickable links.
 - **Skills, commands, MCP.** Extra accounts get your skills, slash commands, subagents, plugins, MCP servers and memory files (CLAUDE.md, AGENTS.md, GEMINI.md) linked from your main install, so they behave like the real app. Type `/` in a chat to pick one. Sign-ins are never shared.
+- **Gemini app and ChatGPT app.** Add the normal web chats (gemini.google.com, chatgpt.com) as accounts. Each one signs in inside Hivemind with its own cookies. Hivemind types into the real page and reads the answer back, so they join chats and team mode like any other account (writing, research, review; no file access). The **Web apps** screen shows the real page, can paste the brain into it, and saves the last reply as a brain note. Prompts are counted per day against a daily limit you set, and limit messages from the page mark the account as limited.
+- **Usage under the text box.** Like the Claude Code status line: plan use and reset time for the account you are talking to, or for every team member. Click it for details.
+- **Antigravity's two pools.** Antigravity shares one quota between Gemini models and another between Claude and GPT models. Both are shown, the model picker lists `agy models` grouped by pool, and only the pool of the chosen model decides if the account is at its limit.
+- **Chats.** Pin, rename, duplicate and delete chats (right-click or the ⋯ button). Pinned chats stay on top; the rest are grouped by day.
+- **Settings.** Send key, notifications, theme, density, text size, motion, how often limits are read, warning level, team limit, defaults for new accounts, brain folder, updates and data.
 - **Files, models, effort.** Attach files or paste images, pick the model per chat, and the reasoning effort (Codex) or *think hard* (Claude).
 
 ## How it works
@@ -93,4 +98,5 @@ Data lives in `%APPDATA%\Hivemind` (config, chats, usage, per-account login fold
 
 - Plan limits come from the same endpoints the official CLIs use (Anthropic's OAuth usage endpoint, ChatGPT's usage endpoint, `agy usage`). They are not public APIs and can change. Tokens are read from each account's own sign-in folder and sent only to that provider. On macOS Claude keeps its token in the keychain, so its limit is not read there.
 - Shared skills use directory junctions on Windows (no admin rights needed). Turn sharing off per account in *Edit account*.
+- Web apps are driven through the page itself, so a redesign of the Gemini or ChatGPT site can break sending or reading replies until the selectors in `src/webapps.js` are updated. Google may refuse sign-in in embedded browsers; Hivemind presents a plain Chrome user agent to avoid that, but it is not guaranteed.
 - Check each provider's terms for multiple accounts. Hivemind lets you pick which account answers; it does not rotate accounts automatically to dodge limits.

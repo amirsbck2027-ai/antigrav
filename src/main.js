@@ -8,7 +8,8 @@ const { Usage } = require('./usage');
 const { Hub, IS_WIN, quoteCmd } = require('./hub');
 const { PROVIDERS, getProvider } = require('./providers');
 const { readJson, writeJson, uid } = require('./store');
-const { fetchPlan } = require('./planlimits');
+const { fetchPlan, agyModels, poolOf } = require('./planlimits');
+const { WebApps } = require('./webapps');
 const { scan, syncShared } = require('./abilities');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
@@ -18,6 +19,7 @@ let config;
 let brain;
 let usage;
 let hub;
+let web;
 const dataDir = () => app.getPath('userData');
 const configFile = () => path.join(dataDir(), 'config.json');
 
@@ -28,8 +30,38 @@ function loadConfig() {
     defaultWorkspace: path.join(os.homedir(), 'HivemindProjects'),
   };
   config.agents = config.agents || [];
+  config.settings = { ...DEFAULT_SETTINGS, ...(config.settings || {}) };
   fs.mkdirSync(config.defaultWorkspace, { recursive: true });
 }
+
+const DEFAULT_SETTINGS = {
+  sendKey: 'enter', // or 'mod-enter'
+  notifyDone: true,
+  density: 'comfortable',
+  fontSize: 13.5,
+  reduceMotion: false,
+  composerUsage: true,
+  refreshMin: 5,
+  warnPct: 80,
+  teamMaxPct: 98,
+  defaultApproval: 'auto_edit',
+  shareSetup: true,
+  autoUpdate: true,
+};
+const SETTING_RULES = {
+  sendKey: (v) => ['enter', 'mod-enter'].includes(v),
+  notifyDone: (v) => typeof v === 'boolean',
+  density: (v) => ['comfortable', 'compact'].includes(v),
+  fontSize: (v) => [12.5, 13.5, 14.5, 15.5].includes(v),
+  reduceMotion: (v) => typeof v === 'boolean',
+  composerUsage: (v) => typeof v === 'boolean',
+  refreshMin: (v) => [2, 5, 10, 30].includes(v),
+  warnPct: (v) => Number.isFinite(v) && v >= 50 && v <= 99,
+  teamMaxPct: (v) => Number.isFinite(v) && v >= 50 && v <= 100,
+  defaultApproval: (v) => ['safe', 'auto_edit', 'full'].includes(v),
+  shareSetup: (v) => typeof v === 'boolean',
+  autoUpdate: (v) => typeof v === 'boolean',
+};
 
 function saveConfig() {
   writeJson(configFile(), config);
@@ -107,7 +139,8 @@ function registerIpc() {
 
   h('state:get', () => ({
     config,
-    providers: Object.values(PROVIDERS).map((p) => ({ id: p.id, label: p.label, defaultCli: p.defaultCli, loginHint: p.loginHint, usageHint: p.usageHint, models: p.models || [], efforts: p.efforts || [], strengths: p.strengths || '' })),
+    providers: Object.values(PROVIDERS).map((p) => ({ id: p.id, label: p.label, web: !!p.web, defaultCli: p.defaultCli, loginHint: p.loginHint, usageHint: p.usageHint, models: p.models || [], efforts: p.efforts || [], strengths: p.strengths || '' })),
+    dataDir: dataDir(),
     agents: hub.agentStatus(),
     threads: hub.threadList(),
     terminal: hub.terminal,
@@ -131,6 +164,11 @@ function registerIpc() {
   });
   h('thread:update', ({ id, patch }) => {
     const t = hub.updateThread(id, patch);
+    send('push:threads', hub.threadList());
+    return t;
+  });
+  h('thread:duplicate', (id) => {
+    const t = hub.duplicateThread(id);
     send('push:threads', hub.threadList());
     return t;
   });
@@ -164,6 +202,51 @@ function registerIpc() {
     return scan(a, profileDir, workspace || config.defaultWorkspace);
   });
   h('agent:stop', (id) => (hub.stop(id), { ok: true }));
+
+  // ---- web chats (Gemini app, ChatGPT app) ----
+  const webAgent = (id) => {
+    const a = config.agents.find((x) => x.id === id);
+    if (!a || !getProvider(a.provider).web) throw new Error('That is not a web chat account.');
+    return a;
+  };
+  h('web:show', ({ id, bounds }) => web.show(webAgent(id), bounds));
+  h('web:hide', () => (web.hide(), { ok: true }));
+  h('web:nav', ({ id, action, url }) => web.nav(webAgent(id), action, url));
+  h('web:paste', ({ id, text }) => web.paste(webAgent(id), String(text || '')));
+  h('web:pasteBrain', (id) => {
+    const a = webAgent(id);
+    return web.paste(a, brain.context({ agent: a, others: hub.othersWorking(a.id) }) + '\n\n=== MY QUESTION ===\n');
+  });
+  h('web:saveReply', async (id) => {
+    const a = webAgent(id);
+    const r = await web.lastReply(a);
+    if (!r.text) return { error: 'No reply on the page yet.' };
+    const title = `${a.name} ${new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.')}`;
+    brain.write(`pages/${title}.md`, `# ${title}\n\nFrom [[${a.name}]] · ${r.url}\n\n${r.text}\n`);
+    brain.log(a.name, `saved a web reply to [[${title}]]`);
+    send('push:brain');
+    return { name: `pages/${title}.md` };
+  });
+  h('web:signOut', (id) => web.signOut(webAgent(id)));
+
+  // ---- models ----
+  const modelCache = {};
+  h('models:list', async (id) => {
+    const a = config.agents.find((x) => x.id === id);
+    if (!a) return { models: [] };
+    const p = getProvider(a.provider);
+    if (a.provider !== 'antigravity') return { models: p.models || [] };
+    const c = modelCache[id];
+    if (c && Date.now() - c.t < 10 * 60e3) return c.r;
+    const profileDir = path.join(dataDir(), 'profiles', a.id);
+    fs.mkdirSync(profileDir, { recursive: true });
+    let list = [];
+    try { list = await agyModels({ cli: resolveCli(p, a), env: { ...process.env, ...p.profileEnv(a, profileDir) } }); } catch {}
+    const models = list.length ? list : p.models;
+    const r = { models, live: !!list.length, pools: Object.fromEntries(models.map((m) => [m, poolOf(m) || 'gemini'])) };
+    modelCache[id] = { t: Date.now(), r };
+    return r;
+  });
   h('agent:stopAll', () => (hub.stopAll(), { ok: true }));
 
   // ---- accounts ----
@@ -181,6 +264,7 @@ function registerIpc() {
       plainOutput: !!a.plainOutput,
       extraArgs: (a.extraArgs || '').trim(),
       limits: { tokens5h: +((a.limits || {}).tokens5h) || 0, tokensWeek: +((a.limits || {}).tokensWeek) || 0 },
+      dailyPrompts: Math.max(0, Math.round(+a.dailyPrompts || 0)),
       color: a.color || COLORS[config.agents.length % COLORS.length],
     };
     const i = config.agents.findIndex((x) => x.id === clean.id);
@@ -193,6 +277,7 @@ function registerIpc() {
   });
   h('agent:delete', (id) => {
     hub.stop(id);
+    web.forget(id);
     config.agents = config.agents.filter((a) => a.id !== id);
     saveConfig();
     hub.pushStatus();
@@ -201,6 +286,7 @@ function registerIpc() {
   h('agent:login', (id) => {
     const a = config.agents.find((x) => x.id === id);
     const p = getProvider(a.provider);
+    if (p.web) return { web: true };
     if (!p.loginCommand) return { error: 'This provider has no sign-in step.' };
     const profileDir = path.join(dataDir(), 'profiles', a.id);
     fs.mkdirSync(profileDir, { recursive: true });
@@ -218,6 +304,7 @@ function registerIpc() {
   h('agent:check', (id) => new Promise((resolve) => {
     const a = config.agents.find((x) => x.id === id);
     const p = getProvider(a.provider);
+    if (p.web) return resolve({ ok: true, text: `${p.label}: nothing to install. Sign in on the Web apps screen.` });
     const cli = resolveCli(p, a);
     const profileDir = path.join(dataDir(), 'profiles', a.id);
     fs.mkdirSync(profileDir, { recursive: true });
@@ -269,6 +356,11 @@ function registerIpc() {
   // ---- misc ----
   h('config:set', (patch) => {
     if (patch.defaultWorkspace) config.defaultWorkspace = patch.defaultWorkspace;
+    if (patch.settings && typeof patch.settings === 'object') {
+      for (const [k, v] of Object.entries(patch.settings)) if (SETTING_RULES[k] && SETTING_RULES[k](v)) config.settings[k] = v;
+      planTimer();
+      if (patch.settings.autoUpdate === true) checkForUpdates();
+    }
     if (patch.theme && THEMES[patch.theme]) {
       config.theme = patch.theme;
       const th = themeOf();
@@ -304,6 +396,7 @@ function setupUpdates() {
     return;
   }
   autoUpdater.autoDownload = true;
+  if (!config.settings.autoUpdate) autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('checking-for-update', () => updateState.state !== 'ready' && setUpdate({ state: 'checking' }));
   autoUpdater.on('update-available', (i) => setUpdate({ state: 'downloading', version: i.version, percent: 0 }));
@@ -311,8 +404,8 @@ function setupUpdates() {
   autoUpdater.on('update-downloaded', (i) => setUpdate({ state: 'ready', version: i.version }));
   autoUpdater.on('update-not-available', () => setUpdate({ state: 'current' }));
   autoUpdater.on('error', (e) => updateState.state !== 'ready' && setUpdate({ state: 'error', message: updateError(e) }));
-  checkForUpdates();
-  setInterval(checkForUpdates, 30 * 60 * 1000);
+  if (config.settings.autoUpdate) checkForUpdates();
+  setInterval(() => config.settings.autoUpdate && checkForUpdates(), 30 * 60 * 1000);
 }
 function updateError(e) {
   const m = String((e && e.message) || e);
@@ -323,6 +416,7 @@ function updateError(e) {
 }
 async function checkForUpdates(manual) {
   if (!autoUpdater) return { dev: true };
+  autoUpdater.autoDownload = !!(manual || config.settings.autoUpdate);
   if (updateState.state === 'ready' || updateState.state === 'downloading') return { ok: true };
   try {
     await autoUpdater.checkForUpdates();
@@ -370,12 +464,24 @@ app.whenReady().then(() => {
   hub.on('finished', (id) => { clearTimeout(after[id]); after[id] = setTimeout(() => refreshPlans([id]), 4000); });
   registerIpc();
   createWindow();
+  web = new WebApps({
+    getWin: () => win,
+    onPrompt: (id) => { const a = config.agents.find((x) => x.id === id); if (a) { usage.notePrompt(a); hub.pushStatus(); } },
+  });
+  web.onNav = (s) => send('push:web', s);
+  hub.web = web;
   win.webContents.once('did-finish-load', setupUpdates);
   // Usage windows roll over time, so refresh the numbers now and then.
   setInterval(() => hub.pushStatus(), 30000);
   setTimeout(() => refreshPlans(), 1500);
-  setInterval(() => refreshPlans(), 5 * 60 * 1000);
+  planTimer();
 });
+
+let planIv = null;
+function planTimer() {
+  clearInterval(planIv);
+  planIv = setInterval(() => refreshPlans(), (config.settings.refreshMin || 5) * 60 * 1000);
+}
 
 app.on('before-quit', () => hub && hub.stopAll());
 app.on('window-all-closed', () => app.quit());
