@@ -8,6 +8,8 @@ const { Usage } = require('./usage');
 const { Hub, IS_WIN, quoteCmd } = require('./hub');
 const { PROVIDERS, getProvider } = require('./providers');
 const { readJson, writeJson, uid } = require('./store');
+const { fetchPlan } = require('./planlimits');
+const { scan, syncShared } = require('./abilities');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
 
@@ -105,7 +107,7 @@ function registerIpc() {
 
   h('state:get', () => ({
     config,
-    providers: Object.values(PROVIDERS).map((p) => ({ id: p.id, label: p.label, defaultCli: p.defaultCli, loginHint: p.loginHint, usageHint: p.usageHint })),
+    providers: Object.values(PROVIDERS).map((p) => ({ id: p.id, label: p.label, defaultCli: p.defaultCli, loginHint: p.loginHint, usageHint: p.usageHint, models: p.models || [], efforts: p.efforts || [], strengths: p.strengths || '' })),
     agents: hub.agentStatus(),
     threads: hub.threadList(),
     terminal: hub.terminal,
@@ -138,6 +140,29 @@ function registerIpc() {
     return { ok: true };
   });
   h('chat:send', (arg) => hub.send(arg));
+  h('team:send', (arg) => hub.team.start(arg));
+  h('team:stop', (threadId) => ({ ok: hub.team.stop(threadId) }));
+  h('team:running', () => [...hub.team.runs.keys()]);
+  h('attach:pick', async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], title: 'Attach files' });
+    return r.canceled ? [] : r.filePaths;
+  });
+  h('attach:saveImage', ({ data, ext }) => {
+    const dir = path.join(dataDir(), 'attachments');
+    fs.mkdirSync(dir, { recursive: true });
+    const f = path.join(dir, `pasted-${Date.now()}.${/^(png|jpe?g|gif|webp)$/.test(ext) ? ext : 'png'}`);
+    fs.writeFileSync(f, Buffer.from(String(data).replace(/^data:[^,]+,/, ''), 'base64'));
+    return { path: f };
+  });
+  h('usage:refresh', (id) => refreshPlans(id ? [id] : null, true));
+  h('abilities:scan', ({ id, workspace }) => {
+    const a = config.agents.find((x) => x.id === id);
+    if (!a) return { items: [] };
+    const profileDir = path.join(dataDir(), 'profiles', a.id);
+    fs.mkdirSync(profileDir, { recursive: true });
+    syncShared(a, profileDir);
+    return scan(a, profileDir, workspace || config.defaultWorkspace);
+  });
   h('agent:stop', (id) => (hub.stop(id), { ok: true }));
   h('agent:stopAll', () => (hub.stopAll(), { ok: true }));
 
@@ -152,6 +177,7 @@ function registerIpc() {
       model: (a.model || '').trim(),
       approval: ['safe', 'auto_edit', 'full'].includes(a.approval) ? a.approval : 'auto_edit',
       useDefaultLogin: !!a.useDefaultLogin,
+      shareSetup: a.shareSetup !== false,
       plainOutput: !!a.plainOutput,
       extraArgs: (a.extraArgs || '').trim(),
       limits: { tokens5h: +((a.limits || {}).tokens5h) || 0, tokensWeek: +((a.limits || {}).tokensWeek) || 0 },
@@ -162,6 +188,7 @@ function registerIpc() {
     else config.agents.push(clean);
     saveConfig();
     hub.pushStatus();
+    setTimeout(() => refreshPlans([clean.id]), 500);
     return clean;
   });
   h('agent:delete', (id) => {
@@ -175,6 +202,11 @@ function registerIpc() {
     const a = config.agents.find((x) => x.id === id);
     const p = getProvider(a.provider);
     if (!p.loginCommand) return { error: 'This provider has no sign-in step.' };
+    const profileDir = path.join(dataDir(), 'profiles', a.id);
+    fs.mkdirSync(profileDir, { recursive: true });
+    syncShared(a, profileDir);
+    // Pick up the new sign-in's plan limits a little later.
+    for (const ms of [45000, 120000]) setTimeout(() => refreshPlans([a.id]), ms);
     return openConsole(a, p.loginCommand, p.loginHint);
   });
   h('agent:usageConsole', (id) => {
@@ -198,8 +230,18 @@ function registerIpc() {
   h('agent:clearLimit', (id) => (usage.clearLimit(id), hub.pushStatus(), { ok: true }));
 
   // ---- brain ----
-  h('brain:read', (name) => ({ name, text: brain.read(name) }));
+  h('brain:read', (name) => ({ name, text: brain.read(brain.safeName(name)) }));
   h('brain:write', ({ name, text }) => (brain.write(name, text), send('push:brain'), { ok: true }));
+  h('brain:list', () => brain.list());
+  h('brain:graph', () => brain.graph(config.agents.map((a) => a.name)));
+  h('brain:newNote', (title) => {
+    const clean = String(title || '').replace(/[\\/:*?"<>|#^[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!clean) return { error: 'Give the note a name.' };
+    const name = `pages/${clean}.md`;
+    if (!fs.existsSync(path.join(brain.dir, name))) brain.write(name, `# ${clean}\n\nRelated: [[project]]\n\n`);
+    send('push:brain');
+    return { name };
+  });
   h('brain:addTask', (text) => {
     const id = brain.addTask(String(text || '').trim(), 'You');
     send('push:brain');
@@ -290,6 +332,29 @@ async function checkForUpdates(manual) {
   }
 }
 
+// ---- real plan limits ----
+const planBusy = new Set();
+async function refreshPlans(ids, wait) {
+  const list = config.agents.filter((a) => !ids || ids.includes(a.id));
+  const jobs = list.map(async (a) => {
+    if (planBusy.has(a.id)) return;
+    planBusy.add(a.id);
+    try {
+      const p = getProvider(a.provider);
+      const profileDir = path.join(dataDir(), 'profiles', a.id);
+      fs.mkdirSync(profileDir, { recursive: true });
+      const env = { ...process.env, ...p.profileEnv(a, profileDir) };
+      const r = await fetchPlan(a, { profileDir, cli: resolveCli(p, a), env });
+      if (r) usage.setPlan(a.id, r);
+    } finally {
+      planBusy.delete(a.id);
+    }
+  });
+  const all = Promise.all(jobs).then(() => hub.pushStatus());
+  if (wait) await all;
+  return { ok: true };
+}
+
 app.whenReady().then(() => {
   loadConfig();
   brain = new Brain(config.brainDir);
@@ -300,11 +365,16 @@ app.whenReady().then(() => {
   hub.on('thread', () => send('push:threads', hub.threadList()));
   hub.on('terminal', (e) => send('push:terminal', e));
   hub.on('brain', () => send('push:brain'));
+  // Each run uses quota, so read the real numbers again shortly after it ends.
+  const after = {};
+  hub.on('finished', (id) => { clearTimeout(after[id]); after[id] = setTimeout(() => refreshPlans([id]), 4000); });
   registerIpc();
   createWindow();
   win.webContents.once('did-finish-load', setupUpdates);
   // Usage windows roll over time, so refresh the numbers now and then.
   setInterval(() => hub.pushStatus(), 30000);
+  setTimeout(() => refreshPlans(), 1500);
+  setInterval(() => refreshPlans(), 5 * 60 * 1000);
 });
 
 app.on('before-quit', () => hub && hub.stopAll());

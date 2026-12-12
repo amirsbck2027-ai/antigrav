@@ -14,7 +14,11 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 - **Live view.** Agents see what the others are doing right now and which files they touch, so they don't clash.
 - **Mission Control.** Status of every agent (working / idle / error / limited), current task, last action, usage bars.
 - **Shared terminal.** Every command any agent runs, in one feed.
-- **Usage.** Tokens per agent for the last 5 hours and 7 days, plan-limit warnings when the CLI reports them, and an *Official usage* button that opens the real CLI (`/usage`, `/status`, `/stats`).
+- **Team mode.** Pick several accounts for one request. The lead plans and splits the work by strengths and remaining quota, members work in parallel on their own tasks (waiting for the tasks they depend on), then the lead checks it all fits and reports. A task whose account hits its limit moves to another member.
+- **Real plan limits.** The same 5-hour and weekly numbers the official apps show: Claude's `/usage`, Codex's `/status` (or the last numbers in Codex's own session logs), and `agy usage --json` for Antigravity. They refresh every 5 minutes and after each run; local token counts are the fallback.
+- **Brain graph.** An Obsidian-style graph of the brain: notes, `[[links]]`, missing notes, and agents glowing next to the notes they wrote. Click for a preview with backlinks, double-click to open. A notes view with read/edit, backlinks and clickable links.
+- **Skills, commands, MCP.** Extra accounts get your skills, slash commands, subagents, plugins, MCP servers and memory files (CLAUDE.md, AGENTS.md, GEMINI.md) linked from your main install, so they behave like the real app. Type `/` in a chat to pick one. Sign-ins are never shared.
+- **Files, models, effort.** Attach files or paste images, pick the model per chat, and the reasoning effort (Codex) or *think hard* (Claude).
 
 ## How it works
 
@@ -69,7 +73,10 @@ BRAIN:TASK Write tests for the API
 BRAIN:DONE T4
 BRAIN:NOTE The dev server runs on port 5173
 BRAIN:FACT Target is Windows 11
+BRAIN:PAGE Auth flow | JWT with refresh tokens, see [[API design]]
 ```
+
+`BRAIN:PAGE` creates or extends `pages/<title>.md`. `[[links]]` connect notes in the graph.
 
 ## Build
 
@@ -84,5 +91,6 @@ Data lives in `%APPDATA%\Hivemind` (config, chats, usage, per-account login fold
 
 ## Notes
 
-- Usage bars count tokens the CLIs report. Plans don't publish exact token caps, so set your own budget per account for a % bar; the *Official usage* button shows the real numbers.
+- Plan limits come from the same endpoints the official CLIs use (Anthropic's OAuth usage endpoint, ChatGPT's usage endpoint, `agy usage`). They are not public APIs and can change. Tokens are read from each account's own sign-in folder and sent only to that provider. On macOS Claude keeps its token in the keychain, so its limit is not read there.
+- Shared skills use directory junctions on Windows (no admin rights needed). Turn sharing off per account in *Edit account*.
 - Check each provider's terms for multiple accounts. Hivemind lets you pick which account answers; it does not rotate accounts automatically to dodge limits.

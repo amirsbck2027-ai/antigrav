@@ -1,8 +1,10 @@
 /* global hive, md, esc, icon */
 const S = {
   config: null, providers: [], agents: [], threads: [], terminal: [], platform: '', version: '', update: { state: 'idle' },
-  view: 'overview', threadId: null, thread: null, pick: null, termFilter: '', brainTab: 'board', brainFile: 'project.md',
+  view: 'overview', threadId: null, thread: null, pick: null, termFilter: '', brainTab: 'graph', note: null, noteEdit: false, gq: '',
+  gopt: { agents: true, activity: false, ghosts: true }, brainGraph: null,
   shown: '', tabX: null,
+  teamMode: {}, teamSel: {}, attach: [], modelSel: {}, caps: {}, modalClose: null,
 };
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -54,11 +56,17 @@ async function call(name, arg) {
 }
 
 function modal(html, onMount) {
+  S.modalClose = null;
   $('#modal').innerHTML = html;
   $('#modalBack').classList.add('show');
   if (onMount) onMount($('#modal'));
 }
-function closeModal() { $('#modalBack').classList.remove('show'); }
+function closeModal() {
+  $('#modalBack').classList.remove('show');
+  const f = S.modalClose;
+  S.modalClose = null;
+  if (f) f();
+}
 $('#modalBack').addEventListener('mousedown', (e) => { if (e.target.id === 'modalBack') closeModal(); });
 
 // Popover menu. items: [{ html, sub, lead, checked, disabled, run }] or 'sep' or { label }
@@ -103,6 +111,7 @@ function setTheme(id) {
   if (S.config) S.config.theme = id;
   if (S.view === 'accounts') renderAccounts();
   restartSky();
+  if (graphCtl) setTimeout(() => graphCtl && graphCtl.recolor(), 30);
 }
 function toggleTheme() { setTheme(document.documentElement.dataset.theme === 'warm' ? 'space' : 'warm'); }
 
@@ -167,7 +176,7 @@ $('#threads').addEventListener('click', async (e) => {
   const del = e.target.closest('[data-del]');
   if (del) {
     e.stopPropagation();
-    if (!confirm('Delete this chat? Anything saved to the brain stays.')) return;
+    if (!(await confirmBox('Delete this chat?', 'Anything saved to the brain stays.'))) return;
     await call('thread:delete', del.dataset.del);
     if (S.threadId === del.dataset.del) go('overview');
     return;
@@ -176,9 +185,11 @@ $('#threads').addEventListener('click', async (e) => {
   if (b) openThread(b.dataset.id);
 });
 
-async function newChat(agentId) {
+async function newChat(agentId, team) {
   if (!S.agents.length) { go('accounts'); return toast('Add an account first.'); }
+  if (team && S.agents.length < 2) { go('accounts'); return toast('Team mode needs at least two accounts.'); }
   const t = await call('thread:new', { agentId });
+  if (team) S.teamMode[t.id] = true;
   await openThread(t.id);
 }
 
@@ -219,7 +230,7 @@ function countUp(root) {
   if (REDUCED) return;
   for (const el of $$('[data-count]', root)) {
     const end = +el.dataset.count;
-    const fmt = el.dataset.fmt === 'tok' ? fmtTok : (n) => String(Math.round(n));
+    const fmt = el.dataset.fmt === 'tok' ? fmtTok : el.dataset.fmt === 'pct' ? (n) => Math.round(n) + '%' : (n) => String(Math.round(n));
     const t0 = performance.now();
     const step = (t) => {
       const p = Math.min(1, (t - t0) / 700);
@@ -260,6 +271,37 @@ function feedText(e) {
   return esc(e.text.split('\n')[0].slice(0, 200));
 }
 
+// "in 2h 10m", "in 3d"
+function untilText(t) {
+  if (!t) return '';
+  const s = Math.round((t - Date.now()) / 1000);
+  if (s <= 0) return 'resets now';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return 'resets in ' + (d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${Math.max(1, m)}m`);
+}
+
+const PROV_SHORT = { claude: 'Claude', codex: 'ChatGPT', antigravity: 'Google', gemini: 'Google' };
+
+// The real numbers from the provider, like /usage shows them.
+function planHtml(a) {
+  const p = a.usage.plan;
+  if (!p || !p.windows || !p.windows.length) return '';
+  const now = Date.now();
+  const rows = p.windows.slice(0, 3).map((w) => {
+    const reset = w.resetsAt && w.resetsAt < now;
+    const used = reset ? 0 : Math.round(w.used);
+    const left = 100 - used;
+    return `<div class="meter plan"><div class="row"><span class="l">${esc(w.label)}</span><span class="${used >= 90 ? 'hot-t' : ''}">${used}% used</span></div>
+      <div class="track"><div class="fill ${used >= 100 ? 'full' : used >= 80 ? 'hot' : ''}" style="width:${used}%"></div></div>
+      <div class="sub-row"><span>${left}% left</span><span>${esc(reset ? 'reset' : w.resetText || untilText(w.resetsAt))}</span></div></div>`;
+  }).join('');
+  const plan = p.plan ? ' · ' + esc(String(p.plan).replace(/^\w/, (c) => c.toUpperCase())) : '';
+  const src = `<span class="live-src ${p.stale ? 'stale' : ''}" title="${esc(p.stale ? p.error || '' : 'Read from your ' + (PROV_SHORT[a.provider] || '') + ' account')}"><i></i>${p.stale ? 'Last known' : 'Live'}${plan} · ${ago(p.checkedAt || p.at)} ago</span>`;
+  return `<div class="plan-box">${rows}<div class="plan-foot">${src}${p.note ? `<span class="faint">${esc(p.note)}</span>` : ''}</div></div>`;
+}
+
 function cardInner(a) {
   const now = a.state === 'working'
     ? `<div class="a1">${esc(a.task)}</div><div class="a2 typing">${esc(a.lastLine || '')}</div>`
@@ -269,13 +311,20 @@ function cardInner(a) {
   return `<div class="card-head">${avatar(a, 'lg')}<div class="who-t"><div class="n">${esc(a.name)}</div><div class="s">${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''}</div></div>
       <span class="pill ${a.state}"><span class="sdot ${a.state}"></span>${STATE_LABEL[a.state] || a.state}${a.state === 'working' && a.startedAt ? ` · <span data-since="${a.startedAt}">${ago(a.startedAt)}</span>` : ''}</span></div>
     <div class="card-now">${now}</div>
-    <div class="card-meters"><div>${meter('Last 5 hours', a.usage.h5)}${limitNote(a.usage.limit)}</div>
+    ${planHtml(a) || `<div class="card-meters"><div>${meter('Last 5 hours', a.usage.h5)}${limitNote(a.usage.limit)}</div>
       <div>${meter('Last 7 days', a.usage.d7)}${a.usage.d7.cost ? `<div class="limit-note ok">$${a.usage.d7.cost.toFixed(2)} est.</div>` : ''}</div></div>
+      ${a.usage.plan && a.usage.plan.error ? `<div class="plan-err">${icon('alert', 13)}<span>Plan limits: ${esc(a.usage.plan.error)}</span></div>` : ''}`}
     <div class="card-foot">
-      <span class="t">${a.usage.h5.runs} ${a.usage.h5.runs === 1 ? 'run' : 'runs'} in 5 hours</span><span class="grow"></span>
+      <span class="t">${a.usage.h5.runs} ${a.usage.h5.runs === 1 ? 'run' : 'runs'} · ${fmtTok(a.usage.h5.tokens)} tokens in 5h</span><span class="grow"></span>
       ${a.state === 'working' ? `<button class="icon-btn" data-stop="${a.id}" title="Stop">${icon('stop', 14)}</button>` : ''}
       ${a.threadId ? `<button class="btn sm ghost" data-open="${a.threadId}">${icon('chat', 14)}Open chat</button>` : `<button class="btn sm ghost" data-chat="${a.id}">${icon('chat', 14)}New chat</button>`}
       <button class="icon-btn" data-more="${a.id}" title="More">${icon('more', 15)}</button></div>`;
+}
+
+function peakUse() {
+  let m = 0;
+  for (const a of S.agents) for (const w of ((a.usage.plan || {}).windows || [])) if (!(w.resetsAt && w.resetsAt < Date.now())) m = Math.max(m, w.used);
+  return Math.round(m);
 }
 
 function statsData() {
@@ -287,6 +336,7 @@ function statsData() {
     { v: S.agents.length, k: 'Accounts' },
     { v: working, k: 'Working now', live: working > 0 },
     { v: limited, k: 'At plan limit' },
+    { v: peakUse(), k: 'Highest plan use', pct: true },
     { v: tok5, k: `Tokens · 5 hours · ${runs5} ${runs5 === 1 ? 'run' : 'runs'}`, tok: true },
   ];
 }
@@ -317,15 +367,23 @@ function renderOverview() {
   wireTop();
   main().innerHTML = `<div class="page" id="ovRoot" data-ids="${ids}"><div class="page-in">
     <div class="page-head"><div><h1>Overview</h1><p>What every account is doing, and how much of each plan is used.</p></div><span class="grow"></span>
+      <button class="btn ghost" id="ovRefresh" title="Read plan limits from every provider now">${icon('refresh', 14)}Refresh limits</button>
+      <button class="btn" id="ovTeam">${icon('team', 14)}Team chat</button>
       <button class="btn primary" id="ovNew">${icon('plus', 14)}New chat</button></div>
-    <div class="stats stagger">${statsData().map((s, i) => `<div class="stat ${s.live ? 'live' : ''}" style="--i:${i}"><div class="v" data-count="${s.v}" ${s.tok ? 'data-fmt="tok"' : ''}>${s.tok ? fmtTok(s.v) : s.v}</div><div class="k">${esc(s.k)}</div></div>`).join('')}</div>
+    <div class="stats stagger">${statsData().map((s, i) => `<div class="stat ${s.live ? 'live' : ''}" style="--i:${i}"><div class="v" data-count="${s.v}" ${s.tok ? 'data-fmt="tok"' : s.pct ? 'data-fmt="pct"' : ''}>${s.tok ? fmtTok(s.v) : s.pct ? s.v + '%' : s.v}</div><div class="k">${esc(s.k)}</div></div>`).join('')}</div>
     <div class="section-title">Agents <span class="c">${S.agents.length}</span></div>
-    <div class="cards stagger" id="cards">${S.agents.map((a, i) => `<div class="card ${a.state}" data-card="${a.id}" style="--i:${i + 4}">${cardInner(a)}</div>`).join('')}
-      <div class="card add" id="addCard" style="--i:${S.agents.length + 4}"><span class="plus">${icon('plus', 16)}</span>Add account</div></div>
+    <div class="cards stagger" id="cards">${S.agents.map((a, i) => `<div class="card ${a.state}" data-card="${a.id}" style="--i:${i + 5}">${cardInner(a)}</div>`).join('')}
+      <div class="card add" id="addCard" style="--i:${S.agents.length + 5}"><span class="plus">${icon('plus', 16)}</span>Add account</div></div>
     <div class="section-title">Recent activity</div>
     <div class="panel" id="feed">${feedHtml()}</div>
   </div></div>`;
   $('#ovNew').onclick = () => newChat();
+  $('#ovTeam').onclick = () => newChat(null, true);
+  $('#ovRefresh').onclick = async (e) => {
+    const b = e.currentTarget;
+    b.classList.add('spinning');
+    try { await call('usage:refresh'); toast('Plan limits updated.'); } finally { b.classList.remove('spinning'); }
+  };
   $('#addCard').onclick = () => { go('accounts'); editAgent(); };
   main().onclick = (e) => {
     const t = e.target.closest('button');
@@ -343,7 +401,7 @@ function patchOverview() {
   $$('#ovRoot .stat').forEach((el, i) => {
     const s = stats[i];
     el.classList.toggle('live', !!s.live);
-    $('.v', el).textContent = s.tok ? fmtTok(s.v) : s.v;
+    $('.v', el).textContent = s.tok ? fmtTok(s.v) : s.pct ? s.v + '%' : s.v;
     $('.k', el).textContent = s.k;
   });
   for (const a of S.agents) {
@@ -361,7 +419,9 @@ function patchOverview() {
 function agentMenu(anchor, id) {
   const a = agentById(id);
   openMenu(anchor, [
-    { lead: icon('gauge'), html: 'Check official usage', sub: 'Opens the CLI for this account', run: async () => consoleResult(await call('agent:usageConsole', id)) },
+    { lead: icon('refresh'), html: 'Refresh plan limits', sub: 'Reads them from the provider now', run: async () => { await call('usage:refresh', id); toast('Plan limits updated.'); } },
+    { lead: icon('gauge'), html: 'Open official usage', sub: 'Opens the CLI for this account', run: async () => consoleResult(await call('agent:usageConsole', id)) },
+    { lead: icon('sparkle'), html: 'Skills and tools', sub: 'What this account can use', run: () => showAbilities(id) },
     { lead: icon('login'), html: 'Sign in again', run: async () => consoleResult(await call('agent:login', id)) },
     ...(a.state === 'limited' ? [{ lead: icon('refresh'), html: 'Clear limit flag', run: () => call('agent:clearLimit', id) }] : []),
     'sep',
@@ -383,6 +443,11 @@ async function openThread(id) {
   S.threadId = id;
   S.thread = await call('thread:get', id);
   if (!S.thread) return go('overview');
+  S.attach = [];
+  if (S.teamMode[id] == null) {
+    const lastUser = S.thread.messages.filter((m) => m.role === 'user').pop();
+    S.teamMode[id] = !!(lastUser && lastUser.team);
+  }
   S.pick = S.thread.agentId && agentById(S.thread.agentId) ? S.thread.agentId : (S.agents.find((a) => a.state !== 'working') || S.agents[0] || {}).id;
   render();
 }
@@ -399,7 +464,7 @@ function stepHtml(s, live) {
     ${running ? '' : `<pre>${esc(s.output || 'No output')}</pre>`}</details>`;
 }
 
-const KIND = { DECISION: 'Decision', TASK: 'Task', DONE: 'Completed', NOTE: 'Note', FACT: 'Fact' };
+const KIND = { DECISION: 'Decision', TASK: 'Task', DONE: 'Completed', NOTE: 'Note', FACT: 'Fact', PAGE: 'Page' };
 
 function errHtml(m) {
   const stopped = m.error === 'Stopped by you.';
@@ -408,15 +473,62 @@ function errHtml(m) {
     ${m.errorDetail ? `<details><summary><span class="chev">${icon('right', 12)}</span>Show full output</summary><pre>${esc(m.errorDetail)}</pre></details>` : ''}</div></div>`;
 }
 
+const baseName = (f) => String(f).split(/[\\/]/).pop();
+
+function teamTag(m) {
+  if (!m.team) return '';
+  if (m.team.phase === 'plan') return `<div class="team-tag lead">${icon('crown', 12)}Lead · Planning</div>`;
+  if (m.team.phase === 'review') return `<div class="team-tag lead">${icon('crown', 12)}Lead · Final review</div>`;
+  return `<div class="team-tag">${icon('team', 12)}Task #${esc(m.team.taskId)} · ${esc(m.team.taskTitle || '')}</div>`;
+}
+
+const TASK_ICON = { pending: 'clock', done: 'check', error: 'alert', stopped: 'stop' };
+const TEAM_TEXT = { planning: 'The lead is planning', running: 'Members are working', reviewing: 'The lead is checking the work', done: 'Finished', stopped: 'Stopped', error: 'Failed' };
+const teamLive = (m) => ['planning', 'running', 'reviewing'].includes(m.status);
+const dur = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+
+function teamHtml(m) {
+  const tasks = m.tasks || [];
+  const fin = tasks.filter((t) => ['done', 'error', 'stopped'].includes(t.status)).length;
+  const pct = m.status === 'done' ? 100 : m.status === 'planning' ? 6 : m.status === 'reviewing' ? 92 : tasks.length ? 10 + (fin / tasks.length) * 78 : 10;
+  const live = teamLive(m);
+  const sub = m.status === 'running' ? `${fin} of ${tasks.length} tasks done` : TEAM_TEXT[m.status] || m.status;
+  const rows = m.status === 'planning' && !tasks.length
+    ? [0, 1, 2].map((i) => `<div class="tc-task ghost" style="--i:${i}"><span class="ts"></span><span class="sk" style="width:${[62, 48, 55][i]}%"></span></div>`).join('')
+    : tasks.map((t, i) => {
+      const a = { name: t.agentName, color: t.color };
+      const el = t.startedAt ? (t.endedAt ? dur(t.endedAt - t.startedAt) : `<span data-since="${t.startedAt}">${ago(t.startedAt)}</span>`) : '';
+      return `<div class="tc-task ${t.status}" data-tid="${esc(t.id)}" data-st="${t.status}" style="--i:${i}" ${t.msgId ? `data-goto="${t.msgId}"` : ''}>
+        <span class="ts">${t.status === 'running' ? '<span class="mini-spin"></span>' : icon(TASK_ICON[t.status] || 'clock', 13)}</span>
+        <span class="tid">#${esc(t.id)}</span>
+        <span class="tt">${esc(t.title)}${t.after && t.after.length ? `<span class="after">after #${t.after.map(esc).join(', #')}</span>` : ''}${t.rerouted ? `<span class="after">taken over from ${esc(t.rerouted)}</span>` : ''}</span>
+        <span class="tw">${avatar(a, 'xs')}${esc(t.agentName)}</span><span class="te">${el}</span></div>`;
+    }).join('');
+  const faces = (m.members || []).map((x, i) => `<span class="face ${x.id === m.leadId ? 'lead' : ''}" style="--i:${i}" title="${esc(x.name)}${x.id === m.leadId ? ' (lead)' : ''}">${avatar(x, 'sm')}</span>`).join('');
+  return `<div class="team-card ${m.status}" data-mid="${m.id}">
+    <div class="tc-head"><span class="tc-orb">${icon('team', 16)}</span><div class="tc-tt"><div class="t">Team run <span class="faint">· lead ${esc(m.leadName)}</span></div>
+      <div class="s">${live ? '<span class="shimmer">' : '<span>'}${esc(sub)}</span>${live ? ` · <span data-since="${m.t}">${ago(m.t)}</span>` : m.ended ? ` · ${dur(m.ended - m.t)}` : ''}</div></div>
+      <span class="grow"></span><div class="faces">${faces}</div></div>
+    <div class="tc-bar ${live ? 'live' : ''}"><span style="width:${pct}%"></span></div>
+    <div class="tc-tasks">${rows}</div>
+    ${m.error ? `<div class="tc-err">${icon('alert', 14)}${esc(m.error)}</div>` : ''}
+    ${m.note && !live ? `<div class="tc-foot"><button class="btn sm ghost" data-note="${esc(m.note)}">${icon('note', 14)}Open team note</button></div>` : ''}
+  </div>`;
+}
+
 function msgHtml(m) {
+  if (m.role === 'team') return teamHtml(m);
   if (m.role === 'user') {
-    return `<div class="u-wrap" data-mid="${m.id}"><div class="u-to">To ${esc(m.toName || '')}</div><div class="u-msg">${esc(m.text)}</div></div>`;
+    return `<div class="u-wrap" data-mid="${m.id}"><div class="u-to">${m.team ? icon('team', 12) : ''}To ${esc(m.toName || '')}</div>
+      <div class="u-msg">${m.command ? `<span class="cmd-badge">${icon('slash', 11)}${esc(m.command.slice(1))}</span>${esc(m.text.replace(/^\/\S+\s*/, ''))}` : esc(m.text)}</div>
+      ${m.attachments && m.attachments.length ? `<div class="u-files">${m.attachments.map((f) => `<span class="file-chip" title="${esc(f)}">${icon('clip', 12)}${esc(baseName(f))}</span>`).join('')}</div>` : ''}</div>`;
   }
   const running = m.status === 'running';
   const tok = m.usage && (m.usage.input || m.usage.output) ? `${fmtTok(m.usage.input + m.usage.output)} tokens` : '';
   const secs = m.ms ? `${Math.max(1, Math.round(m.ms / 1000))}s` : '';
-  return `<div class="a-msg" data-mid="${m.id}">
+  return `<div class="a-msg ${m.team ? 'in-team' : ''}" data-mid="${m.id}">
     ${m.handover ? `<div class="handover">Handed over from ${esc(m.handover)}</div>` : ''}
+    ${teamTag(m)}
     <div class="a-head">${avatar(m, 'sm')}<span class="n">${esc(m.agentName)}</span><span class="m">${esc(provLabel(m.provider))}${m.model ? ' · ' + esc(m.model) : ''}</span></div>
     ${m.thinking ? `<div class="steps"><details class="step"><summary><span class="chev">${icon('right', 12)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
     ${m.steps.length ? `<div class="steps">${m.steps.map((s) => stepHtml(s, running)).join('')}</div>` : ''}
@@ -428,20 +540,78 @@ function msgHtml(m) {
   </div>`;
 }
 
+// ---------- composer state ----------
+const isTeam = (t) => !!(t && S.teamMode[t.id]);
+const teamRunning = (t) => !!(t && t.messages.some((m) => m.role === 'team' && teamLive(m)));
+
+function teamSel(t) {
+  let sel = S.teamSel[t.id];
+  if (!sel) {
+    const saved = t.team || {};
+    const ids = (saved.agentIds || []).filter(agentById);
+    const pick = ids.length >= 2 ? ids : S.agents.filter((a) => a.state !== 'limited').map((a) => a.id);
+    const ids2 = pick.length >= 2 ? pick : S.agents.map((a) => a.id);
+    const lead = saved.leadId && ids2.includes(saved.leadId) ? saved.leadId : (ids2.find((id) => (agentById(id) || {}).provider === 'claude') || ids2[0]);
+    sel = S.teamSel[t.id] = { ids: ids2, lead };
+  }
+  sel.ids = sel.ids.filter(agentById);
+  if (!sel.ids.includes(sel.lead)) sel.lead = sel.ids[0];
+  return sel;
+}
+
+function modelSel() {
+  const k = `${S.threadId}:${S.pick}`;
+  return (S.modelSel[k] = S.modelSel[k] || { model: '', effort: '' });
+}
+
 function pickerHtml() {
   const a = agentById(S.pick);
   return a ? `${avatar(a, 'sm')}<span>${esc(a.name)}</span>${icon('down', 14)}` : `<span>Choose account</span>${icon('down', 14)}`;
 }
 
+// One-line progress for a running team, kept in view above the input.
+function teamStrip(t) {
+  const m = t.messages.filter((x) => x.role === 'team' && teamLive(x)).pop();
+  if (!m) return '';
+  const tasks = m.tasks || [];
+  const fin = tasks.filter((x) => ['done', 'error', 'stopped'].includes(x.status)).length;
+  const runningNow = tasks.filter((x) => x.status === 'running').map((x) => x.agentName);
+  const what = m.status === 'running' ? `${fin} of ${tasks.length} done${runningNow.length ? ` · ${runningNow.join(', ')} working` : ''}` : TEAM_TEXT[m.status];
+  return `<button class="team-strip" data-goto="${m.id}">${icon('team', 13)}<span class="shimmer">${esc(what)}</span><span class="grow"></span>
+    <span class="dots">${tasks.map((x) => `<i class="${x.status}"></i>`).join('')}</span></button>`;
+}
+
+function teamBtnHtml(t) {
+  const sel = teamSel(t);
+  const faces = sel.ids.slice(0, 4).map((id, i) => `<span class="face ${id === sel.lead ? 'lead' : ''}" style="--i:${i}">${avatar(agentById(id), 'xs')}</span>`).join('');
+  return `<span class="faces tight">${faces}</span><span>${sel.ids.length} accounts</span>${icon('down', 14)}`;
+}
+
+function modelLabel() {
+  const a = cfgAgent(S.pick) || {};
+  const m = modelSel();
+  const name = m.model || a.model || 'Default model';
+  const eff = m.effort ? ` · ${m.effort === 'high' && a.provider === 'claude' ? 'think hard' : m.effort}` : '';
+  return `${icon('cpu', 14)}<span>${esc(name)}${esc(eff)}</span>`;
+}
+
 function composerHtml(t) {
   const a = agentById(S.pick);
-  const busyHere = a && a.state === 'working' && a.threadId === t.id;
-  return `<div class="composer ${busyHere ? 'busy' : ''}">
-    <textarea id="draft" rows="1" placeholder="${S.agents.length ? 'Ask ' + esc(a ? a.name : 'an account') + ' anything…' : 'Add an account to start'}"></textarea>
+  const team = isTeam(t);
+  const busyHere = team ? teamRunning(t) : a && a.state === 'working' && a.threadId === t.id;
+  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : `Ask ${a ? a.name : 'an account'} anything. Type / for skills and commands.`;
+  return `<div class="composer ${busyHere ? 'busy' : ''} ${team ? 'team' : ''}" id="composer">
+    <span class="c-sweep"></span><div class="slash-pop" id="slashPop"></div>
+    ${team && busyHere ? teamStrip(t) : ''}
+    ${S.attach.length ? `<div class="attach-row">${S.attach.map((f, i) => `<span class="file-chip" title="${esc(f)}">${icon('clip', 12)}${esc(baseName(f))}<button data-unattach="${i}" title="Remove">${icon('x', 11)}</button></span>`).join('')}</div>` : ''}
+    <textarea id="draft" rows="1" placeholder="${esc(ph)}"></textarea>
     <div class="composer-bar">
-      <button class="picker" id="pickBtn" title="Who answers">${pickerHtml()}</button>
+      <div class="mode-sw" id="modeSw"><span class="ms-ind"></span><button data-mode="solo" class="${team ? '' : 'on'}">Solo</button><button data-mode="team" class="${team ? 'on' : ''}">${icon('team', 13)}Team</button></div>
+      ${team ? `<button class="picker" id="teamBtn" title="Who works on this">${teamBtnHtml(t)}</button>`
+        : `<button class="picker" id="pickBtn" title="Who answers">${pickerHtml()}</button><button class="ws-btn" id="modelBtn" title="Model for this chat">${modelLabel()}</button>`}
       <button class="ws-btn" id="wsBtn" title="Working folder: ${esc(t.workspace)}">${icon('folder', 14)}<span>${esc(t.workspace.split(/[\\/]/).filter(Boolean).pop() || t.workspace)}</span></button>
       <span class="grow"></span>
+      <button class="icon-btn" id="attachBtn" title="Attach files or images">${icon('clip', 15)}</button>
       ${busyHere ? `<button class="send stop" id="stopBtn" title="Stop">${icon('stop', 14)}</button>` : `<button class="send idle" id="sendBtn" title="Send (Enter)">${icon('up', 16)}</button>`}
     </div></div>`;
 }
@@ -452,27 +622,35 @@ const CHIPS = [
   ['map', 'Plan a feature', 'Help me plan a new feature. Ask what I need, then write the plan into the brain as tasks.'],
   ['book', 'Write the project brief', 'Look at this folder and write a short project brief for project.md in the brain: goal, stack, rules.'],
 ];
+const TEAM_CHIPS = [
+  ['code', 'Build a feature together', 'Build this feature end to end: backend, frontend and tests. Split it so each member owns a part.'],
+  ['bug', 'Fix everything that fails', 'Run every test and the build. Split the failures between members, fix them, and make sure it all passes.'],
+  ['map', 'Review the whole codebase', 'Review this codebase. Each member takes different folders, finds bugs and risks, and fixes the small ones.'],
+  ['book', 'Write docs and tests', 'One member writes docs, one adds tests for untested code, one cleans up code smells.'],
+];
 
 function renderChat() {
   const t = S.thread;
   if (!t) return;
   const draft = $('#draft') ? $('#draft').value : '';
   const empty = !t.messages.length;
+  const team = isTeam(t);
   setTop(empty ? `<span class="grow"></span>${searchBtn()}` : `<span class="title" id="ctitle" title="Double-click to rename">${esc(t.title)}</span><span class="grow"></span>
     ${searchBtn()}<button class="icon-btn" id="chatMore" title="Chat options">${icon('more', 15)}</button>`, !empty);
   wireTop();
   if (empty) {
-    const words = 'What are we building today?'.split(' ');
-    main().innerHTML = `<div class="welcome"><canvas class="sky" id="sky"></canvas><div class="col">
-      <h1><span class="mark">${icon('logo', 34)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
+    const words = (team ? 'What should the team build?' : 'What are we building today?').split(' ');
+    const chips = team ? TEAM_CHIPS : CHIPS;
+    main().innerHTML = `<div class="welcome ${team ? 'team' : ''}"><canvas class="sky" id="sky"></canvas><div class="col">
+      <h1><span class="mark">${icon(team ? 'team' : 'logo', 34)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
       ${composerHtml(t)}
-      <div class="chips">${CHIPS.map(([ic, label], i) => `<button class="chip" data-chip="${i}" style="--i:${i}">${icon(ic, 14)}${esc(label)}</button>`).join('')}</div>
-      <div class="composer-hint" style="margin-top:18px">Every account reads the shared brain first and writes back what it learns.</div></div></div>`;
+      <div class="chips">${chips.map(([ic, label], i) => `<button class="chip" data-chip="${i}" style="--i:${i}">${icon(ic, 14)}${esc(label)}</button>`).join('')}</div>
+      <div class="composer-hint" style="margin-top:18px">${team ? 'The lead splits the work, members build at the same time, then the lead checks it all fits.' : 'Every account reads the shared brain first and writes back what it learns.'}</div></div></div>`;
     main().onclick = (e) => {
       const c = e.target.closest('[data-chip]');
       if (!c) return;
       const d = $('#draft');
-      d.value = CHIPS[+c.dataset.chip][2];
+      d.value = chips[+c.dataset.chip][2];
       autoGrow(d);
       syncSend();
       d.focus();
@@ -480,7 +658,15 @@ function renderChat() {
     startSky($('#sky'));
   } else {
     main().innerHTML = `<div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
-      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="composer-hint">Switch account at any time. The next one picks up the chat and the brain.</div></div></div></div>`;
+      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="composer-hint">${team ? 'Team mode: the lead plans, members work in parallel, then the lead reviews.' : 'Switch account at any time. The next one picks up the chat and the brain.'}</div></div></div></div>`;
+    main().onclick = (e) => {
+      const g = e.target.closest('[data-goto]');
+      if (g) { const el = document.querySelector(`[data-mid="${g.dataset.goto}"]`); if (el) { el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } return; }
+      const n = e.target.closest('[data-note]');
+      if (n) { openNote(n.dataset.note); return; }
+      const w = e.target.closest('[data-wiki]');
+      if (w) openNote(w.dataset.wiki);
+    };
   }
   enterIfNew('chat:' + t.id + (empty ? ':w' : ''));
   wireComposer(t);
@@ -491,13 +677,14 @@ function renderChat() {
     { lead: icon('edit'), html: 'Rename', run: renameThread },
     { lead: icon('folder'), html: 'Open working folder', sub: esc(t.workspace), run: () => call('shell:openPath', t.workspace) },
     'sep',
-    { lead: icon('trash'), html: 'Delete chat', run: async () => { if (confirm('Delete this chat?')) { await call('thread:delete', t.id); go('overview'); } } },
+    { lead: icon('trash'), html: 'Delete chat', run: async () => { if (await confirmBox('Delete this chat?', 'Anything saved to the brain stays.')) { await call('thread:delete', t.id); go('overview'); } } },
   ]);
   const d = $('#draft');
   d.value = draft;
   autoGrow(d);
   syncSend();
   d.focus();
+  moveModeInd(true);
   scrollBottom();
 }
 
@@ -507,22 +694,180 @@ function syncSend() {
   if (b && d) b.classList.toggle('idle', !d.value.trim());
 }
 
+function moveModeInd(instant) {
+  const sw = $('#modeSw');
+  if (!sw) return;
+  const on = $('button.on', sw);
+  const ind = $('.ms-ind', sw);
+  if (!on || !ind) return;
+  if (instant) ind.style.transition = 'none';
+  ind.style.width = on.offsetWidth + 'px';
+  ind.style.transform = `translateX(${on.offsetLeft}px)`;
+  if (instant) { void ind.offsetWidth; ind.style.transition = ''; }
+}
+
+// ---------- slash menu ----------
+const SL = { items: [], sel: 0, open: false };
+async function caps(id, ws) {
+  const k = `${id}|${ws}`;
+  const c = S.caps[k];
+  if (c && Date.now() - c.t < 60000) return c.items;
+  const r = await call('abilities:scan', { id, workspace: ws });
+  S.caps[k] = { t: Date.now(), items: r.items || [] };
+  return S.caps[k].items;
+}
+const SL_ICON = { skill: 'sparkle', command: 'slash', workflow: 'map', agent: 'accounts' };
+async function updateSlash() {
+  const d = $('#draft');
+  const pop = $('#slashPop');
+  if (!d || !pop || !S.thread) return;
+  const m = /^\/([\w:.-]*)$/.exec(d.value);
+  if (!m || isTeam(S.thread) || !S.pick) { closeSlash(); return; }
+  const items = (await caps(S.pick, S.thread.workspace)).filter((x) => SL_ICON[x.kind]);
+  const q = m[1].toLowerCase();
+  SL.items = items.filter((x) => x.name.toLowerCase().includes(q)).sort((a, b) => (a.name.toLowerCase().startsWith(q) ? 0 : 1) - (b.name.toLowerCase().startsWith(q) ? 0 : 1)).slice(0, 8);
+  SL.sel = Math.min(SL.sel, Math.max(0, SL.items.length - 1));
+  SL.open = true;
+  pop.innerHTML = SL.items.length
+    ? `<div class="sp-head">Skills and commands · ${esc((agentById(S.pick) || {}).name || '')}</div>` + SL.items.map((x, i) => `<button class="sp-item ${i === SL.sel ? 'on' : ''}" data-si="${i}">${icon(SL_ICON[x.kind], 14)}<span class="nm">/${esc(x.name)}${x.args ? ` <span class="faint">${esc(x.args)}</span>` : ''}</span><span class="ds">${esc(x.desc || x.kind)}</span><span class="kd">${esc(x.kind)}</span></button>`).join('')
+    : `<div class="sp-empty">No skills or commands found for this account. Add them in the CLI the usual way (for example <code>~/.claude/skills</code>) and they show up here.</div>`;
+  pop.classList.add('show');
+  pop.onmousedown = (e) => { const b = e.target.closest('[data-si]'); if (b) { e.preventDefault(); pickSlash(+b.dataset.si); } };
+}
+function closeSlash() { SL.open = false; const p = $('#slashPop'); if (p) p.classList.remove('show'); }
+function pickSlash(i) {
+  const it = SL.items[i];
+  if (!it) return;
+  const d = $('#draft');
+  d.value = `/${it.name} `;
+  d.focus();
+  closeSlash();
+  syncSend();
+}
+
+// ---------- attachments ----------
+function addAttach(paths) {
+  for (const p of paths) if (p && !S.attach.includes(p)) S.attach.push(p);
+  refreshComposer();
+}
+async function pasteImage(file) {
+  const data = await new Promise((r) => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(file); });
+  const r = await call('attach:saveImage', { data, ext: (file.type.split('/')[1] || 'png').replace('jpeg', 'jpg') });
+  addAttach([r.path]);
+}
+
+function teamMenu(btn, t) {
+  const sel = teamSel(t);
+  openMenu(btn, [
+    { label: 'Who works on this' },
+    ...S.agents.map((a) => ({
+      lead: avatar(a, 'sm'),
+      html: esc(a.name),
+      sub: `${esc(provLabel(a.provider))} · ${STATE_LABEL[a.state]}${planShort(a)}`,
+      checked: sel.ids.includes(a.id),
+      run: () => {
+        if (sel.ids.includes(a.id)) sel.ids = sel.ids.filter((x) => x !== a.id); else sel.ids.push(a.id);
+        refreshComposer();
+        teamMenu($('#teamBtn'), t);
+      },
+    })),
+    'sep',
+    { label: 'Lead (plans and reviews)' },
+    ...sel.ids.map((id) => agentById(id)).filter(Boolean).map((a) => ({
+      lead: icon('crown'), html: esc(a.name), checked: a.id === sel.lead,
+      run: () => { sel.lead = a.id; refreshComposer(); },
+    })),
+  ], { above: true });
+}
+
+function planShort(a) {
+  const w = ((a.usage.plan || {}).windows || [])[0];
+  return w ? ` · ${Math.round(w.used)}% of ${w.label.replace(/ limit$/, '')}` : '';
+}
+
+function modelMenu(btn) {
+  const a = cfgAgent(S.pick);
+  if (!a) return;
+  const p = S.providers.find((x) => x.id === a.provider) || {};
+  const m = modelSel();
+  const items = [
+    { label: 'Model' },
+    { html: `Account default${a.model ? ` (${esc(a.model)})` : ''}`, checked: !m.model, run: () => { m.model = ''; refreshComposer(); } },
+    ...(p.models || []).map((x) => ({ html: esc(x), checked: m.model === x, run: () => { m.model = x; refreshComposer(); } })),
+    { lead: icon('edit'), html: 'Other model…', sub: 'Type any model name the CLI accepts', run: async () => { const v = await askBox('Model name', m.model || a.model || '', 'For example gpt-5-codex or gemini-3-pro'); if (v != null) { m.model = v.trim(); refreshComposer(); } } },
+  ];
+  if ((p.efforts || []).length) {
+    items.push('sep', { label: a.provider === 'claude' ? 'Thinking' : 'Reasoning effort' },
+      { html: 'Default', checked: !m.effort, run: () => { m.effort = ''; refreshComposer(); } },
+      ...p.efforts.map((e) => ({ html: a.provider === 'claude' && e === 'high' ? 'Think hard (ultrathink)' : esc(e), checked: m.effort === e, run: () => { m.effort = e; refreshComposer(); } })));
+  }
+  openMenu(btn, items, { above: true });
+}
+
 function wireComposer(t) {
   const d = $('#draft');
-  d.oninput = () => { autoGrow(d); syncSend(); };
-  d.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); } };
+  d.oninput = () => { autoGrow(d); syncSend(); updateSlash(); };
+  d.onkeydown = (e) => {
+    if (SL.open && SL.items.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        SL.sel = (SL.sel + (e.key === 'ArrowDown' ? 1 : SL.items.length - 1)) % SL.items.length;
+        $$('#slashPop .sp-item').forEach((b, i) => b.classList.toggle('on', i === SL.sel));
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); pickSlash(SL.sel); return; }
+      if (e.key === 'Escape') { e.stopPropagation(); closeSlash(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+  };
+  d.onblur = () => setTimeout(closeSlash, 120);
+  d.onpaste = (e) => {
+    const files = [...(e.clipboardData || {}).files || []].filter((f) => /^image\//.test(f.type));
+    if (files.length) { e.preventDefault(); files.forEach(pasteImage); }
+  };
+  const comp = $('#composer');
+  comp.ondragover = (e) => { e.preventDefault(); comp.classList.add('drop'); };
+  comp.ondragleave = () => comp.classList.remove('drop');
+  comp.ondrop = (e) => {
+    e.preventDefault();
+    comp.classList.remove('drop');
+    const paths = [...e.dataTransfer.files].map((f) => hive.pathFor(f)).filter(Boolean);
+    if (paths.length) addAttach(paths);
+  };
+  comp.onclick = (e) => {
+    const u = e.target.closest('[data-unattach]');
+    if (u) { S.attach.splice(+u.dataset.unattach, 1); refreshComposer(); return; }
+    const g = e.target.closest('.team-strip');
+    if (g) { const el = document.querySelector(`[data-mid="${g.dataset.goto}"]`); if (el) el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); }
+  };
   const sb = $('#sendBtn');
   if (sb) sb.onclick = sendMsg;
   const st = $('#stopBtn');
-  if (st) st.onclick = () => call('agent:stop', S.pick);
+  if (st) st.onclick = () => (isTeam(t) ? call('team:stop', t.id) : call('agent:stop', S.pick));
+  $('#attachBtn').onclick = async () => addAttach(await call('attach:pick'));
+  $('#modeSw').onclick = (e) => {
+    const b = e.target.closest('[data-mode]');
+    if (!b) return;
+    const team = b.dataset.mode === 'team';
+    if (team === isTeam(t)) return;
+    if (team && S.agents.length < 2) { toast('Team mode needs at least two accounts.', true); return; }
+    S.teamMode[t.id] = team;
+    $$('#modeSw button').forEach((x) => x.classList.toggle('on', x === b));
+    moveModeInd();
+    setTimeout(() => (t.messages.length ? refreshComposer() : renderChat()), 200);
+  };
   const pb = $('#pickBtn');
-  pb.onclick = () => openMenu(pb, [{ label: 'Who should answer' }, ...S.agents.map((a) => ({
+  if (pb) pb.onclick = () => openMenu(pb, [{ label: 'Who should answer' }, ...S.agents.map((a) => ({
     lead: avatar(a, 'sm'),
     html: `${esc(a.name)}`,
-    sub: `${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''} · ${STATE_LABEL[a.state]}`,
+    sub: `${esc(provLabel(a.provider))}${a.accountLabel ? ' · ' + esc(a.accountLabel) : ''} · ${STATE_LABEL[a.state]}${planShort(a)}`,
     checked: a.id === S.pick,
     run: () => { S.pick = a.id; refreshComposer(); },
   }))], { above: true });
+  const tb = $('#teamBtn');
+  if (tb) tb.onclick = () => teamMenu(tb, t);
+  const mb = $('#modelBtn');
+  if (mb) mb.onclick = () => modelMenu(mb);
   $('#wsBtn').onclick = async () => {
     const p = await call('dialog:pickFolder', 'Working folder for this chat');
     if (p) { await call('thread:update', { id: t.id, patch: { workspace: p } }); t.workspace = p; refreshComposer(); }
@@ -543,11 +888,12 @@ function refreshComposer() {
   nd.value = val;
   autoGrow(nd);
   syncSend();
+  moveModeInd(true);
   if (focused) nd.focus();
 }
 
 async function renameThread() {
-  const title = prompt('Rename chat', S.thread.title);
+  const title = await askBox('Rename chat', S.thread.title);
   if (title && title.trim()) {
     await call('thread:update', { id: S.thread.id, patch: { title: title.trim() } });
     S.thread.title = title.trim();
@@ -555,23 +901,71 @@ async function renameThread() {
   }
 }
 
+// Small text-input dialog (window.prompt does not exist in Electron).
+function askBox(title, value = '', help = '') {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+    modal(`<h2>${esc(title)}</h2>${help ? `<p class="sub">${esc(help)}</p>` : ''}<div class="form"><label class="field full"><input id="askIn" value="${esc(value)}"></label></div>
+      <div class="modal-actions"><button class="btn ghost" id="askNo">Cancel</button><button class="btn primary" id="askOk">OK</button></div>`, (m) => {
+      const i = $('#askIn', m);
+      i.focus();
+      i.select();
+      i.onkeydown = (e) => { if (e.key === 'Enter') finish(i.value); };
+      $('#askOk', m).onclick = () => finish(i.value);
+      $('#askNo', m).onclick = () => finish(null);
+    });
+    S.modalClose = () => finish(null);
+  });
+}
+
+function confirmBox(title, text = '', ok = 'Delete') {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; closeModal(); resolve(v); };
+    modal(`<h2>${esc(title)}</h2>${text ? `<p class="sub">${esc(text)}</p>` : ''}
+      <div class="modal-actions"><button class="btn ghost" id="cfNo">Cancel</button><button class="btn primary danger" id="cfOk">${esc(ok)}</button></div>`, (m) => {
+      $('#cfOk', m).onclick = () => finish(true);
+      $('#cfNo', m).onclick = () => finish(false);
+      $('#cfOk', m).focus();
+    });
+    S.modalClose = () => finish(false);
+  });
+}
+
 function autoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(280, el.scrollHeight) + 'px'; }
 function scrollBottom(smooth) { const m = $('#scroll'); if (m) m.scrollTo({ top: m.scrollHeight, behavior: smooth && !REDUCED ? 'smooth' : 'auto' }); }
 
 async function sendMsg() {
   const d = $('#draft');
-  const text = d.value.trim();
+  let text = d.value.trim();
   if (!text) return;
-  if (!S.pick) return toast('Choose an account first.', true);
-  const a = agentById(S.pick);
-  if (a && a.state === 'working') return toast(`${a.name} is busy. Choose another account or wait.`, true);
-  d.value = '';
-  try {
-    await call('chat:send', { threadId: S.threadId, agentId: S.pick, text });
-    S.thread = await call('thread:get', S.threadId);
-    renderChat();
-    $$('.msgs > *').slice(-2).forEach((el, i) => { el.classList.add('pop-in'); el.style.animationDelay = `${i * 90}ms`; });
-  } catch { d.value = text; }
+  const t = S.thread;
+  const files = S.attach.slice();
+  closeSlash();
+  if (isTeam(t)) {
+    const sel = teamSel(t);
+    if (sel.ids.length < 2) return toast('Pick at least two accounts for the team.', true);
+    if (files.length) text += `\n\nAttached files:\n${files.map((f) => `- ${f}`).join('\n')}`;
+    d.value = '';
+    S.attach = [];
+    try {
+      await call('team:send', { threadId: S.threadId, agentIds: sel.ids, leadId: sel.lead, text });
+    } catch { d.value = text; S.attach = files; refreshComposer(); return; }
+  } else {
+    if (!S.pick) return toast('Choose an account first.', true);
+    const a = agentById(S.pick);
+    if (a && a.state === 'working') return toast(`${a.name} is busy. Choose another account or wait.`, true);
+    const m = modelSel();
+    d.value = '';
+    S.attach = [];
+    try {
+      await call('chat:send', { threadId: S.threadId, agentId: S.pick, text, attachments: files, model: m.model, effort: m.effort });
+    } catch { d.value = text; S.attach = files; refreshComposer(); return; }
+  }
+  S.thread = await call('thread:get', S.threadId);
+  renderChat();
+  $$('.msgs > *').slice(-2).forEach((el, i) => { el.classList.add('pop-in'); el.style.animationDelay = `${i * 90}ms`; });
 }
 
 function patchMsg(threadId, msg) {
@@ -585,8 +979,15 @@ function patchMsg(threadId, msg) {
   const near = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
   const open = $$('details', el).map((x) => x.open);
   const before = $$('details.step', el).length;
+  const prevSt = Object.fromEntries($$('.tc-task[data-tid]', el).map((x) => [x.dataset.tid, x.dataset.st]));
+  const hadTasks = Object.keys(prevSt).length > 0;
   el.outerHTML = msgHtml(msg);
   const nel = document.querySelector(`[data-mid="${msg.id}"]`);
+  if (msg.role === 'team') {
+    if (hadTasks) nel.classList.add('settled');
+    for (const x of $$('.tc-task[data-tid]', nel)) if (hadTasks && prevSt[x.dataset.tid] !== x.dataset.st) x.classList.add('bump');
+    refreshComposer();
+  }
   $$('details', nel).forEach((x, k) => { if (open[k]) x.open = true; });
   $$('details.step', nel).slice(before).forEach((x) => { if (before) x.animate([{ opacity: 0, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'none' }], { duration: 260, easing: 'ease-out' }); });
   if (msg.status !== 'running') {
@@ -684,77 +1085,291 @@ function brainLine(l) {
   return `<div class="li"><div><div>${unwrap(md(m[3]))}</div><div class="meta">${esc(m[2])} · ${esc(m[1])}</div></div></div>`;
 }
 
+const BRAIN_TABS = [['graph', 'Graph', 'graph'], ['notes', 'Notes', 'note'], ['board', 'Board', 'overview'], ['log', 'Activity', 'clock']];
+let graphCtl = null;
+
+// Notes + links + agents, filtered by the graph options.
+function graphData(g) {
+  const o = S.gopt;
+  const keep = (n) => (o.activity || !(n.folder || '').startsWith('activity')) && (o.ghosts || n.type !== 'ghost');
+  const nodes = g.nodes.filter(keep);
+  const ids = new Set(nodes.map((n) => n.id));
+  const links = g.links.filter((l) => ids.has(l.source) && ids.has(l.target));
+  if (o.agents) {
+    for (const a of S.agents) {
+      const notes = g.mentions.filter((m) => m.agent === a.name && ids.has(m.note));
+      if (!notes.length) continue;
+      const id = `agent:${a.id}`;
+      nodes.push({ id, name: a.name, type: 'agent', color: a.color, agentId: a.id });
+      for (const m of notes) links.push({ source: id, target: m.note, kind: 'wrote' });
+    }
+  }
+  return { nodes, links };
+}
+
+function brainHead(dir) {
+  return `<div class="page-head"><div><h1>Brain</h1><p>Shared memory every account reads before it works. Open the folder in Obsidian for the same notes.</p></div><span class="grow"></span>
+      <button class="btn ghost" id="bmove" title="Point the brain at another folder, like an Obsidian vault">Change folder</button>
+      <button class="btn" id="bopen">${icon('external', 14)}Open folder</button>
+      <button class="btn primary" id="bnew">${icon('plus', 14)}New note</button></div>
+    <div class="path" style="margin:-12px 0 16px" title="${esc(dir)}">${esc(dir)}</div>
+    <div class="tabs">${BRAIN_TABS.map(([k, l, ic]) => `<button class="tab ${S.brainTab === k ? 'on' : ''}" data-tab="${k}">${icon(ic, 14)}${l}</button>`).join('')}<span class="tab-ind" id="tabInd"></span></div>`;
+}
+
 async function renderBrain() {
-  const b = await call('brain:summary');
+  const [b, g] = await Promise.all([call('brain:summary'), call('brain:graph')]);
   if (S.view !== 'brain') return;
+  S.brainGraph = g;
   setTop(`<span class="grow"></span>${searchBtn()}`);
   wireTop();
-  const tabs = [['board', 'Board'], ['files', 'Files'], ['log', 'Activity log']];
-  let body = '';
-  if (S.brainTab === 'board') {
-    const open = b.tasks.filter((l) => /^- \[ \]/.test(l)).length;
-    body = `<div class="cols stagger">
-      <div class="panel list-panel" style="--i:0"><div class="lp-head">Tasks <span class="c">${open} open</span></div>
-        <div class="add-row"><input id="newTask" placeholder="Add a task any account can pick up"><button class="btn sm" id="addTask">Add</button></div>
-        <div class="lp-body">${b.tasks.slice().reverse().map((l) => {
-          const done = /^- \[x\]/.test(l);
-          const id = (/\bT\d+\b/.exec(l) || [''])[0];
-          const txt = l.replace(/^- \[[ x]\]\s*/, '');
-          const by = /_\(by ([^,]+), ([^)]+)\)_/.exec(txt);
-          return `<div class="li ${done ? 'done' : ''}"><button class="cb ${done ? 'on' : ''}" ${done ? 'disabled' : `data-task="${id}"`}>${icon('check', 11)}</button>
-            <div><div>${unwrap(md(txt.replace(/\s*_\(by [^)]*\)_/, '').replace(/\s*_\(done by [^)]*\)_/, '')))}</div>${by ? `<div class="meta">${esc(by[1])} · ${esc(by[2])}</div>` : ''}</div></div>`;
-        }).join('') || '<div class="explain">No tasks yet.</div>'}</div></div>
-      <div class="panel list-panel" style="--i:1"><div class="lp-head">Decisions <span class="c">binding for every account</span></div>
-        <div class="lp-body">${b.decisions.slice().reverse().map(brainLine).join('') || '<div class="explain">Nothing decided yet. Accounts record decisions here as they work.</div>'}</div></div>
-      <div class="panel list-panel" style="--i:2"><div class="lp-head">Notes <span class="c">left by accounts for each other</span></div>
-        <div class="lp-body">${b.notes.slice().reverse().map(brainLine).join('') || '<div class="explain">No notes yet.</div>'}</div></div>
-      <div class="panel list-panel" style="--i:3"><div class="lp-head">How the brain works</div>
-        <div class="explain">Before each reply, an account receives the project file, decisions, open tasks, notes, what the other accounts are doing right now, and recent activity.<br><br>
-        When it finishes, lines such as <code>BRAIN:DECISION</code>, <code>BRAIN:TASK</code>, <code>BRAIN:DONE</code>, <code>BRAIN:NOTE</code> and <code>BRAIN:FACT</code> in its reply are saved here.<br><br>
-        Everything is plain Markdown, so you can open the folder as an Obsidian vault.</div></div>
-    </div>`;
-  } else if (S.brainTab === 'files') {
-    const files = ['project.md', 'decisions.md', 'tasks.md', 'notes.md', 'README.md'];
-    const f = await call('brain:read', S.brainFile);
-    body = `<div style="display:flex;gap:10px;margin-bottom:12px;align-items:center">
-        <select class="filter" id="bfile">${files.map((x) => `<option ${x === S.brainFile ? 'selected' : ''}>${x}</option>`).join('')}</select>
-        <span class="faint" style="font-size:12.5px">${S.brainFile === 'project.md' ? 'Read by every account before each reply. Describe the project, stack and rules.' : ''}</span>
-        <span class="grow"></span><button class="btn primary sm" id="bsave">Save</button></div>
-      <textarea class="editor" id="btext" spellcheck="false"></textarea>`;
-    setTimeout(() => { const t = $('#btext'); if (t) t.value = f.text; }, 0);
-  } else {
-    body = `<div class="panel">${b.activity.slice().reverse().map((l) => {
-      const m = /^(\S+) (\d\d:\d\d) \*\*(.+?)\*\* (.*)$/.exec(l);
-      return m ? `<div class="feed-row"><time>${esc(m[2])}</time><span class="by">${esc(m[3])}</span><span class="what">${esc(m[4])}</span></div>` : `<div class="feed-row"><span></span><span></span><span class="what">${esc(l)}</span></div>`;
-    }).join('') || '<div class="explain">No activity yet.</div>'}</div>`;
-  }
-  main().innerHTML = `<div class="page"><div class="page-in">
-    <div class="page-head"><div><h1>Brain</h1><p>Shared memory every account reads before it works.</p></div><span class="grow"></span>
-      <button class="btn ghost" id="bmove" title="Point the brain at another folder, like an Obsidian vault">Change folder</button>
-      <button class="btn" id="bopen">${icon('external', 14)}Open folder</button></div>
-    <div class="path" style="margin:-12px 0 20px" title="${esc(b.dir)}">${esc(b.dir)}</div>
-    <div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${S.brainTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('')}<span class="tab-ind" id="tabInd"></span></div>
-    <div id="bbody">${body}</div></div></div>`;
+  const full = S.brainTab === 'graph' || S.brainTab === 'notes';
+  main().innerHTML = `<div class="page ${full ? 'page-fill' : ''}"><div class="page-in">${brainHead(b.dir)}<div id="bbody" class="bbody"></div></div></div>`;
   moveTabInd();
-  if (!enterIfNew('brain')) {
+  const fresh = enterIfNew('brain');
+  if (S.brainTab === 'graph') drawGraphTab(g);
+  else if (S.brainTab === 'notes') await drawNotesTab(g);
+  else if (S.brainTab === 'board') drawBoardTab(b);
+  else drawLogTab(b);
+  if (!fresh) {
     const bb = $('#bbody');
     if (bb && !REDUCED) bb.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing: 'ease-out' });
   }
   $('.tabs').onclick = (e) => { const x = e.target.closest('[data-tab]'); if (x && S.brainTab !== x.dataset.tab) { S.brainTab = x.dataset.tab; renderBrain(); } };
   $('#bopen').onclick = () => call('brain:openFolder');
+  $('#bnew').onclick = newNote;
   $('#bmove').onclick = async () => { const r = await call('brain:chooseFolder'); if (r && r.dir) { toast('Brain folder changed.'); renderBrain(); } };
+}
+
+async function newNote() {
+  const t = await askBox('New note', '', 'Every account can read it. Link it from other notes with [[its name]].');
+  if (!t || !t.trim()) return;
+  const r = await call('brain:newNote', t);
+  S.note = r.name;
+  S.noteEdit = true;
+  S.brainTab = 'notes';
+  if (S.view !== 'brain') go('brain'); else renderBrain();
+}
+
+// Opens a note by path or [[name]]. Missing notes can be made on the spot.
+async function openNote(ref) {
+  const list = await call('brain:list');
+  const k = String(ref).toLowerCase().replace(/\.md$/, '');
+  const hit = list.find((f) => f.path.toLowerCase() === `${k}.md` || f.path.toLowerCase() === k) || list.find((f) => f.name.toLowerCase() === k.split('/').pop());
+  if (!hit) {
+    if (await confirmBox(`"${ref}" does not exist yet`, 'Create it as a new note?', 'Create note')) {
+      const r = await call('brain:newNote', String(ref).split('/').pop());
+      S.note = r.name;
+      S.noteEdit = true;
+    } else return;
+  } else { S.note = hit.path; S.noteEdit = false; }
+  S.brainTab = 'notes';
+  if (S.view !== 'brain') go('brain'); else renderBrain();
+}
+
+// ---- graph tab ----
+function drawGraphTab(g) {
+  const data = graphData(g);
+  const notes = g.nodes.filter((n) => n.type === 'note').length;
+  $('#bbody').innerHTML = `<div class="graph-wrap" id="gwrap">
+    <canvas id="gcv"></canvas>
+    <div class="g-tools">
+      <label class="g-search">${icon('search', 13)}<input id="gq" placeholder="Find a note" value="${esc(S.gq || '')}" spellcheck="false"></label>
+      <div class="g-toggles">
+        <button class="g-tog ${S.gopt.agents ? 'on' : ''}" data-gopt="agents">${icon('accounts', 13)}Agents</button>
+        <button class="g-tog ${S.gopt.activity ? 'on' : ''}" data-gopt="activity">${icon('clock', 13)}Daily logs</button>
+        <button class="g-tog ${S.gopt.ghosts ? 'on' : ''}" data-gopt="ghosts">${icon('plus', 13)}Missing notes</button>
+      </div></div>
+    <div class="g-zoom"><button class="icon-btn" data-gz="in" title="Zoom in">${icon('plus', 14)}</button><button class="icon-btn" data-gz="out" title="Zoom out"><svg class="i" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3 8h10"/></svg></button><button class="icon-btn" data-gz="fit" title="Fit all">${icon('overview', 14)}</button></div>
+    <div class="g-legend" id="glegend"></div>
+    <div class="g-stats">${notes} notes · ${g.links.length} links · drag to move, scroll to zoom, double-click to open</div>
+    <aside class="g-side" id="gside"></aside>
+  </div>`;
+  if (graphCtl) graphCtl.destroy();
+  graphCtl = BrainGraph.mount($('#gcv'), data, {
+    onSelect: (n) => showNodeSide(n),
+    onOpen: (n) => { if (n.type === 'note') openNote(n.id); else if (n.type === 'ghost') openNote(n.name); },
+  });
+  graphCtl.setFilter(S.gq || '');
+  setTimeout(drawLegend, 50);
+  $('#gq').oninput = (e) => { S.gq = e.target.value; graphCtl.setFilter(S.gq); };
+  $('#gwrap').onclick = (e) => {
+    const t = e.target.closest('[data-gopt]');
+    if (t) { S.gopt[t.dataset.gopt] = !S.gopt[t.dataset.gopt]; t.classList.toggle('on'); graphCtl.setData(graphData(S.brainGraph)); graphCtl.reheat(); setTimeout(drawLegend, 30); return; }
+    const z = e.target.closest('[data-gz]');
+    if (z) { if (z.dataset.gz === 'fit') graphCtl.fit(); else graphCtl.zoom(z.dataset.gz === 'in' ? 1.25 : 0.8); return; }
+    const sel = e.target.closest('[data-gsel]');
+    if (sel) { const n = graphCtl.select(sel.dataset.gsel); if (n) showNodeSide(n); return; }
+    const op = e.target.closest('[data-gopen]');
+    if (op) { openNote(op.dataset.gopen); return; }
+    if (e.target.closest('[data-gclose]')) { graphCtl.clearSelection(); showNodeSide(null); }
+  };
+}
+
+function drawLegend() {
+  const el = $('#glegend');
+  if (!el || !graphCtl) return;
+  const f = graphCtl.folders();
+  const items = [['var(--accent)', 'Main notes'], ...Object.entries(f).map(([k, c]) => [c, k]), ...(S.gopt.activity ? [['var(--muted)', 'activity']] : [])];
+  el.innerHTML = items.map(([c, l]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('');
+}
+
+async function showNodeSide(n) {
+  const side = $('#gside');
+  if (!side) return;
+  if (!n) { side.classList.remove('show'); return; }
+  const g = S.brainGraph;
+  const link = (id) => { const x = g.nodes.find((y) => y.id === id); return x ? `<button class="g-link" data-gsel="${esc(id)}">${icon(x.type === 'ghost' ? 'plus' : 'note', 12)}${esc(x.name)}</button>` : ''; };
+  let body = '';
+  if (n.type === 'agent') {
+    const notes = g.mentions.filter((m) => m.agent === n.name);
+    const a = agentById(n.agentId) || n;
+    body = `<div class="gs-head">${avatar(a, 'lg')}<div><div class="gs-t">${esc(n.name)}</div><div class="gs-s">${esc(provLabel(a.provider))} · wrote in ${notes.length} notes</div></div></div>
+      <div class="gs-sec">Notes this account wrote in</div><div class="gs-links">${notes.map((m) => link(m.note)).join('')}</div>`;
+  } else if (n.type === 'ghost') {
+    const from = g.links.filter((l) => l.target === n.id).map((l) => l.source);
+    body = `<div class="gs-t">${esc(n.name)}</div><div class="gs-s">Linked but not written yet</div>
+      <div class="gs-actions"><button class="btn sm primary" data-gopen="${esc(n.name)}">${icon('plus', 13)}Create note</button></div>
+      <div class="gs-sec">Linked from</div><div class="gs-links">${from.map(link).join('')}</div>`;
+  } else {
+    const out = g.links.filter((l) => l.source === n.id).map((l) => l.target);
+    const back = g.links.filter((l) => l.target === n.id).map((l) => l.source);
+    const who = g.mentions.filter((m) => m.note === n.id).map((m) => S.agents.find((a) => a.name === m.agent)).filter(Boolean);
+    const f = await call('brain:read', n.id);
+    body = `<div class="gs-t">${esc(n.name)}</div><div class="gs-s">${esc(n.folder || 'brain')} · ${n.mtime ? ago(n.mtime) + ' ago' : ''}</div>
+      ${who.length ? `<div class="gs-who">${who.map((a) => `<span title="${esc(a.name)}">${avatar(a, 'xs')}</span>`).join('')}<span class="faint">wrote here</span></div>` : ''}
+      <div class="gs-actions"><button class="btn sm primary" data-gopen="${esc(n.id)}">${icon('note', 13)}Open note</button></div>
+      <div class="gs-preview body">${md(f.text.slice(0, 2400))}</div>
+      ${back.length ? `<div class="gs-sec">Linked from · ${back.length}</div><div class="gs-links">${back.map(link).join('')}</div>` : ''}
+      ${out.length ? `<div class="gs-sec">Links to · ${out.length}</div><div class="gs-links">${out.map(link).join('')}</div>` : ''}`;
+  }
+  side.innerHTML = `<button class="icon-btn gs-x" data-gclose="1" title="Close">${icon('x', 14)}</button>${body}`;
+  side.classList.remove('show');
+  void side.offsetWidth;
+  side.classList.add('show');
+}
+
+// ---- notes tab ----
+async function drawNotesTab(g) {
+  const list = await call('brain:list');
+  if (!S.note || !list.some((f) => f.path === S.note)) S.note = (list.find((f) => f.path === 'project.md') || list[0] || {}).path;
+  const f = S.note ? await call('brain:read', S.note) : { text: '' };
+  const cur = list.find((x) => x.path === S.note) || {};
+  const groups = {};
+  for (const x of list) (groups[x.folder || ''] = groups[x.folder || ''] || []).push(x);
+  const order = Object.keys(groups).sort((a, b) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)));
+  const fileList = order.map((k) => `<div class="n-group" data-group="${esc(k)}"><div class="n-gname">${icon('folder', 12)}${esc(k || 'Brain')}<span class="c">${groups[k].length}</span></div>
+    ${groups[k].sort((a, b) => a.name.localeCompare(b.name)).map((x) => `<button class="n-file ${x.path === S.note ? 'on' : ''}" data-nf="${esc(x.path)}">${icon('note', 13)}<span>${esc(x.name)}</span></button>`).join('')}</div>`).join('');
+  const back = g.links.filter((l) => l.target === S.note).map((l) => g.nodes.find((n) => n.id === l.source)).filter(Boolean);
+  const out = g.links.filter((l) => l.source === S.note).map((l) => g.nodes.find((n) => n.id === l.target)).filter(Boolean);
+  const linkBtn = (n) => `<button class="g-link ${n.type === 'ghost' ? 'ghost' : ''}" data-open-note="${esc(n.type === 'ghost' ? n.name : n.id)}">${icon(n.type === 'ghost' ? 'plus' : 'note', 12)}${esc(n.name)}</button>`;
+  const hint = S.note === 'project.md' ? 'Read by every account before each reply. Describe the project, stack and rules.' : '';
+  $('#bbody').innerHTML = `<div class="notes">
+    <aside class="n-list"><label class="g-search">${icon('search', 13)}<input id="nq" placeholder="Filter notes" spellcheck="false"></label><div class="n-files" id="nfiles">${fileList || '<div class="faint">No notes yet.</div>'}</div></aside>
+    <section class="n-main">
+      <div class="n-head"><div><div class="n-title">${esc(cur.name || '')}</div><div class="n-path">${esc(S.note || '')}${hint ? ` · ${hint}` : ''}</div></div><span class="grow"></span>
+        <div class="seg small" id="nseg"><span class="seg-ind"></span><button data-v="view" class="${S.noteEdit ? '' : 'on'}">Read</button><button data-v="edit" class="${S.noteEdit ? 'on' : ''}">Edit</button></div>
+        ${S.noteEdit ? `<button class="btn primary sm" id="nsave">Save</button>` : ''}</div>
+      <div class="n-body">${S.noteEdit ? '<textarea class="editor" id="ntext" spellcheck="false"></textarea>' : `<div class="body note-view">${md(f.text) || '<p class="faint">Empty note.</p>'}</div>`}</div>
+    </section>
+    <aside class="n-links">
+      <div class="gs-sec">Linked from · ${back.length}</div><div class="gs-links">${back.map(linkBtn).join('') || '<span class="faint">No backlinks yet.</span>'}</div>
+      <div class="gs-sec">Links to · ${out.length}</div><div class="gs-links">${out.map(linkBtn).join('') || '<span class="faint">Add [[Note name]] to link.</span>'}</div>
+      <button class="btn sm ghost" id="nInGraph" style="margin-top:14px">${icon('graph', 13)}Show in graph</button>
+    </aside></div>`;
+  if (S.noteEdit) { const t = $('#ntext'); t.value = f.text; t.focus(); }
+  requestAnimationFrame(() => {
+    const seg = $('#nseg');
+    const on = $('button.on', seg);
+    const ind = $('.seg-ind', seg);
+    ind.style.width = on.offsetWidth + 'px';
+    ind.style.transform = `translateX(${on.offsetLeft}px)`;
+  });
+  $('#nseg').onclick = (e) => { const b = e.target.closest('[data-v]'); if (b && (b.dataset.v === 'edit') !== !!S.noteEdit) { S.noteEdit = b.dataset.v === 'edit'; renderBrain(); } };
+  const save = $('#nsave');
+  if (save) {
+    const doSave = async () => { await call('brain:write', { name: S.note, text: $('#ntext').value }); toast('Saved. Accounts see it on their next reply.'); };
+    save.onclick = doSave;
+    $('#ntext').onkeydown = (e) => { if ((IS_MAC ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); doSave(); } };
+  }
+  $('#nq').oninput = (e) => {
+    const q = e.target.value.toLowerCase();
+    for (const b of $$('.n-file')) b.style.display = b.textContent.toLowerCase().includes(q) ? '' : 'none';
+    for (const gr of $$('.n-group')) gr.style.display = $$('.n-file', gr).some((b) => b.style.display !== 'none') ? '' : 'none';
+  };
+  $('#nInGraph').onclick = () => { S.brainTab = 'graph'; renderBrain().then(() => setTimeout(() => { if (graphCtl) { const n = graphCtl.select(S.note); if (n) showNodeSide(n); } }, 300)); };
+  $('#bbody').onclick = (e) => {
+    const nf = e.target.closest('[data-nf]');
+    if (nf) { S.note = nf.dataset.nf; S.noteEdit = false; renderBrain(); return; }
+    const on = e.target.closest('[data-open-note]');
+    if (on) { openNote(on.dataset.openNote); return; }
+    const w = e.target.closest('[data-wiki]');
+    if (w) openNote(w.dataset.wiki);
+  };
+}
+
+// ---- board tab ----
+function drawBoardTab(b) {
+  const open = b.tasks.filter((l) => /^- \[ \]/.test(l)).length;
+  $('#bbody').innerHTML = `<div class="cols stagger">
+    <div class="panel list-panel" style="--i:0"><div class="lp-head">Tasks <span class="c">${open} open</span></div>
+      <div class="add-row"><input id="newTask" placeholder="Add a task any account can pick up"><button class="btn sm" id="addTask">Add</button></div>
+      <div class="lp-body">${b.tasks.slice().reverse().map((l) => {
+        const done = /^- \[x\]/.test(l);
+        const id = (/\bT\d+\b/.exec(l) || [''])[0];
+        const txt = l.replace(/^- \[[ x]\]\s*/, '');
+        const by = /_\(by ([^,]+), ([^)]+)\)_/.exec(txt);
+        return `<div class="li ${done ? 'done' : ''}"><button class="cb ${done ? 'on' : ''}" ${done ? 'disabled' : `data-task="${id}"`}>${icon('check', 11)}</button>
+          <div><div>${unwrap(md(txt.replace(/\s*_\(by [^)]*\)_/, '').replace(/\s*_\(done by [^)]*\)_/, '')))}</div>${by ? `<div class="meta">${esc(by[1])} · ${esc(by[2])}</div>` : ''}</div></div>`;
+      }).join('') || '<div class="explain">No tasks yet.</div>'}</div></div>
+    <div class="panel list-panel" style="--i:1"><div class="lp-head">Decisions <span class="c">binding for every account</span></div>
+      <div class="lp-body">${b.decisions.slice().reverse().map(brainLine).join('') || '<div class="explain">Nothing decided yet. Accounts record decisions here as they work.</div>'}</div></div>
+    <div class="panel list-panel" style="--i:2"><div class="lp-head">Notes <span class="c">left by accounts for each other</span></div>
+      <div class="lp-body">${b.notes.slice().reverse().map(brainLine).join('') || '<div class="explain">No notes yet.</div>'}</div></div>
+    <div class="panel list-panel" style="--i:3"><div class="lp-head">How the brain works</div>
+      <div class="explain">Before each reply, an account receives the project file, decisions, open tasks, notes, the list of notes, what the other accounts are doing right now, and recent activity.<br><br>
+      When it finishes, lines such as <code>BRAIN:DECISION</code>, <code>BRAIN:TASK</code>, <code>BRAIN:DONE</code>, <code>BRAIN:NOTE</code>, <code>BRAIN:FACT</code> and <code>BRAIN:PAGE</code> in its reply are saved here. Pages and <code>[[links]]</code> show up in the graph.<br><br>
+      Everything is plain Markdown, so you can open the folder as an Obsidian vault.</div></div>
+  </div>`;
   const add = $('#addTask');
-  if (add) {
-    const doAdd = async () => { const v = $('#newTask').value.trim(); if (v) { await call('brain:addTask', v); renderBrain(); } };
-    add.onclick = doAdd;
-    $('#newTask').onkeydown = (e) => { if (e.key === 'Enter') doAdd(); };
-    main().onclick = async (e) => { const c = e.target.closest('[data-task]'); if (c) { await call('brain:toggleTask', c.dataset.task); renderBrain(); } };
-  }
-  const bs = $('#bsave');
-  if (bs) {
-    $('#bfile').onchange = (e) => { S.brainFile = e.target.value; renderBrain(); };
-    bs.onclick = async () => { await call('brain:write', { name: S.brainFile, text: $('#btext').value }); toast('Saved. Accounts will see it on their next reply.'); };
-  }
+  const doAdd = async () => { const v = $('#newTask').value.trim(); if (v) { await call('brain:addTask', v); renderBrain(); } };
+  add.onclick = doAdd;
+  $('#newTask').onkeydown = (e) => { if (e.key === 'Enter') doAdd(); };
+  $('#bbody').onclick = async (e) => {
+    const c = e.target.closest('[data-task]');
+    if (c) { await call('brain:toggleTask', c.dataset.task); renderBrain(); return; }
+    const w = e.target.closest('[data-wiki]');
+    if (w) openNote(w.dataset.wiki);
+  };
+}
+
+// ---- activity tab ----
+function drawLogTab(b) {
+  $('#bbody').innerHTML = `<div class="panel">${b.activity.slice().reverse().map((l) => {
+    const m = /^(\S+) (\d\d:\d\d) \*\*(.+?)\*\* (.*)$/.exec(l);
+    const a = m && S.agents.find((x) => x.name === m[3]);
+    return m ? `<div class="feed-row"><time>${esc(m[2])}</time><span class="by"><i style="background:${a ? a.color : 'var(--faint)'}"></i>${esc(m[3])}</span><span class="what">${esc(m[4])}</span></div>` : `<div class="feed-row"><span></span><span></span><span class="what">${esc(l)}</span></div>`;
+  }).join('') || '<div class="explain">No activity yet.</div>'}</div>`;
+}
+
+// ---------- skills and tools ----------
+const ABIL_KIND = [['skill', 'Skills', 'sparkle'], ['command', 'Slash commands', 'slash'], ['workflow', 'Workflows', 'map'], ['agent', 'Subagents', 'accounts'], ['plugin', 'Plugins', 'plug'], ['mcp', 'MCP servers', 'plug'], ['memory', 'Memory files', 'book']];
+async function showAbilities(id) {
+  const a = cfgAgent(id);
+  if (!a) return;
+  modal(`<h2>${esc(a.name)} · skills and tools</h2><p class="sub">Loading…</p>`);
+  const r = await call('abilities:scan', { id, workspace: (S.thread && S.thread.workspace) || S.config.defaultWorkspace });
+  const items = r.items || [];
+  const groups = ABIL_KIND.map(([k, label, ic]) => {
+    const list = items.filter((x) => x.kind === k);
+    if (!list.length) return '';
+    return `<div class="ab-group"><div class="ab-h">${icon(ic, 14)}${label}<span class="c">${list.length}</span></div>
+      ${list.slice(0, 60).map((x) => `<div class="ab-item"><span class="nm">${k === 'command' || k === 'workflow' || k === 'skill' ? '/' : ''}${esc(x.name)}</span><span class="ds">${esc(x.desc || '')}</span><span class="src">${esc(x.source)}</span></div>`).join('')}</div>`;
+  }).join('');
+  modal(`<h2>${esc(a.name)} · skills and tools</h2>
+    <p class="sub">Everything the real ${esc(provLabel(a.provider))} app would load for this account. Type <code>/</code> in a chat to use skills and commands.
+    ${a.useDefaultLogin ? 'This account uses your main install directly.' : r.shared ? 'Shared from your main install, plus this account\'s own folder.' : 'Sharing from your main install is off for this account.'}</p>
+    <div class="ab-list">${groups || '<div class="explain">Nothing found yet. Skills, slash commands, subagents, plugins and MCP servers you add to the CLI show up here.</div>'}</div>
+    <div class="modal-actions"><button class="btn" id="abOk">Done</button></div>`, (m) => { $('#abOk', m).onclick = closeModal; });
 }
 
 // Slides the tab underline from the previous tab to the new one.
@@ -797,6 +1412,7 @@ function renderAccounts() {
         <td>${statusHtml(a.state)}</td>
         <td><div class="row-actions">
           <button class="btn sm ghost" data-check="${a.id}">Test</button>
+          ${a.provider !== 'custom' ? `<button class="btn sm ghost" data-abil="${a.id}" title="Skills, commands, MCP servers">${icon('sparkle', 13)}Skills</button>` : ''}
           ${a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
           <button class="icon-btn" data-edit="${a.id}" title="Edit">${icon('edit', 14)}</button>
           <button class="icon-btn" data-del="${a.id}" title="Remove">${icon('trash', 14)}</button></div></td></tr>`;
@@ -820,8 +1436,9 @@ function renderAccounts() {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.themePick) setTheme(b.dataset.themePick);
+    if (b.dataset.abil) showAbilities(b.dataset.abil);
     if (b.dataset.edit) editAgent(cfgAgent(b.dataset.edit));
-    if (b.dataset.del && confirm('Remove this account from Hivemind? Its sign-in folder stays on disk.')) {
+    if (b.dataset.del && await confirmBox('Remove this account?', 'Its sign-in folder stays on disk, so you can add it back later.', 'Remove')) {
       await call('agent:delete', b.dataset.del);
       S.config.agents = S.config.agents.filter((x) => x.id !== b.dataset.del);
     }
@@ -863,11 +1480,12 @@ function editAgent(a) {
         <div class="seg" id="f_seg"><span class="seg-ind"></span>
           <button data-v="safe">Read only</button><button data-v="auto_edit">Edit files</button><button data-v="full">Full access</button></div>
         <span class="help" id="f_seg_help"></span></div>
-      <label class="field">5-hour token budget<input id="f_l5" type="number" min="0" value="${(a.limits || {}).tokens5h || ''}" placeholder="Optional"><span class="help">Shows a usage bar on Overview.</span></label>
+      <label class="field">5-hour token budget<input id="f_l5" type="number" min="0" value="${(a.limits || {}).tokens5h || ''}" placeholder="Optional"><span class="help">Only used when the real plan limit cannot be read.</span></label>
       <label class="field">Weekly token budget<input id="f_lw" type="number" min="0" value="${(a.limits || {}).tokensWeek || ''}" placeholder="Optional"></label>
       <label class="field full">CLI location<input id="f_cli" value="${esc(a.cliPath || '')}" placeholder="Found automatically"></label>
       <label class="field full" id="f_extra_wrap">Arguments<input id="f_extra" value="${esc(a.extraArgs || '')}" placeholder="The prompt is sent on standard input"></label>
       <label class="check full"><input type="checkbox" id="f_default" ${a.useDefaultLogin ? 'checked' : ''}><span>Use the sign-in already on this PC<span class="help">For one account per type that you signed into before installing Hivemind.</span></span></label>
+      <label class="check full" id="f_share_wrap"><input type="checkbox" id="f_share" ${a.shareSetup !== false ? 'checked' : ''}><span>Use my skills, plugins and MCP servers<span class="help">Links the skills, slash commands, subagents, plugins, MCP servers and memory files from your main install into this account, so it works like the real app. Sign-ins are never shared.</span></span></label>
       <label class="check full" id="f_plain_wrap"><input type="checkbox" id="f_plain" ${a.plainOutput ? 'checked' : ''}><span>Plain text output<span class="help">Only for older Gemini CLI versions that fail with structured output.</span></span></label>
     </div>
     <div class="setup" id="f_note"></div>
@@ -887,12 +1505,14 @@ function editAgent(a) {
       const p = $('#f_provider', m).value;
       $('#f_extra_wrap', m).style.display = p === 'custom' ? '' : 'none';
       $('#f_plain_wrap', m).style.display = p === 'gemini' ? '' : 'none';
+      $('#f_share_wrap', m).style.display = p === 'custom' || $('#f_default', m).checked ? 'none' : '';
       if (isNew && !$('#f_name', m).dataset.touched) $('#f_name', m).value = `${provLabel(p).split(' ')[0]} ${count(p) + 1}`;
       if (isNew) $('#f_default', m).checked = p === 'antigravity' && count(p) === 0;
       $('#f_note', m).innerHTML = SETUP[p];
     };
     $('#f_name', m).oninput = (e) => (e.target.dataset.touched = 1);
     $('#f_provider', m).onchange = sync;
+    $('#f_default', m).onchange = sync;
     sync();
     if (!isNew) $('#f_name', m).dataset.touched = 1;
     $('#f_cancel', m).onclick = closeModal;
@@ -901,7 +1521,7 @@ function editAgent(a) {
         id: a.id, color: a.color,
         provider: $('#f_provider', m).value, name: $('#f_name', m).value, accountLabel: $('#f_label', m).value,
         model: $('#f_model', m).value, approval, cliPath: $('#f_cli', m).value,
-        extraArgs: $('#f_extra', m).value, useDefaultLogin: $('#f_default', m).checked, plainOutput: $('#f_plain', m).checked,
+        extraArgs: $('#f_extra', m).value, useDefaultLogin: $('#f_default', m).checked, plainOutput: $('#f_plain', m).checked, shareSetup: $('#f_share', m).checked,
         limits: { tokens5h: $('#f_l5', m).value, tokensWeek: $('#f_lw', m).value },
       });
       const i = S.config.agents.findIndex((x) => x.id === saved.id);
@@ -918,6 +1538,9 @@ const PAL = { items: [], sel: 0 };
 function paletteItems() {
   const items = [
     { g: 'Actions', ic: 'plus', t: 'New chat', k: `${MOD} N`, run: () => newChat() },
+    { g: 'Actions', ic: 'team', t: 'New team chat', hint: 'Several accounts on one task', k: `${MOD} ⇧ N`, run: () => newChat(null, true) },
+    { g: 'Actions', ic: 'note', t: 'New brain note', run: newNote },
+    { g: 'Actions', ic: 'refresh', t: 'Refresh plan limits', run: async () => { await call('usage:refresh'); toast('Plan limits updated.'); } },
     { g: 'Actions', ic: 'accounts', t: 'Add account', run: () => { go('accounts'); editAgent(); } },
     { g: 'Actions', ic: 'theme', t: 'Switch theme', run: toggleTheme },
     { g: 'Actions', ic: 'refresh', t: 'Check for updates', run: checkUpdates },
@@ -928,11 +1551,13 @@ function paletteItems() {
     { g: 'Go to', ic: 'accounts', t: 'Accounts', k: `${MOD} 4`, run: () => go('accounts') },
     ...S.agents.map((a) => ({ g: 'Chat with', ic: 'chat', t: a.name, hint: `${provLabel(a.provider)} · ${STATE_LABEL[a.state]}`, run: () => newChat(a.id) })),
     ...S.threads.map((t) => ({ g: 'Chats', ic: 'chat', t: t.title, hint: ago(t.updated), run: () => openThread(t.id) })),
+    ...(S.notes || []).map((f) => ({ g: 'Brain notes', ic: 'note', t: f.name, hint: f.folder || 'brain', run: () => openNote(f.path) })),
   ];
   return items;
 }
 function openPalette() {
   closeMenu();
+  hive.call('brain:list').then((l) => { if (Array.isArray(l)) { S.notes = l.slice(0, 200); if ($('#palBack').classList.contains('show')) { PAL.all = paletteItems(); drawPalette(); } } });
   PAL.all = paletteItems();
   PAL.sel = 0;
   $('#pal').innerHTML = `<div class="pal-in">${icon('search', 16)}<input id="palQ" placeholder="Search chats, accounts and commands" autocomplete="off" spellcheck="false"></div>
@@ -980,7 +1605,7 @@ document.addEventListener('keydown', (e) => {
   if (!mod || e.altKey) return;
   const k = e.key.toLowerCase();
   if (k === 'k' || k === 'p') { e.preventDefault(); $('#palBack').classList.contains('show') ? closePalette() : openPalette(); }
-  else if (k === 'n') { e.preventDefault(); newChat(); }
+  else if (k === 'n') { e.preventDefault(); newChat(null, e.shiftKey); }
   else if (['1', '2', '3', '4'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'accounts'][+k - 1]); }
 });
 
@@ -1012,7 +1637,19 @@ hive.on('push:threads', (threads) => {
   }
 });
 hive.on('push:terminal', pushTerm);
-hive.on('push:brain', () => { if (S.view === 'brain' && S.brainTab !== 'files') renderBrain(); });
+// Keep the graph in place on live updates; never clobber a note being edited.
+let brainTimer = null;
+hive.on('push:brain', () => {
+  if (S.view !== 'brain' || brainTimer) return;
+  brainTimer = setTimeout(async () => {
+    brainTimer = null;
+    if (S.view !== 'brain') return;
+    if (S.brainTab === 'graph' && graphCtl) {
+      S.brainGraph = await call('brain:graph');
+      graphCtl.setData(graphData(S.brainGraph));
+    } else if (S.brainTab === 'board' || S.brainTab === 'log') renderBrain();
+  }, 400);
+});
 hive.on('push:update', (u) => { S.update = u; renderFoot(); });
 window.addEventListener('resize', moveNavInd);
 

@@ -1,6 +1,6 @@
 // Counts tokens per agent from what each CLI reports at the end of a turn.
 // Plans reset on rolling windows, so we show the last 5 hours and the last 7 days.
-// These are local counts. The official remaining quota only comes from the CLI itself.
+// Local counts are a fallback. The real plan limits (planlimits.js) are stored in `plans`.
 
 const { readJson, writeJson } = require('./store');
 
@@ -13,6 +13,24 @@ class Usage {
     this.data = readJson(file, { runs: {}, limits: {} });
     this.data.runs = this.data.runs || {};
     this.data.limits = this.data.limits || {};
+    this.data.plans = this.data.plans || {};
+  }
+
+  // Real plan usage read from the provider. Keeps the last good windows if a read fails.
+  setPlan(agentId, plan) {
+    if (!plan) return;
+    const prev = this.data.plans[agentId];
+    if (plan.error && prev && prev.windows && prev.windows.length) {
+      this.data.plans[agentId] = { ...prev, error: plan.error, stale: true, checkedAt: plan.at };
+    } else this.data.plans[agentId] = { ...plan, stale: false, checkedAt: plan.at };
+    this.save();
+  }
+
+  // Worst window: the one closest to its limit.
+  planPeak(agentId) {
+    const p = this.data.plans[agentId];
+    if (!p || !p.windows || !p.windows.length) return null;
+    return p.windows.reduce((a, w) => (w.used > a.used ? w : a));
   }
 
   save() {
@@ -54,6 +72,7 @@ class Usage {
       d7: { ...d7, max: lim.tokensWeek || 0, pct: pct(d7.tokens, lim.tokensWeek) },
       windowResetsAt: oldest5h ? oldest5h.t + H5 : null,
       limit: this.data.limits[agent.id] || null,
+      plan: this.data.plans[agent.id] || null,
     };
   }
 }

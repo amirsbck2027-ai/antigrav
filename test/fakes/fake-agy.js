@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 // Mimics `agy --input-format stream-json --output-format stream-json`.
 const args = process.argv.slice(2);
+if (args[0] === 'usage') {
+  // Shape is a guess at `agy usage --json`; the parser is shape-agnostic.
+  process.stdout.write(JSON.stringify({ quotas: [
+    { modelGroup: 'Gemini Pro', limits: [{ window: '5-hour', remainingFraction: 0.58, resetTime: new Date(Date.now() + 2.3 * 3600e3).toISOString() }, { window: 'Weekly', remainingFraction: 0.81, resetTime: new Date(Date.now() + 4 * 86400e3).toISOString() }] },
+  ] }) + '\n');
+  process.exit(0);
+}
 let buf = '';
 let delay = 0;
 const slow = +process.env.FAKE_SLOW || 0;

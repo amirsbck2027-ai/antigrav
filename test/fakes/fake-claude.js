@@ -5,6 +5,28 @@ process.stdin.on('data', (d) => (input += d));
 process.stdin.on('end', () => {
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const resumed = process.argv.includes('--resume');
+  const team = /TEAM MODE: YOU ARE THE LEAD/.test(input) ? 'plan' : /FINAL REVIEW/.test(input) ? 'review' : /YOUR TASK #(\d+)/.exec(input);
+  if (team) {
+    out({ type: 'system', subtype: 'init', session_id: 'sess-team', model: 'fake-model' });
+    let text;
+    if (team === 'plan') {
+      const mode = process.argv[process.argv.indexOf('--permission-mode') + 1];
+      text = `Plan (mode=${mode}). Codex builds, I test.\n\n\`\`\`hivemind-plan\n` + JSON.stringify({ tasks: [
+        { id: '1', agent: 'Codex #1', title: 'Build API', details: 'make api.js', after: [] },
+        { id: '2', agent: 'Claude #1', title: 'Write docs', details: 'docs', after: [] },
+        { id: '3', agent: 'claude #1', title: 'Test API', details: 'test api.js', after: ['1'] },
+      ] }) + '\n\`\`\`';
+    } else if (team === 'review') text = `All good. sawResults=${input.includes('Codex here.')}`;
+    else text = `Task ${team[1]} done. sawDeps=${input.includes('Results of the tasks you waited for')}`;
+    const slow = +process.env.FAKE_SLOW || 0;
+    setTimeout(() => out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tt1', name: 'Read', input: { file_path: 'src/app.js' } }] } }), slow);
+    setTimeout(() => {
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tt1', content: 'ok' }] } });
+      out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+      out({ type: 'result', session_id: 'sess-team', is_error: false, usage: { input_tokens: 10, output_tokens: 5 } });
+    }, slow * 3);
+    return;
+  }
   out({ type: 'system', subtype: 'init', session_id: 'sess-123', model: 'fake-model' });
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'echo hi' } }] } });
   out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'hi' }] } });

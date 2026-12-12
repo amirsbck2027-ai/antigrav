@@ -9,7 +9,7 @@
       .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
       .replace(/(^|[\s(])_([^_]+)_(?=[\s).,]|$)/g, '$1<em>$2</em>')
       .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank">$1</a>')
-      .replace(/\[\[([^\]]+)\]\]/g, '<span class="wikilink">$1</span>');
+      .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, label) => `<a class="wikilink" data-wiki="${t.trim()}">${label || t}</a>`);
   }
 
   function md(src) {

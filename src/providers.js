@@ -38,7 +38,7 @@ const claude = {
   profileEnv(agent, profileDir) {
     return agent.useDefaultLogin ? {} : { CLAUDE_CONFIG_DIR: profileDir };
   },
-  buildArgs(agent, { resumeId }) {
+  buildArgs(agent, { resumeId } = {}) {
     const mode = { safe: 'default', auto_edit: 'acceptEdits', full: 'bypassPermissions' }[agent.approval] || 'acceptEdits';
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mode];
     if (agent.model) args.push('--model', agent.model);
@@ -101,6 +101,9 @@ const claude = {
     }
     return ev;
   },
+  models: ['opus', 'sonnet', 'haiku'],
+  efforts: ['high'],
+  strengths: 'careful multi-file coding, refactors, architecture and code review',
   loginCommand: 'claude',
   loginHint: 'In the window that opens, type /login and finish sign-in in the browser. Then close it.',
   usageCommand: 'claude',
@@ -116,12 +119,14 @@ const codex = {
   profileEnv(agent, profileDir) {
     return agent.useDefaultLogin ? {} : { CODEX_HOME: profileDir };
   },
-  buildArgs(agent) {
+  buildArgs(agent, { effort, images = [] } = {}) {
     const args = ['exec', '--json', '--skip-git-repo-check'];
     if (agent.approval === 'safe') args.push('--sandbox', 'read-only');
     else if (agent.approval === 'full') args.push('--dangerously-bypass-approvals-and-sandbox');
     else args.push('--full-auto');
     if (agent.model) args.push('-m', agent.model);
+    if (effort && /^(minimal|low|medium|high|xhigh)$/.test(effort)) args.push('-c', `model_reasoning_effort="${effort}"`);
+    for (const img of images) args.push('-i', img);
     args.push('-'); // read prompt from stdin
     return args;
   },
@@ -187,6 +192,9 @@ const codex = {
     }
     return ev;
   },
+  models: [],
+  efforts: ['low', 'medium', 'high', 'xhigh'],
+  strengths: 'fast implementation, tests, scripts and debugging',
   loginCommand: 'codex login',
   loginHint: 'Finish ChatGPT sign-in in the browser that opens. Then close the window.',
   usageCommand: 'codex',
@@ -217,7 +225,7 @@ const antigravity = {
     const p = require('path').join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe');
     return require('fs').existsSync(p) ? p : cli;
   },
-  buildArgs(agent, { resumeId }) {
+  buildArgs(agent, { resumeId } = {}) {
     const args = ['--input-format', 'stream-json', '--output-format', 'stream-json'];
     if (agent.approval === 'full') args.push('--dangerously-skip-permissions');
     else args.push('--mode', agent.approval === 'safe' ? 'plan' : 'accept-edits');
@@ -270,6 +278,9 @@ const antigravity = {
     }
     return ev;
   },
+  models: [],
+  efforts: [],
+  strengths: 'Gemini models with a very large context, UI and web work, research',
   loginCommand: 'agy',
   loginHint: 'Pick Google sign-in and finish in the browser. Then type /quit.',
   usageCommand: 'agy usage',
@@ -332,6 +343,9 @@ const gemini = {
     }
     return ev;
   },
+  models: [],
+  efforts: [],
+  strengths: 'large context reading and summaries',
   loginCommand: 'gemini',
   loginHint: 'Pick "Login with Google" and finish in the browser. Then type /quit.',
   usageCommand: 'gemini',
@@ -351,6 +365,9 @@ const custom = {
     return (agent.extraArgs || '').split(/\s+/).filter(Boolean);
   },
   parseLine() { return []; },
+  models: [],
+  efforts: [],
+  strengths: 'general help',
   loginCommand: '',
   loginHint: '',
   usageCommand: '',

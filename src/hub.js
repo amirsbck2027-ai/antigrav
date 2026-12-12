@@ -5,6 +5,10 @@ const path = require('path');
 const EventEmitter = require('events');
 const { getProvider, LIMIT_RE, short, cleanOutput, friendlyError } = require('./providers');
 const { readJson, writeJson, uid } = require('./store');
+const { syncShared, scan, expandSlash } = require('./abilities');
+const { Team } = require('./team');
+
+const IMG_RE = /\.(png|jpe?g|gif|webp|bmp)$/i;
 
 const IS_WIN = process.platform === 'win32';
 const MAX_OUT = 20000;
@@ -36,8 +40,18 @@ class Hub extends EventEmitter {
     this.threads = readJson(this.threadsFile, []);
     this.live = {}; // agentId -> { state, task, threadId, startedAt, lastLine, touched, child, msg }
     this.terminal = []; // shared terminal feed for every agent
+    this.waiters = new Map(); // msgId -> resolve, for code that awaits a run
+    this.team = new Team(this);
     // Anything left "running" from a crash is not running now.
-    for (const t of this.threads) for (const m of t.messages) if (m.status === 'running') m.status = 'error', m.error = 'App closed during run';
+    for (const t of this.threads) {
+      for (const m of t.messages) {
+        if (m.status === 'running') m.status = 'error', m.error = 'App closed during run';
+        if (m.role === 'team' && !['done', 'error', 'stopped'].includes(m.status)) {
+          m.status = 'stopped';
+          for (const x of m.tasks || []) if (x.status === 'running' || x.status === 'pending') x.status = 'stopped';
+        }
+      }
+    }
   }
 
   // ---------- threads ----------
@@ -75,6 +89,7 @@ class Hub extends EventEmitter {
   }
 
   deleteThread(id) {
+    this.team.stop(id);
     for (const [aid, l] of Object.entries(this.live)) if (l.threadId === id && l.child) this.stop(aid);
     this.threads = this.threads.filter((t) => t.id !== id);
     this.saveThreads();
@@ -95,6 +110,8 @@ class Hub extends EventEmitter {
       const u = this.usage.summary(a);
       let state = l.state || 'idle';
       if (state === 'idle' && u.limit && u.limit.status === 'rejected') state = 'limited';
+      const peak = this.usage.planPeak(a.id);
+      if (state === 'idle' && peak && peak.used >= 100 && (!peak.resetsAt || peak.resetsAt > Date.now())) state = 'limited';
       return {
         id: a.id, name: a.name, provider: a.provider, accountLabel: a.accountLabel, color: a.color,
         state, task: l.task || '', threadId: l.threadId || null, startedAt: l.startedAt || null,
@@ -127,7 +144,7 @@ class Hub extends EventEmitter {
       });
   }
 
-  buildPrompt(agent, thread, userText, resumeId) {
+  buildPrompt(agent, thread, userText, resumeId, attachments) {
     const parts = [this.brain.context({ agent, others: this.othersWorking(agent.id) })];
     const prior = thread.messages.slice(0, -1); // all but the new user message
     let history;
@@ -142,6 +159,10 @@ class Hub extends EventEmitter {
     if (history.length) {
       parts.push('', resumeId ? '=== WHAT OTHER AGENTS SAID IN THIS CHAT SINCE YOUR LAST TURN ===' : '=== CONVERSATION SO FAR (handed over to you) ===');
       for (const m of history) {
+        if (m.role === 'team') {
+          parts.push(`TEAM PLAN (lead ${m.leadName}): ${m.tasks.map((x) => `#${x.id} [${x.agentName}] ${x.title} (${x.status})`).join('; ')}`);
+          continue;
+        }
         const who = m.role === 'user' ? 'USER' : `ASSISTANT (${m.agentName})`;
         let body = m.text || '';
         if (m.steps && m.steps.length) {
@@ -151,47 +172,88 @@ class Hub extends EventEmitter {
         parts.push(`${who}: ${clip(body, 2500)}`);
       }
     }
-    parts.push('', '=== USER REQUEST ===', userText);
+    parts.push('', this.userBlock(userText, attachments));
     return parts.join('\n');
   }
 
-  send({ threadId, agentId, text }) {
+  // Text sent to the CLI for one chat turn: brain, chat history, files, request.
+  userBlock(text, attachments) {
+    const parts = [];
+    if (attachments && attachments.length) {
+      parts.push('=== ATTACHED FILES (open and use them) ===', ...attachments.map((f) => `- ${f}`), '');
+    }
+    parts.push('=== USER REQUEST ===', text);
+    return parts.join('\n');
+  }
+
+  prepare(agent, thread, text) {
+    const profileDir = path.join(this.dataDir, 'profiles', agent.id);
+    fs.mkdirSync(profileDir, { recursive: true });
+    syncShared(agent, profileDir);
+    if (!String(text).startsWith('/')) return { text, label: null };
+    const x = expandSlash(agent, text, scan(agent, profileDir, thread.workspace).items);
+    return x || { text, label: null };
+  }
+
+  send({ threadId, agentId, text, attachments = [], model, effort }) {
     const cfg = this.getConfig();
     const agent = cfg.agents.find((a) => a.id === agentId);
     if (!agent) throw new Error('Pick an agent first.');
     const thread = this.thread(threadId);
     if (!thread) throw new Error('Chat not found.');
-    if (this.live[agentId] && this.live[agentId].state === 'working') {
-      throw new Error(`${agent.name} is busy. Wait, stop it, or pick another agent.`);
-    }
+    if (this.busy(agentId)) throw new Error(`${agent.name} is busy. Wait, stop it, or pick another agent.`);
     const provider = getProvider(agent.provider);
+    const files = (attachments || []).filter((f) => typeof f === 'string' && fs.existsSync(f));
 
-    const userMsg = { id: uid('m_'), role: 'user', text, t: Date.now(), to: agentId, toName: agent.name };
+    const userMsg = { id: uid('m_'), role: 'user', text, t: Date.now(), to: agentId, toName: agent.name, attachments: files };
     thread.messages.push(userMsg);
     if (thread.title === 'New chat') thread.title = short(text.replace(/\s+/g, ' '), 48);
     const prevAgent = thread.agentId;
     thread.agentId = agentId;
     thread.updated = Date.now();
 
-    const msg = {
-      id: uid('m_'), role: 'assistant', agentId, agentName: agent.name, color: agent.color, provider: agent.provider,
-      t: Date.now(), text: '', thinking: '', steps: [], brain: [], status: 'running', error: '',
+    const msg = this.newAssistant(agent, {
       handover: prevAgent && prevAgent !== agentId ? (cfg.agents.find((a) => a.id === prevAgent) || {}).name || 'another agent' : null,
-    };
+    });
     thread.messages.push(msg);
     this.saveThreads();
     this.emit('thread', thread);
 
+    const x = this.prepare(agent, thread, text);
+    if (x.label) userMsg.command = x.label;
     const resumeId = provider.supportsResume ? thread.sessions[agentId] : null;
-    const prompt = this.buildPrompt(agent, thread, text, resumeId);
-    const args = provider.buildArgs(agent, { resumeId });
+    const prompt = this.buildPrompt(agent, thread, x.text, resumeId, files);
+    this.startRun(agent, thread, msg, prompt, { resumeId, model, effort, images: files.filter((f) => IMG_RE.test(f)), task: text });
+    return { ok: true, msgId: msg.id };
+  }
+
+  newAssistant(agent, extra = {}) {
+    return {
+      id: uid('m_'), role: 'assistant', agentId: agent.id, agentName: agent.name, color: agent.color, provider: agent.provider,
+      t: Date.now(), text: '', thinking: '', steps: [], brain: [], status: 'running', error: '', ...extra,
+    };
+  }
+
+  busy(agentId) {
+    return !!(this.live[agentId] && this.live[agentId].state === 'working');
+  }
+
+  // Runs one CLI turn. Resolves with the finished message.
+  startRun(agent, thread, msg, prompt, opts = {}) {
+    const provider = getProvider(agent.provider);
+    const done = new Promise((resolve) => this.waiters.set(msg.id, resolve));
+    const threadId = thread.id;
+    const run = { ...agent, model: opts.model || agent.model, approval: opts.approval || agent.approval };
+    if (opts.effort && agent.provider === 'claude' && opts.effort === 'high') prompt += '\n\nultrathink';
+    const args = provider.buildArgs(run, { resumeId: opts.resumeId, effort: opts.effort, images: opts.images || [] });
     const profileDir = path.join(this.dataDir, 'profiles', agent.id);
     fs.mkdirSync(profileDir, { recursive: true });
     const env = { ...process.env, ...provider.profileEnv(agent, profileDir), HIVEMIND_AGENT: agent.name };
     const cli = provider.resolveCli ? provider.resolveCli(agent.cliPath || provider.defaultCli) : (agent.cliPath || provider.defaultCli);
     const cwd = thread.workspace && fs.existsSync(thread.workspace) ? thread.workspace : require('os').homedir();
+    const text = opts.task || msg.taskTitle || '';
 
-    const live = (this.live[agentId] = {
+    const live = (this.live[agent.id] = {
       state: 'working', task: short(text, 200), threadId, startedAt: Date.now(), lastLine: 'starting…', touched: [], msg,
       usage: { input: 0, output: 0, cost: 0 }, gotDone: false, stderr: '', raw: '',
     });
@@ -204,7 +266,8 @@ class Hub extends EventEmitter {
     try {
       child = spawn(IS_WIN ? quoteCmd(cli) : cli, args, { cwd, env, shell: IS_WIN, windowsHide: true });
     } catch (e) {
-      return this.finish(agent, thread, msg, `Could not start "${cli}": ${e.message}`);
+      this.finish(agent, thread, msg, `Could not start "${cli}": ${e.message}`);
+      return done;
     }
     live.child = child;
 
@@ -266,7 +329,7 @@ class Hub extends EventEmitter {
       child.stdin.write(payload);
       live.endInput = () => { try { child.stdin.end(); } catch {} };
     } else child.stdin.end(payload);
-    return { ok: true, msgId: msg.id };
+    return done;
   }
 
   onLine(agent, provider, line, handle, live) {
@@ -387,6 +450,9 @@ class Hub extends EventEmitter {
     this.emit('thread', thread);
     if (applied.length) this.emit('brain');
     this.pushStatus();
+    this.emit('finished', agent.id);
+    const w = this.waiters.get(msg.id);
+    if (w) { this.waiters.delete(msg.id); w(msg); }
   }
 
   stop(agentId) {
@@ -398,6 +464,7 @@ class Hub extends EventEmitter {
   }
 
   stopAll() {
+    this.team.stopAll();
     for (const id of Object.keys(this.live)) this.stop(id);
   }
 }

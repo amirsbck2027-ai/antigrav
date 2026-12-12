@@ -10,7 +10,16 @@
 const fs = require('fs');
 const path = require('path');
 
-const MARKER_RE = /^\s*BRAIN:(DECISION|NOTE|TASK|DONE|FACT)\b[:\s]*(.+?)\s*$/gim;
+const MARKER_RE = /^\s*BRAIN:(DECISION|NOTE|TASK|DONE|FACT|PAGE)\b[:\s]*(.+?)\s*$/gim;
+const LINK_RE = /\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/g;
+const MDLINK_RE = /\]\(([^)\s]+\.md)\)/g;
+const SKIP_DIRS = new Set(['.obsidian', '.git', 'node_modules', '.trash']);
+
+// "Login flow" -> "Login flow.md", keeps it a plain, safe file name.
+function pageFile(title) {
+  const clean = String(title).replace(/[\\/:*?"<>|#^[\]]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  return clean ? `pages/${clean}.md` : null;
+}
 
 function stamp(d = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
@@ -54,9 +63,82 @@ class Brain {
     }
   }
 
+  // Any .md path inside the brain folder, sub folders allowed.
+  safeName(name) {
+    const n = String(name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!/\.md$/i.test(n) || n.split('/').some((p) => p === '..' || p === '' || p.startsWith('.'))) throw new Error('bad brain file name');
+    return n;
+  }
+
   write(name, text) {
-    if (!/^[\w.-]+\.md$/.test(name)) throw new Error('bad brain file name');
-    fs.writeFileSync(this.file(name), text);
+    const n = this.safeName(name);
+    fs.mkdirSync(path.dirname(this.file(n)), { recursive: true });
+    fs.writeFileSync(this.file(n), text);
+  }
+
+  // Every note in the vault, newest first.
+  list() {
+    const out = [];
+    const walk = (rel, depth) => {
+      let ents = [];
+      try { ents = fs.readdirSync(path.join(this.dir, rel), { withFileTypes: true }); } catch { return; }
+      for (const e of ents) {
+        if (out.length >= 800) return;
+        const r = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.name.startsWith('.') && depth < 5) walk(r, depth + 1); } else if (/\.md$/i.test(e.name)) {
+          let st;
+          try { st = fs.statSync(path.join(this.dir, r)); } catch { continue; }
+          out.push({ path: r, name: e.name.replace(/\.md$/i, ''), folder: rel, size: st.size, mtime: st.mtimeMs });
+        }
+      }
+    };
+    walk('', 0);
+    return out.sort((a, b) => b.mtime - a.mtime);
+  }
+
+  // Notes, [[links]] between them, missing notes they point at, and which agents wrote where.
+  graph(agentNames = []) {
+    const files = this.list();
+    const byName = new Map();
+    for (const f of files) {
+      const k = f.name.toLowerCase();
+      if (!byName.has(k) || f.folder === '') byName.set(k, f.path);
+      byName.set(f.path.toLowerCase().replace(/\.md$/, ''), f.path);
+    }
+    const nodes = files.map((f) => ({ id: f.path, name: f.name, folder: f.folder, size: f.size, mtime: f.mtime, type: 'note' }));
+    const links = [];
+    const ghosts = new Map();
+    const seen = new Set();
+    const mentions = [];
+    const agentRes = agentNames.map((n) => ({ n, re: new RegExp(`(\\*\\*|\\()${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\*\\*|\\))`) }));
+    for (const f of files) {
+      if (f.size > 1024 * 1024) continue;
+      const text = this.read(f.path);
+      const add = (target) => {
+        const t = target.trim().replace(/\.md$/i, '').replace(/^\.\//, '');
+        if (!t) return;
+        let to = byName.get(t.toLowerCase()) || byName.get(path.posix.join(f.folder, t).toLowerCase());
+        if (!to) {
+          to = `ghost:${t.toLowerCase()}`;
+          if (!ghosts.has(to)) ghosts.set(to, { id: to, name: t.split('/').pop(), folder: '', type: 'ghost' });
+        }
+        const key = `${f.path}>${to}`;
+        if (to !== f.path && !seen.has(key)) { seen.add(key); links.push({ source: f.path, target: to }); }
+      };
+      for (const m of text.matchAll(LINK_RE)) add(m[1]);
+      for (const m of text.matchAll(MDLINK_RE)) if (!/^https?:/.test(m[1])) add(decodeURIComponent(m[1]));
+      for (const a of agentRes) if (a.re.test(text)) mentions.push({ agent: a.n, note: f.path });
+    }
+    return { nodes: [...nodes, ...ghosts.values()], links, mentions };
+  }
+
+  // A page agents or the user made. Appends if it exists.
+  addPage(title, text, by) {
+    const f = pageFile(title);
+    if (!f) return null;
+    if (!fs.existsSync(this.file(f))) this.write(f, `# ${title.trim()}\n\nPart of [[project]].\n\n`);
+    this.append(f, `- ${text}  _(${by}, ${stamp()})_`);
+    return f;
   }
 
   append(name, line) {
@@ -66,7 +148,7 @@ class Brain {
   log(agentName, text) {
     const f = path.join('activity', day() + '.md');
     const full = this.file(f);
-    if (!fs.existsSync(full)) fs.writeFileSync(full, `# Activity ${day()}\n\n`);
+    if (!fs.existsSync(full)) fs.writeFileSync(full, `# Activity ${day()}\n\nDaily log for [[tasks]], [[decisions]] and [[notes]].\n\n`);
     const clean = String(text).replace(/\s+/g, ' ').trim().slice(0, 300);
     fs.appendFileSync(full, `- ${stamp().slice(11)} **${agentName}** ${clean}\n`);
   }
@@ -128,6 +210,11 @@ class Brain {
       else if (kind === 'FACT') this.append('project.md', `- ${body}  _(${agentName})_`);
       else if (kind === 'TASK') body = this.addTask(body, agentName) + ' ' + body;
       else if (kind === 'DONE') this.completeTask(body, agentName);
+      else if (kind === 'PAGE') {
+        const m = /^(.+?)\s*(?:\||::| - )\s*([\s\S]+)$/.exec(body);
+        const f = m ? this.addPage(m[1], m[2], agentName) : null;
+        if (f) body = `[[${f.replace(/^pages\//, '').replace(/\.md$/, '')}]] ${m[2]}`;
+      }
       applied.push({ kind, text: body });
       this.log(agentName, `${kind.toLowerCase()}: ${body}`);
       return '';
@@ -146,6 +233,7 @@ class Brain {
     const tasks = this.openTasks().slice(0, 30);
     const notes = this.lastLines('notes.md', 15);
     const activity = this.recentActivity(25);
+    const pages = this.list().filter((f) => !f.folder.startsWith('activity')).slice(0, 60).map((f) => f.path.replace(/\.md$/, ''));
     const live = others.length
       ? others.map((o) => `- ${o.name} (${o.provider}) is WORKING in ${o.workspace || '?'} on: "${o.task}"` +
           (o.touched && o.touched.length ? `; files touched: ${o.touched.slice(-8).join(', ')}` : '')).join('\n')
@@ -177,6 +265,9 @@ class Brain {
       '--- RECENT ACTIVITY ---',
       activity.join('\n') || '(none)',
       '',
+      '--- NOTES IN THE BRAIN (read any that matter) ---',
+      pages.join(', ') || '(none)',
+      '',
       '--- HOW TO WRITE TO THE BRAIN ---',
       'At the very end of your reply, add plain lines (not inside code blocks) for anything other agents must know:',
       'BRAIN:DECISION <a choice that others must follow>',
@@ -184,6 +275,8 @@ class Brain {
       'BRAIN:DONE <task id like T4>',
       'BRAIN:NOTE <useful info for other agents>',
       'BRAIN:FACT <a lasting fact about the project>',
+      'BRAIN:PAGE <Page title> | <knowledge for a topic page, e.g. how auth works>',
+      'Link related ideas with [[Page title]] so the brain stays connected.',
       'Only write what matters. Skip these lines if nothing new.',
       '=== END BRAIN ===',
     ].join('\n');

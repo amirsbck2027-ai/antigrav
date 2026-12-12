@@ -8,6 +8,10 @@ const { Brain } = require('../src/brain');
 const { Usage } = require('../src/usage');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-'));
+// Keep the real home folder out of it: abilities.js links skills from ~/.claude etc.
+process.env.HOME = process.env.USERPROFILE = path.join(dir, 'home');
+delete process.env.CLAUDE_CONFIG_DIR;
+delete process.env.CODEX_HOME;
 // On Windows, npm CLIs are .cmd shims (claude.cmd, codex.cmd). Make the fakes look the same.
 const fake = (n) => {
   const js = path.join(__dirname, 'fakes', `fake-${n}.js`);
@@ -114,5 +118,84 @@ function run(threadId, agentId, text) {
   assert.strictEqual(a1.usage.limit.status, 'allowed_warning');
   assert.ok(brain.recentActivity(50).length >= 8);
   assert.ok(hub.terminal.some((e) => e.type === 'command' && e.text === 'echo hi'));
+  // ---- team mode ----
+  const tt = hub.newThread({});
+  const teamDone = new Promise((resolve) => {
+    const on = ({ msg }) => { if (msg.role === 'team' && ['done', 'error', 'stopped'].includes(msg.status)) { hub.off('msg', on); resolve(msg); } };
+    hub.on('msg', on);
+  });
+  const order = [];
+  hub.on('msg', ({ msg }) => { if (msg.team && msg.status !== 'running' && !order.includes(msg.id)) order.push(msg.id); });
+  hub.team.start({ threadId: tt.id, agentIds: ['a1', 'a2'], leadId: 'a1', text: 'make an api' });
+  const tm = await teamDone;
+  assert.strictEqual(tm.status, 'done', JSON.stringify(tm));
+  assert.strictEqual(tm.tasks.length, 3);
+  assert.deepStrictEqual(tm.tasks.map((x) => x.agentId), ['a2', 'a1', 'a1']);
+  assert.ok(tm.tasks.every((x) => x.status === 'done'), JSON.stringify(tm.tasks));
+  assert.ok(tm.summary.includes('sawResults=true'), tm.summary);
+  const tmsgs = hub.thread(tt.id).messages;
+  const plan = tmsgs.find((m) => m.team && m.team.phase === 'plan');
+  assert.ok(plan.text.startsWith('Plan (mode=default)'), 'lead plans read-only: ' + plan.text);
+  assert.ok(!plan.text.includes('hivemind-plan'), 'plan block stripped');
+  const t3 = tmsgs.find((m) => m.team && m.team.taskId === '3');
+  assert.ok(t3.text.includes('sawDeps=true'), 'task 3 got task 1 result');
+  assert.ok(tmsgs.indexOf(t3) > tmsgs.indexOf(tmsgs.find((m) => m.team && m.team.taskId === '1')), 'task 3 waited for task 1');
+  assert.ok(brain.read(tm.note).includes('(Codex #1)'), 'team note written');
+  assert.ok(/- \[x\] T\d+ \[Team\] Build API/.test(brain.read('tasks.md')), 'team tasks in brain');
+  const g = brain.graph(config.agents.map((a) => a.name));
+  assert.ok(g.links.some((l) => l.source === tm.note && l.target === 'project.md'), 'team note linked');
+  assert.ok(g.mentions.some((m) => m.agent === 'Codex #1' && m.note === tm.note));
+  assert.throws(() => hub.team.start({ threadId: tt.id, agentIds: ['a1'], text: 'x' }), /two accounts/);
+
+  // ---- slash commands and shared skills ----
+  const mainClaude = path.join(dir, 'home', '.claude');
+  fs.mkdirSync(path.join(mainClaude, 'commands'), { recursive: true });
+  fs.mkdirSync(path.join(mainClaude, 'skills', 'pdf'), { recursive: true });
+  fs.writeFileSync(path.join(mainClaude, 'commands', 'shout.md'), '---\ndescription: Shout it\n---\nSay $ARGUMENTS loudly');
+  fs.writeFileSync(path.join(mainClaude, 'skills', 'pdf', 'SKILL.md'), '---\nname: pdf\ndescription: Work with PDFs\n---\nbody');
+  fs.writeFileSync(path.join(mainClaude, 'CLAUDE.md'), 'be nice');
+  const ab = require('../src/abilities');
+  const prof = path.join(dir, 'profiles', 'a1');
+  const shared = ab.syncShared(config.agents[0], prof);
+  assert.ok(shared.includes('skills') && shared.includes('commands') && shared.includes('CLAUDE.md'), shared.join());
+  assert.ok(fs.existsSync(path.join(prof, 'skills', 'pdf', 'SKILL.md')), 'skills linked');
+  const items = ab.scan(config.agents[0], prof, dir).items;
+  assert.ok(items.some((i) => i.kind === 'skill' && i.name === 'pdf' && i.desc === 'Work with PDFs'));
+  assert.ok(items.some((i) => i.kind === 'command' && i.name === 'shout'));
+  const ms = await run(t.id, 'a1', '/shout hello');
+  assert.strictEqual(ms.status, 'done', ms.error);
+  const um = hub.thread(t.id).messages.find((m) => m.role === 'user' && m.command === '/shout');
+  assert.ok(um, 'slash command recognised');
+  assert.strictEqual(ab.expandSlash(config.agents[1], '/pdf x', items).text, 'Use $pdf for this.\n\nx');
+  const toml1 = path.join(dir, 'm.toml');
+  const toml2 = path.join(dir, 'o.toml');
+  fs.writeFileSync(toml1, 'model = "x"\n[mcp_servers.docs]\ncommand = "npx"\n[mcp_servers.docs.env]\nA = "1"\n[other]\nb = 1\n');
+  fs.writeFileSync(toml2, '[mcp_servers.mine]\ncommand = "y"\n');
+  ab.mergeCodexToml(toml1, toml2);
+  const merged = fs.readFileSync(toml2, 'utf8');
+  assert.ok(merged.includes('[mcp_servers.docs]') && merged.includes('[mcp_servers.docs.env]') && !merged.includes('[other]'), merged);
+
+  // ---- plan limit parsers ----
+  const pl = require('../src/planlimits');
+  const c = pl.parseClaude({ five_hour: { utilization: 42, resets_at: '2030-01-01T00:00:00Z' }, seven_day: { utilization: 7.5, resets_at: null }, seven_day_opus: null });
+  assert.deepStrictEqual(c.windows.map((w) => [w.id, w.used]), [['5h', 42], ['week', 7.5]]);
+  const x = pl.parseCodex({ plan_type: 'plus', rate_limit: { primary_window: { used_percent: 61, limit_window_seconds: 604800, reset_at: 1900000000 }, secondary_window: { used_percent: 12, limit_window_seconds: 18000, reset_after_seconds: 60 } } });
+  assert.deepStrictEqual(x.windows.map((w) => [w.id, w.used]), [['5h', 12], ['week', 61]]);
+  assert.strictEqual(x.plan, 'plus');
+  const sess = path.join(dir, 'codexhome', 'sessions', '2026', '12', '12');
+  fs.mkdirSync(sess, { recursive: true });
+  fs.writeFileSync(path.join(sess, 'rollout-1.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: { primary: { used_percent: 33, window_minutes: 300, resets_in_seconds: 100 }, secondary: { used_percent: 5, window_minutes: 10080 } } } }) + '\n');
+  const lg = pl.codexFromLogs(path.join(dir, 'codexhome'));
+  assert.deepStrictEqual(lg.windows.map((w) => [w.id, w.used]), [['5h', 33], ['week', 5]]);
+  const ag1 = pl.parseAgy({ quotas: [{ modelGroup: 'Gemini Pro', limits: [{ window: '5-hour', remainingFraction: 0.25, resetTime: '2030-01-01T00:00:00Z' }] }, { name: 'Claude', usedPercent: 90 }] });
+  assert.deepStrictEqual(ag1.windows.map((w) => [w.label, w.used]), [['Gemini Pro · 5-hour', 75], ['Claude', 90]]);
+  const ag2 = pl.parseAgyText('Model         Limit    Left\nGemini Pro    weekly   40% left   resets Fri\n');
+  assert.strictEqual(ag2.windows[0].used, 60);
+  usage.setPlan('a1', { windows: [{ id: '5h', label: '5-hour limit', used: 100, resetsAt: Date.now() + 1e6 }], at: Date.now() });
+  assert.strictEqual(hub.agentStatus().find((a) => a.id === 'a1').state, 'limited', 'real plan limit marks account');
+  usage.setPlan('a1', { error: 'x', at: Date.now() });
+  assert.strictEqual(usage.data.plans.a1.windows.length, 1, 'keeps last good numbers on error');
+  assert.ok(usage.data.plans.a1.stale);
+
   console.log('hub tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
