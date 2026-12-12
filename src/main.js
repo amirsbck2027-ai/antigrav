@@ -456,6 +456,7 @@ app.whenReady().then(() => {
     getWin: () => win,
     onPrompt: (id) => { const a = config.agents.find((x) => x.id === id); if (a) { usage.notePrompt(a); hub.pushStatus(); } },
     onSignedIn: (id) => { send('push:web', { id, signedIn: true }); hub.pushStatus(); },
+    onRejected: (id) => send('push:web', { id, rejected: true }),
   });
   hub.web = web;
   // Open the web chats in the background, so the first message is quick and sign-in state shows.

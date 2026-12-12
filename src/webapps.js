@@ -111,7 +111,8 @@ function chromeUA(ua) {
 }
 
 class WebApps {
-  constructor({ getWin, onPrompt, onSignedIn } = {}) {
+  constructor({ getWin, onPrompt, onSignedIn, onRejected } = {}) {
+    this.onRejected = onRejected || (() => {});
     this.getWin = getWin || (() => null);
     this.onPrompt = onPrompt || (() => {});
     this.onSignedIn = onSignedIn || (() => {});
@@ -144,6 +145,15 @@ class WebApps {
       }
       if (/^https?:/.test(url)) shell.openExternal(url);
       return { action: 'deny' };
+    });
+    // Google refuses sign-in inside apps on purpose ("This browser or app may not be secure").
+    // When that page shows, close the window and explain the other ways in.
+    wc.on('did-navigate', (e, url) => {
+      if (!/accounts\.google\.com\/.*rejected/.test(url)) return;
+      const l = this.logins.get(agent.id);
+      if (l && !l.win.isDestroyed()) l.win.close();
+      wc.loadURL(site.home).catch(() => {});
+      this.onRejected(agent.id);
     });
     wc.on('dom-ready', () => {
       wc.executeJavaScript(`${PAGE_LIB}; window.__hive.watch(${JSON.stringify(site)}, ${JSON.stringify(SENT_TAG)}); true`).catch(() => {});

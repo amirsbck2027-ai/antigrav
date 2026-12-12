@@ -2031,7 +2031,25 @@ hive.on('push:brain', () => {
   }, 400);
 });
 hive.on('push:update', (u) => { S.update = u; renderFoot(); const el = $('#sUpd'); if (el) el.textContent = updateText(); });
-hive.on('push:web', (n) => { const a = n && n.signedIn && agentById(n.id); if (a) toast(`${a.name} signed in.`); });
+hive.on('push:web', (n) => {
+  const a = n && agentById(n.id);
+  if (!a) return;
+  if (n.signedIn) toast(`${a.name} signed in.`);
+  if (n.rejected) googleBlocked(a);
+});
+// Google refuses sign-in inside apps on purpose. Explain it and offer the ways that work.
+function googleBlocked(a) {
+  const gem = a.provider === 'gemini-web';
+  modal(`<h2>Google blocked this sign-in</h2>
+    <p class="sub">Google does not allow signing in to a Google account inside other apps. This is Google's own security rule, so Hivemind cannot sign in to it for you.</p>
+    ${gem ? `<div class="notice">Use a <b>Gemini CLI</b> account instead. It signs in through your normal browser, so Google allows it. Google AI Pro and Ultra plans give it higher limits. It chats in the same chat box and can also work on files.</div>`
+      : `<div class="notice">Sign in to ChatGPT with your <b>email and password</b> instead of <b>Continue with Google</b>. If your OpenAI account only has Google sign-in, set a password first at chatgpt.com in your browser. A <b>Codex</b> account also uses your ChatGPT plan and signs in through your browser.</div>`}
+    <div class="modal-actions"><button class="btn ghost" id="gbClose">Close</button>
+      ${gem ? `<button class="btn primary" id="gbAlt">${icon('plus', 14)}Add Gemini CLI account</button>` : `<button class="btn primary" id="gbAlt">${icon('login', 14)}Try again</button>`}</div>`, (m) => {
+    $('#gbClose', m).onclick = closeModal;
+    $('#gbAlt', m).onclick = () => { closeModal(); if (gem) { go('accounts'); editAgent(null, 'gemini'); } else webSignIn(a.id); };
+  });
+}
 
 // Desktop notice when a run ends while the window is in the background.
 const lastStatus = {};
