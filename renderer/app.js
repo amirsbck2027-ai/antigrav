@@ -1139,7 +1139,15 @@ function renderChat() {
       if (w) openNote(w.dataset.wiki);
     };
   }
-  enterIfNew('chat:' + t.id + (empty ? ':w' : ''));
+  if (enterIfNew('chat:' + t.id + (empty ? ':w' : '')) && !empty) {
+    // Otherwise every later update of a message would play its fade-in again.
+    const ch = main().firstElementChild;
+    setTimeout(() => ch && ch.classList.remove('enter'), 700);
+  } else if (!empty) main().firstElementChild.classList.remove('enter');
+  const comp = $('#composer');
+  if (comp) comp._h = composerBoxHtml(t);
+  const chips0 = $('#ctxChips');
+  if (chips0) chips0._h = ctxChipsHtml(t);
   wireComposer(t);
   syncMascots();
   const ct = $('#ctitle');
@@ -1747,14 +1755,20 @@ function wireComposer(t) {
 function refreshComposer() {
   const c = $('#composer');
   if (!c || !S.thread) return;
+  const html = composerBoxHtml(S.thread);
+  const chipsNow = $('#ctxChips');
+  const chipsHtml = ctxChipsHtml(S.thread);
+  // Agents report progress many times a second; redraw only when the composer would look different.
+  if (c._h === html && (!chipsNow || chipsNow._h === chipsHtml)) { syncMascots(); refreshUsageLine(); return; }
   const d = $('#draft');
   const val = d ? d.value : '';
   const focused = document.activeElement === d;
-  c.outerHTML = composerBoxHtml(S.thread);
+  c.outerHTML = html;
   const nc = $('#composer');
+  nc._h = html;
   nc.style.animation = 'none';
   const chips = $('#ctxChips');
-  if (chips) { chips._h = ctxChipsHtml(S.thread); chips.innerHTML = chips._h; }
+  if (chips && chips._h !== chipsHtml) { chips._h = chipsHtml; chips.innerHTML = chipsHtml; }
   wireComposer(S.thread);
   const nd = $('#draft');
   nd.value = val;
@@ -1844,6 +1858,33 @@ async function sendMsg() {
   $$('.msgs > *').slice(-2).forEach((el, i) => { el.classList.add('pop-in'); el.style.animationDelay = `${i * 90}ms`; });
 }
 
+// Updates a live element to match new HTML in place, touching only what changed. Replacing the
+// element on every streamed word restarted its animations (spinner, caret, fade-in) many times a
+// second, which made the chat flicker while agents worked.
+const KEEP_CLS = ['flash', 'pop-in', 'bump', 'still'];
+function morph(a, b) {
+  if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) { a.replaceWith(b); return b; }
+  if (a.nodeType !== 1) { if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue; return a; }
+  for (const { name } of [...a.attributes]) {
+    if (b.hasAttribute(name)) continue;
+    if (name === 'open' && a.nodeName === 'DETAILS') continue; // keep what the user opened
+    a.removeAttribute(name);
+  }
+  for (const { name, value } of [...b.attributes]) {
+    if (name === 'class') {
+      const keep = KEEP_CLS.filter((c) => a.classList.contains(c) && !b.classList.contains(c));
+      const want = keep.length ? `${value} ${keep.join(' ')}` : value;
+      if (a.getAttribute('class') !== want) a.setAttribute('class', want);
+    } else if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+  }
+  const ac = [...a.childNodes];
+  const bc = [...b.childNodes];
+  bc.forEach((n, i) => { if (i < ac.length) morph(ac[i], n); else a.appendChild(n); });
+  for (let i = bc.length; i < ac.length; i++) ac[i].remove();
+  return a;
+}
+const htmlNode = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+
 function patchMsg(threadId, msg) {
   if (S.view !== 'chat' || S.threadId !== threadId || !S.thread) return;
   const i = S.thread.messages.findIndex((m) => m.id === msg.id);
@@ -1857,12 +1898,12 @@ function patchMsg(threadId, msg) {
   const before = $$('details.step', el).length;
   const prevSt = Object.fromEntries($$('.tc-task[data-tid]', el).map((x) => [x.dataset.tid, x.dataset.st]));
   const hadTasks = Object.keys(prevSt).length > 0;
-  el.outerHTML = msgHtml(msg);
-  const nel = document.querySelector(`[data-mid="${msg.id}"]`);
+  const nel = morph(el, htmlNode(msgHtml(msg)));
   if (msg.role === 'team') {
-    if (hadTasks) nel.classList.add('settled');
-    for (const x of $$('.tc-task[data-tid]', nel)) if (hadTasks && prevSt[x.dataset.tid] !== x.dataset.st) x.classList.add('bump');
-    for (const x of $$('.lane', nel)) x.style.animation = 'none';
+    for (const x of $$('.tc-task[data-tid]', nel)) {
+      if (!hadTasks || prevSt[x.dataset.tid] === x.dataset.st) continue;
+      x.classList.remove('bump'); void x.offsetWidth; x.classList.add('bump');
+    }
     refreshComposer();
   }
   $$('details', nel).forEach((x, k) => { if (open[k]) x.open = true; });
@@ -2799,15 +2840,42 @@ hive.on('push:msg', ({ threadId, msg }) => {
 });
 hive.on('push:github', (g) => { S.github = g; rerenderGithub(); });
 hive.on('push:remote', (r) => { const was = S.remote; S.remote = r; if (S.view === 'settings' && (!was || was.on !== r.on || was.clients !== r.clients || (was.tunnel || {}).state !== r.tunnel.state || was.urls.length !== r.urls.length)) paintRemote(); paintRemoteDot(); });
+// New messages in the open chat: add them below the others instead of redrawing everything.
+function appendNewMsgs(old, t) {
+  const box = $('.chat .msgs');
+  if (!old || !box || !old.messages.length || t.messages.length < old.messages.length) return false;
+  if (old.messages.some((m, i) => t.messages[i].id !== m.id)) return false;
+  if (!old.messages.every((m) => box.querySelector(`[data-mid="${m.id}"]`))) return false;
+  const sc = $('#scroll');
+  const near = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
+  for (const m of t.messages.slice(old.messages.length)) {
+    const el = htmlNode(msgHtml(m));
+    if (!el) return false;
+    el.classList.add('pop-in');
+    box.appendChild(el);
+  }
+  for (const m of t.messages.slice(0, old.messages.length)) {
+    const el = box.querySelector(`[data-mid="${m.id}"]`);
+    if (el && JSON.stringify(m) !== JSON.stringify(old.messages.find((x) => x.id === m.id))) morph(el, htmlNode(msgHtml(m)));
+  }
+  const ct = $('#ctitle');
+  if (ct && ct.textContent !== t.title) ct.textContent = t.title;
+  refreshComposer();
+  if (near) scrollBottom();
+  return true;
+}
 hive.on('push:threads', (threads) => {
   S.threads = threads;
   renderSide();
   if (S.view === 'chat' && S.threadId) {
     call('thread:get', S.threadId).then((t) => {
       if (!t || S.threadId !== t.id) return;
-      const changed = !S.thread || t.messages.length !== S.thread.messages.length || t.title !== S.thread.title;
+      const old = S.thread;
+      const changed = !old || t.messages.length !== old.messages.length || t.title !== old.title;
       S.thread = t;
-      if (changed) renderChat();
+      if (!changed) return;
+      if (appendNewMsgs(old, t)) return;
+      renderChat();
     });
   }
 });
