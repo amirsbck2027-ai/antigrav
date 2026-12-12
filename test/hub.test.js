@@ -8,7 +8,14 @@ const { Brain } = require('../src/brain');
 const { Usage } = require('../src/usage');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hive-'));
-const fake = (n) => path.join(__dirname, 'fakes', `fake-${n}.js`);
+// On Windows, npm CLIs are .cmd shims (claude.cmd, codex.cmd). Make the fakes look the same.
+const fake = (n) => {
+  const js = path.join(__dirname, 'fakes', `fake-${n}.js`);
+  if (process.platform !== 'win32') return js;
+  const cmd = path.join(dir, `fake-${n}.cmd`);
+  fs.writeFileSync(cmd, `@echo off\r\nnode "${js}" %*\r\n`);
+  return cmd;
+};
 const config = {
   defaultWorkspace: dir,
   agents: [
@@ -37,8 +44,8 @@ function run(threadId, agentId, text) {
   const t = hub.newThread({});
 
   const m2 = await run(t.id, 'a2', 'list files');
-  assert.strictEqual(m2.status, 'done', m2.error);
-  assert.ok(m2.text.startsWith('Codex here.'));
+  assert.strictEqual(m2.status, 'done', JSON.stringify(m2));
+  assert.ok(m2.text.startsWith('Codex here.'), JSON.stringify(m2));
   assert.strictEqual(m2.steps[0].command, 'ls');
   assert.strictEqual(m2.steps[0].output, 'a b');
   assert.strictEqual(m2.steps.length, 1, 'command upsert should not duplicate');
