@@ -170,7 +170,7 @@ function registerIpc() {
     fs.mkdirSync(profileDir, { recursive: true });
     const env = { ...process.env, ...p.profileEnv(a, profileDir) };
     execFile(IS_WIN ? quoteCmd(cli) : cli, ['--version'], { env, shell: IS_WIN, timeout: 20000, windowsHide: true }, (err, out, errOut) => {
-      if (err) resolve({ ok: false, text: err.code === 'ENOENT' || /not recognized/i.test(errOut) ? `"${cli}" not found on PATH.` : (errOut || err.message).slice(0, 400) });
+      if (err) resolve({ ok: false, text: err.code === 'ENOENT' || /not recognized|cannot find the (path|file)/i.test(errOut) ? `"${cli}" not found on PATH.` : (errOut || err.message).slice(0, 400) });
       else resolve({ ok: true, text: (out || errOut).trim().slice(0, 200) });
     });
   }));

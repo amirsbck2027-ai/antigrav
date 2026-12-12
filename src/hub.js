@@ -246,7 +246,7 @@ class Hub extends EventEmitter {
       else if (live.doneError) err = live.doneError;
       else if (code !== 0 && code != null) {
         err = `Exited with code ${code}. ${short(live.stderr || live.raw, 600)}`;
-        if (IS_WIN && /is not recognized/i.test(live.stderr)) err = `"${cli}" not found. Install it or set the full path in Accounts.`;
+        if (IS_WIN && /is not recognized|cannot find the path|cannot find the file/i.test(live.stderr)) err = `"${cli}" not found. Install it or set the full path in Accounts.`;
       } else if (!msg.text && !msg.steps.length && live.raw && !provider.plainText && !agent.plainOutput) {
         msg.text = live.raw.trim();
       }
