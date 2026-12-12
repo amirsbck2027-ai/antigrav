@@ -237,6 +237,8 @@ class Hub extends EventEmitter {
         : e.message;
     });
     child.on('close', (code) => {
+      clearTimeout(pushTimer);
+      pushTimer = null;
       if (buf.trim()) this.onLine(agent, provider, buf.trim(), handle, live);
       let err = '';
       if (live.stopped) err = 'Stopped by you.';

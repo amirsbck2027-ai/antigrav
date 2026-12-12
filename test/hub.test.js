@@ -31,11 +31,16 @@ const hub = new Hub({ dataDir: dir, brain, usage, getConfig: () => config });
 
 function run(threadId, agentId, text) {
   return new Promise((resolve) => {
+    let id = null;
+    const done = [];
     const onMsg = ({ msg }) => {
-      if (msg.agentId === agentId && msg.status !== 'running') { hub.off('msg', onMsg); resolve(msg); }
+      if (msg.status === 'running') return;
+      if (id && msg.id === id) { hub.off('msg', onMsg); resolve(msg); } else done.push(msg);
     };
     hub.on('msg', onMsg);
-    hub.send({ threadId, agentId, text });
+    id = hub.send({ threadId, agentId, text }).msgId;
+    const early = done.find((m) => m.id === id);
+    if (early) { hub.off('msg', onMsg); resolve(early); }
   });
 }
 
