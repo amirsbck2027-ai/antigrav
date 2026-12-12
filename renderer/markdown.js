@@ -30,7 +30,7 @@
         i++;
         while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
         i++;
-        out.push(`<pre class="code"><div class="code-lang">${fence[1] || 'code'}</div><code>${code.join('\n')}</code></pre>`);
+        out.push(`<pre class="code"><div class="code-lang"><span>${fence[1] || 'code'}</span><button class="code-copy" data-codecopy="1">Copy</button></div><code>${code.join('\n')}</code></pre>`);
         continue;
       }
       const hd = /^(#{1,4})\s+(.*)/.exec(l);

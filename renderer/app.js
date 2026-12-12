@@ -38,7 +38,16 @@ function initials(name) {
   const w = String(name || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/)[0] || '?';
   return w.charAt(0).toUpperCase();
 }
+function provOf(a) {
+  if (!a) return '';
+  if (a.provider) return a.provider;
+  const x = agentById(a.agentId) || agentById(a.id) || S.agents.find((y) => y.name === (a.name || a.agentName));
+  return x ? x.provider : '';
+}
+// Account picture: the provider's mark. Falls back to a letter when the type is unknown.
 function avatar(a, size) {
+  const p = provOf(a);
+  if (p && window.Logos) return Logos.tile(p, size || '');
   const c = (a && a.color) || '#9aa0a8';
   return `<span class="avatar ${size || ''}" style="color:${c};background:color-mix(in srgb, ${c} 16%, transparent)">${esc(initials(a ? a.name || a.agentName : '?'))}</span>`;
 }
@@ -204,7 +213,9 @@ function renderFoot() {
   else if (u.state === 'downloading') right = `<span class="update-pill" title="Downloading update">${icon('download', 14)}<span class="bar"><span style="width:${Math.round(u.percent || 2)}%"></span></span></span>`;
   else if (u.state === 'checking') right = '<span class="update-pill"><span class="mini-spin"></span></span>';
   else right = `<button class="icon-btn" id="checkUpdate" title="Check for updates">${icon('refresh', 14)}</button>`;
-  $('#sideFoot').innerHTML = `<span>Hivemind ${esc(S.version || '')}</span><span class="grow"></span>
+  const accs = S.agents.map((a) => `<button class="sa" data-sa="${a.id}" title="${esc(a.name)} · ${esc(STATE_LABEL[a.state] || a.state)}">${avatar(a, 'sm')}<i class="sdot ${a.state}"></i></button>`).join('');
+  $('#sideAccs').innerHTML = S.agents.length ? `<div class="sa-row">${accs}<button class="sa add" data-sa="+" title="Add account">${icon('plus', 13)}</button></div>` : '';
+  $('#sideFoot').innerHTML = `<span class="ver"><b>${esc(userName())}</b><span>Hivemind ${esc(S.version || '')}</span></span><span class="grow"></span>
     <button class="icon-btn" id="palBtn" title="Search and commands (${MOD} K)">${icon('search', 14)}</button>
     <button class="icon-btn" id="themeBtn" title="Switch theme">${icon('theme', 14)}</button>${right}`;
   const d = $('#doUpdate');
@@ -212,6 +223,11 @@ function renderFoot() {
   const c = $('#checkUpdate');
   if (c) c.onclick = checkUpdates;
   $('#palBtn').onclick = openPalette;
+  $('#sideAccs').onclick = (e) => {
+    const b = e.target.closest('[data-sa]');
+    if (!b) return;
+    if (b.dataset.sa === '+') { go('accounts'); editAgent(); } else newChat(b.dataset.sa);
+  };
   $('#themeBtn').onclick = toggleTheme;
 }
 
@@ -438,7 +454,7 @@ function statsData() {
 
 function feedHtml() {
   const feed = S.terminal.filter((e) => ['command', 'tool', 'info', 'error'].includes(e.type) && !/^Started in /.test(e.text)).slice(-40).reverse();
-  return feed.map((e) => `<div class="feed-row ${e.type}"><time>${clock(e.t)}</time><span class="by"><i style="background:${colorOf(e.agentId)}"></i>${esc(e.agentName)}</span><span class="what">${feedText(e)}</span></div>`).join('') ||
+  return feed.map((e) => `<div class="feed-row ${e.type}"><time>${clock(e.t)}</time><span class="by">${avatar(agentById(e.agentId) || { name: e.agentName }, 'xs')}${esc(e.agentName)}</span><span class="what">${feedText(e)}</span></div>`).join('') ||
     '<div class="explain">Nothing yet. Activity from every account shows here as it happens.</div>';
 }
 
@@ -465,9 +481,9 @@ function renderOverview() {
       <button class="btn ghost" id="ovRefresh" title="Read plan limits from every provider now">${icon('refresh', 14)}Refresh limits</button>
       <button class="btn" id="ovTeam">${icon('team', 14)}Team chat</button>
       <button class="btn primary" id="ovNew">${icon('plus', 14)}New chat</button></div>
-    <div class="stats stagger">${statsData().map((s, i) => `<div class="stat ${s.live ? 'live' : ''}" style="--i:${i}"><div class="v" data-count="${s.v}" ${s.tok ? 'data-fmt="tok"' : s.pct ? 'data-fmt="pct"' : ''}>${s.tok ? fmtTok(s.v) : s.pct ? s.v + '%' : s.v}</div><div class="k">${esc(s.k)}</div></div>`).join('')}</div>
+    <div class="stats stagger">${statsData().map((s, i) => `<div class="stat ${s.live ? 'live' : ''}" style="--i:${i}"><span class="st-ic">${icon(['accounts', 'bolt', 'alert', 'gauge', 'cpu'][i] || 'gauge', 15)}</span><div class="v" data-count="${s.v}" ${s.tok ? 'data-fmt="tok"' : s.pct ? 'data-fmt="pct"' : ''}>${s.tok ? fmtTok(s.v) : s.pct ? s.v + '%' : s.v}</div><div class="k">${esc(s.k)}</div></div>`).join('')}</div>
     <div class="section-title">Agents <span class="c">${S.agents.length}</span></div>
-    <div class="cards stagger" id="cards">${S.agents.map((a, i) => `<div class="card ${a.state}" data-card="${a.id}" style="--i:${i + 5}">${cardInner(a)}</div>`).join('')}
+    <div class="cards stagger" id="cards">${S.agents.map((a, i) => `<div class="card ${a.state}" data-card="${a.id}" style="--i:${i + 5};--ac:${a.color};--lc:${Logos.tint(a.provider)}">${cardInner(a)}</div>`).join('')}
       <div class="card add" id="addCard" style="--i:${S.agents.length + 5}"><span class="plus">${icon('plus', 16)}</span>Add account</div></div>
     <div class="section-title">Recent activity</div>
     <div class="panel" id="feed">${feedHtml()}</div>
@@ -563,12 +579,13 @@ async function openThread(id) {
 const VERBS = { Write: 'Created', Edit: 'Edited', MultiEdit: 'Edited', Read: 'Read', Grep: 'Searched', Glob: 'Listed', WebSearch: 'Searched the web', WebFetch: 'Fetched', Task: 'Delegated', Agent: 'Delegated', TodoWrite: 'Updated plan', Plan: 'Updated plan', NotebookEdit: 'Edited notebook', LS: 'Listed',
   read_file: 'Read', view_file: 'Read', write_file: 'Created', write_to_file: 'Created', replace: 'Edited', replace_file_content: 'Edited', edit_file: 'Edited', list_directory: 'Listed', list_dir: 'Listed', glob: 'Listed', search_file_content: 'Searched', grep_search: 'Searched', codebase_search: 'Searched', find_by_name: 'Searched', web_fetch: 'Fetched', read_url_content: 'Fetched', google_web_search: 'Searched the web', search_web: 'Searched the web' };
 
+const VERB_ICON = { Ran: 'terminal', Created: 'note', Edited: 'edit', 'Edited notebook': 'edit', Read: 'book', Searched: 'search', 'Searched the web': 'globe', Fetched: 'globe', Listed: 'folder', Delegated: 'team', 'Updated plan': 'check', Thought: 'sparkle' };
 function stepHtml(s, live) {
   const running = live && s.output == null;
   const verb = s.type === 'command' ? 'Ran' : VERBS[s.name] || s.name;
   const obj = s.type === 'command' ? s.command : s.detail || '';
-  const st = running ? '<span class="st"><span class="mini-spin"></span></span>' : s.isError ? '<span class="st faint">failed</span>' : '';
-  return `<details class="step ${s.isError ? 'err' : ''}" ${setting('steps') === 'verbose' && !running ? 'open' : ''}><summary><span class="chev">${icon('right', 12)}</span><span class="verb">${esc(verb)}</span><span class="obj">${esc(obj)}</span>${st}</summary>
+  const st = running ? '<span class="st"><span class="mini-spin"></span></span>' : s.isError ? '<span class="st bad-t">failed</span>' : `<span class="st ok-t">${icon('check', 12)}</span>`;
+  return `<details class="step ${s.isError ? 'err' : ''} ${running ? 'live' : ''}" ${setting('steps') === 'verbose' && !running ? 'open' : ''}><summary><span class="s-ic">${icon(VERB_ICON[verb] || 'code', 13)}</span><span class="verb">${esc(verb)}</span><span class="obj">${esc(obj)}</span>${st}<span class="chev">${icon('right', 12)}</span></summary>
     ${running ? '' : `<pre>${esc(s.output || 'No output')}</pre>`}</details>`;
 }
 
@@ -627,24 +644,25 @@ function teamHtml(m) {
 function msgHtml(m) {
   if (m.role === 'team') return teamHtml(m);
   if (m.role === 'user') {
-    return `<div class="u-wrap" data-mid="${m.id}"><div class="u-to">${m.team ? icon('team', 12) : ''}To ${esc(m.toName || '')}</div>
+    return `<div class="u-wrap" data-mid="${m.id}"><div class="u-to">${m.team ? icon('team', 12) : ''}To ${esc(m.toName || '')}<span class="u-time">${clock(m.t)}</span></div>
       <div class="u-msg">${m.command ? `<span class="cmd-badge">${icon('slash', 11)}${esc(m.command.slice(1))}</span>${esc(m.text.replace(/^\/\S+\s*/, ''))}` : esc(m.text)}</div>
-      ${m.attachments && m.attachments.length ? `<div class="u-files">${m.attachments.map((f) => `<span class="file-chip" title="${esc(f)}">${icon('clip', 12)}${esc(baseName(f))}</span>`).join('')}</div>` : ''}</div>`;
+      ${m.attachments && m.attachments.length ? `<div class="u-files">${m.attachments.map((f) => `<span class="file-chip" title="${esc(f)}">${icon('clip', 12)}${esc(baseName(f))}</span>`).join('')}</div>` : ''}
+      <div class="m-acts"><button class="m-act" data-copy="${m.id}" title="Copy">${icon('copy', 13)}</button></div></div>`;
   }
   const running = m.status === 'running';
   const tok = m.usage && (m.usage.input || m.usage.output) ? `${fmtTok(m.usage.input + m.usage.output)} tokens` : '';
   const secs = m.ms ? `${Math.max(1, Math.round(m.ms / 1000))}s` : '';
-  return `<div class="a-msg ${m.team ? 'in-team' : ''}" data-mid="${m.id}">
+  return `<div class="a-msg ${m.team ? 'in-team' : ''} ${running ? 'running' : ''} ${m.error ? 'failed' : ''}" data-mid="${m.id}" style="--ac:${m.color || colorOf(m.agentId)}">
     ${m.handover ? `<div class="handover">Handed over from ${esc(m.handover)}</div>` : ''}
     ${teamTag(m)}
-    <div class="a-head">${avatar(m, 'sm')}<span class="n">${esc(m.agentName)}</span><span class="m">${esc(provLabel(m.provider))}${m.model ? ' · ' + esc(m.model) : ''}</span></div>
-    ${m.thinking ? `<div class="steps"><details class="step"><summary><span class="chev">${icon('right', 12)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
+    <div class="a-head"><span class="a-av">${avatar(m, 'sm')}</span><span class="n">${esc(m.agentName)}</span><span class="m">${esc(provLabel(m.provider))}${m.model ? ' · ' + esc(m.model) : ''}</span><span class="a-time">${m.t ? clock(m.t) : ''}</span></div>
+    ${m.thinking ? `<div class="steps think"><details class="step"><summary><span class="s-ic">${icon('sparkle', 13)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span><span class="chev">${icon('right', 12)}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
     ${m.steps.length ? `<div class="steps">${m.steps.map((s) => stepHtml(s, running)).join('')}</div>` : ''}
     ${m.text ? `<div class="body ${running ? 'streaming' : ''}">${md(m.text)}</div>` : ''}
-    ${running ? `<div class="working-line"><span class="orb"></span><span class="shimmer">${m.text ? 'Writing' : m.note ? esc(m.note.charAt(0).toUpperCase() + m.note.slice(1)) : m.steps.length ? 'Working' : 'Reading the brain'}</span><span class="secs" data-since="${m.t}">${ago(m.t)}</span></div>` : ''}
+    ${running ? `<div class="working-line"><span class="dots"><i></i><i></i><i></i></span><span class="shimmer">${m.text ? 'Writing' : m.note ? esc(m.note.charAt(0).toUpperCase() + m.note.slice(1)) : m.steps.length ? 'Working' : 'Reading the brain'}</span><span class="secs" data-since="${m.t}">${ago(m.t)}</span></div>` : ''}
     ${m.brain && m.brain.length ? `<div class="saved">${m.brain.map((b) => `<div class="s">${icon('brain', 14)}<span><b>${KIND[b.kind] || b.kind}</b> saved to brain · ${esc(b.text.slice(0, 120))}</span></div>`).join('')}</div>` : ''}
     ${m.error ? errHtml(m) : ''}
-    ${!running && !m.error && (secs || tok) ? `<div class="a-foot">${[secs, tok].filter(Boolean).join(' · ')}</div>` : ''}
+    ${!running && !m.error && m.text ? `<div class="a-foot">${secs ? `<span class="af">${icon('clock', 12)}${secs}</span>` : ''}${tok ? `<span class="af">${icon('cpu', 12)}${tok}</span>` : ''}<span class="grow"></span><button class="m-act" data-copy="${m.id}" title="Copy reply">${icon('copy', 13)}</button></div>` : ''}
   </div>`;
 }
 
@@ -708,7 +726,7 @@ function pillHtml(t) {
   const name = isWeb(a) ? provLabel(a.provider) : m.model || c.model || `${PROV_TAG[a.provider] || provLabel(a.provider)} default`;
   const eff = effortName(a, m.effort);
   const signIn = isWeb(a) && a.signedIn === false ? '<em class="mp-e warn">sign in</em>' : '';
-  return `<span class="mp-ic">${icon('sparkle', 13)}</span><span class="mp-acc" style="--c:${a.color}" title="${esc(a.name)} · ${esc(provLabel(a.provider))}">${esc(acctBadge(a))}</span><span class="mp-n">${esc(name)}</span>${eff ? `<em class="mp-e">${esc(eff)}</em>` : ''}${signIn}${icon('down', 14)}`;
+  return `<span class="mp-logo" title="${esc(a.name)} · ${esc(provLabel(a.provider))}">${avatar(a, 'xs')}</span><span class="mp-acc" style="--c:${a.color}">${esc(acctBadge(a))}</span><span class="mp-n">${esc(name)}</span>${eff ? `<em class="mp-e">${esc(eff)}</em>` : ''}${signIn}${icon('down', 14)}`;
 }
 
 // ---------- usage under the text box (like the Claude Code status line) ----------
@@ -765,7 +783,7 @@ function usageLineHtml(t) {
   } else {
     body = `<span class="u-win dim">${fmtTok(a.usage.h5.tokens)} tokens in 5h</span>${p.error ? `<span class="u-reset" title="${esc(p.error)}">limits unavailable</span>` : ''}`;
   }
-  return `<button class="u-line" id="uLine" title="Plan usage. Click for details."><span class="u-who"><i style="background:${a.color}"></i>${esc(a.name)}</span>${body}${reset}</button>`;
+  return `<button class="u-line" id="uLine" title="Plan usage. Click for details."><span class="u-who">${avatar(a, 'xs')}${esc(a.name)}</span>${body}${reset}</button>`;
 }
 function refreshUsageLine() {
   const el = $('#usageLine');
@@ -985,6 +1003,10 @@ function renderChat() {
     main().innerHTML = `<div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
       <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div>`;
     main().onclick = (e) => {
+      const cp = e.target.closest('[data-copy]');
+      if (cp) { const m = S.thread.messages.find((x) => x.id === cp.dataset.copy); if (m) copyText(m.text || '', cp); return; }
+      const cc = e.target.closest('[data-codecopy]');
+      if (cc) { const c = cc.closest('pre').querySelector('code'); copyText(c ? c.textContent : '', cc); return; }
       const g = e.target.closest('[data-goto]');
       if (g) { const el = document.querySelector(`[data-mid="${g.dataset.goto}"]`); if (el) { el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } return; }
       const n = e.target.closest('[data-note]');
@@ -1015,6 +1037,15 @@ function renderChat() {
   applyAccent();
   refreshUsageLine();
   scrollBottom();
+}
+
+async function copyText(text, btn) {
+  try { await call('clip:write', text); } catch { return; }
+  if (!btn) return toast('Copied.');
+  btn.classList.add('copied');
+  const was = btn.innerHTML;
+  btn.innerHTML = btn.classList.contains('code-copy') ? 'Copied' : icon('check', 13);
+  setTimeout(() => { btn.classList.remove('copied'); btn.innerHTML = was; }, 1400);
 }
 
 function syncSend() {
@@ -1150,7 +1181,7 @@ function modelPop(btn) {
       const on = !team && a.id === S.pick;
       const eff = effortName(a, ms.effort);
       return `<div class="pm-row ${on ? 'on' : ''} ${a.state === 'limited' ? 'dim' : ''}" data-acc="${a.id}" role="button" tabindex="0">
-        <span class="pm-ic" style="--c:${a.color}">${on ? icon('sparkle', 13) : `<i style="background:${a.color}"></i>`}</span>
+        <span class="pm-logo">${avatar(a, 'sm')}<i class="pm-st ${a.state}"></i></span>
         <span class="pm-txt"><span class="pm-n">${esc(model)}${eff ? ` <em>${esc(eff)}</em>` : ''}</span><span class="pm-who">${esc(a.name)}</span></span>${tag}
         ${on ? `<span class="pm-ck">${icon('check', 13)}</span>` : ''}
         ${!isWeb(a) && a.provider !== 'custom' ? `<button class="pm-more" data-models="${a.id}" title="Choose ${esc(a.name)}'s model">${icon('right', 12)}</button>` : ''}</div>`;
@@ -1569,7 +1600,7 @@ function confirmBox(title, text = '', ok = 'Delete') {
   });
 }
 
-function autoGrow(el) { el.style.height = 'auto'; el.style.height = Math.min(280, el.scrollHeight) + 'px'; }
+function autoGrow(el) { const cap = document.body.dataset.scene === 'welcome' ? Math.min(190, innerHeight * 0.22) : Math.min(280, innerHeight * 0.32); el.style.height = 'auto'; el.style.height = Math.min(cap, el.scrollHeight) + 'px'; }
 function scrollBottom(smooth) { const m = $('#scroll'); if (m) m.scrollTo({ top: m.scrollHeight, behavior: smooth && !REDUCED ? 'smooth' : 'auto' }); }
 
 async function sendMsg() {
@@ -1658,7 +1689,7 @@ function applyAccent() {
 
 // ---------- terminal ----------
 function termLine(e, fresh) {
-  return `<div class="tl ${e.type} ${fresh ? 'new' : ''}"><time>${clock(e.t)}</time><span class="by"><i style="background:${colorOf(e.agentId)}"></i>${esc(e.agentName)}</span><pre>${esc(e.text)}</pre></div>`;
+  return `<div class="tl ${e.type} ${fresh ? 'new' : ''}"><time>${clock(e.t)}</time><span class="by">${avatar(agentById(e.agentId) || { name: e.agentName }, 'xs')}${esc(e.agentName)}</span><pre>${esc(e.text)}</pre></div>`;
 }
 
 function renderTerminal() {
@@ -2018,7 +2049,7 @@ function renderAccounts() {
         const c = cfgAgent(a.id) || {};
         return `<tr>
         <td><div class="who">${avatar(a)}<div style="min-width:0"><div class="n">${esc(a.name)}</div><div class="s">${esc(a.accountLabel || 'No label')}</div></div></div></td>
-        <td class="muted">${esc(provLabel(a.provider))}</td>
+        <td class="muted"><span class="prov-name">${esc(provLabel(a.provider))}</span></td>
         <td class="muted">${isWeb(a) ? 'Chat only' : { safe: 'Read only', auto_edit: 'Edit files', full: 'Full access' }[c.approval] || 'Edit files'}</td>
         <td>${statusHtml(a.state)}</td>
         <td><div class="row-actions">
@@ -2078,7 +2109,8 @@ function editAgent(a, kind) {
   const count = (p) => S.config.agents.filter((x) => x.provider === p).length;
   modal(`<h2>${isNew ? 'Add account' : 'Edit account'}</h2><p class="sub">${isNew ? 'Connect one subscription login.' : esc(a.name)}</p>
     <div class="form">
-      <label class="field">Type<select id="f_provider">${S.providers.map((p) => `<option value="${p.id}" ${p.id === a.provider ? 'selected' : ''}>${p.label}</option>`).join('')}</select></label>
+      <div class="field full">Type<div class="prov-grid" id="f_provs">${S.providers.map((p) => `<button type="button" class="prov ${p.id === a.provider ? 'on' : ''}" data-prov="${p.id}">${Logos.tile(p.id, 'md')}<span>${esc(p.label)}</span></button>`).join('')}</div>
+        <select id="f_provider" hidden>${S.providers.map((p) => `<option value="${p.id}" ${p.id === a.provider ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
       <label class="field">Name<input id="f_name" value="${esc(a.name || '')}"></label>
       <label class="field">Label<input id="f_label" value="${esc(a.accountLabel || '')}" placeholder="Work, Personal, Max plan…"></label>
       <label class="field" id="f_model_wrap">Model<input id="f_model" value="${esc(a.model || '')}" placeholder="Default"></label>
@@ -2126,6 +2158,13 @@ function editAgent(a, kind) {
     $('#f_name', m).oninput = (e) => (e.target.dataset.touched = 1);
     $('#f_daily', m).oninput = (e) => (e.target.dataset.touched = 1);
     $('#f_provider', m).onchange = sync;
+    $('#f_provs', m).onclick = (e) => {
+      const b = e.target.closest('[data-prov]');
+      if (!b) return;
+      $$('#f_provs .prov', m).forEach((x) => x.classList.toggle('on', x === b));
+      $('#f_provider', m).value = b.dataset.prov;
+      sync();
+    };
     $('#f_default', m).onchange = sync;
     sync();
     if (!isNew) $('#f_name', m).dataset.touched = 1;

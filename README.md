@@ -13,6 +13,8 @@ One desktop chat app for all your AI coding plans — Claude Code, Codex, Antigr
 ## What it does
 
 - **Prism look.** Deep black, a field of drifting code glyphs, an aurora horizon, and a glass text box with a glowing edge. Two pixel mascots (Ember and Iris) sit on the box, bounce while agents work and send a heart when a reply lands. Settings → Appearance tunes accent tone, corner radius, glow, horizon, glyphs, mascots, motion level, contrast and font.
+- **Provider marks.** Every account shows its provider's mark (Claude, Codex, Antigravity, Gemini, Copilot, ChatGPT) in the chat, the model picker, the side bar, the overview, the terminal and the add-account dialog.
+- **Livelier chat.** Messages slide in, the answering agent's mark spins a ring while it works, a colored rail runs down its reply, steps show what kind of work they are with a live sweep, the caret glows while text streams, and replies and code blocks have copy buttons.
 - **Welcome card.** "What's up next?" with Overview (sessions, messages, tokens, active days, cache hit rate, favorite model, activity heatmap), Models (tokens per day per model, in/out and cache per model) and Quotas (plan left for every linked account). Filter by project and by all / 30 days / 7 days.
 - **One model picker for every account.** The pill under the text box opens a list of all linked accounts with their model, plan use and state. Pick one, open its model list, slide the reasoning effort, see usage, or switch the main agent between Solo and Team.
 - **Context chips.** *This Computer*, the working folder (recent folders, choose, clone from GitHub) and the git branch (switch, new branch, open on GitHub, open a pull request). The permission chip switches the chat between Plan, Edit and Turbo.

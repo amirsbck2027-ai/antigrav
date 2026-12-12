@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -483,6 +483,7 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0];
   });
   h('shell:openPath', (p) => shell.openPath(p));
+  h('clip:write', (text) => { clipboard.writeText(String(text || '').slice(0, 2e6)); return true; });
   h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
   h('stats:get', (opts) => stats(opts || {}));
   h('sys:info', () => ({ host: os.hostname(), user: (() => { try { return os.userInfo().username; } catch { return ''; } })(), platform: process.platform }));
