@@ -2616,6 +2616,14 @@ function relayRow(r) {
   return `${setRow('Hivemind relay', text, `<button class="switch ${x.on ? 'on' : ''}" id="rcRelay" role="switch" aria-checked="${!!x.on}"><i></i></button>`)}
     <div class="rc-relay"><input class="set-in" id="rcRelayUrl" placeholder="${x.builtIn ? 'Own relay address (optional, leave empty for the built-in one)' : 'https://hivemind-relay.you.workers.dev'}" value="${esc(x.url || '')}" spellcheck="false"></div>`;
 }
+// A short code for a phone that opens the relay page by itself, like an app on its home screen.
+function codeRow(r) {
+  const c = S.pairCode && S.pairCode.expires > Date.now() ? S.pairCode : null;
+  const host = String((c && c.url) || r.relay.url || r.relay.builtIn || '').replace(/^https?:\/\//, '');
+  const text = c ? `On your phone, open <b>${esc(host)}</b> and type <b class="rc-code">${esc(c.code)}</b>. It works once, for 10 minutes.`
+    : `No camera needed: open <b>${esc(host)}</b> on your phone and type a code from here.`;
+  return setRow('Pair with a code', text, `<button class="btn sm ${c ? 'ghost' : ''}" id="rcCode">${icon('phone', 13)}${c ? 'New code' : 'Get code'}</button>`);
+}
 const rcPick = () => { const r = S.remote || { urls: [] }; return r.urls.find((u) => u.kind === S.remoteKind) || r.urls[0]; };
 function remoteCardHtml() {
   const r = S.remote || { on: false, urls: [] };
@@ -2629,13 +2637,14 @@ function remoteCardHtml() {
     <div class="rc-pair">
       <div class="rc-qr" id="rcQr"><div class="rc-scan"></div></div>
       <div class="rc-side">
-        <div class="rc-steps"><div><b>1</b>Open the camera on your phone.</div><div><b>2</b>Scan the code. Hivemind opens in the browser.</div><div><b>3</b>Share → Add to Home Screen gives it an app icon.</div></div>
+        <div class="rc-steps"><div><b>1</b>Open the camera on your phone.</div><div><b>2</b>Scan the code. Hivemind opens in the browser.</div><div><b>3</b>${r.relay && r.relay.state === 'on' ? 'For an app icon: Add to Home Screen, open it, then type a pairing code from below.' : 'Share → Add to Home Screen gives it an app icon.'}</div></div>
         ${pick ? `<div class="rc-kinds">${r.urls.map((u) => `<button class="chip ${u === pick ? 'on' : ''}" data-rk="${u.kind}">${icon((RC_KINDS[u.kind] || RC_KINDS.lan)[1], 13)}${(RC_KINDS[u.kind] || RC_KINDS.lan)[0]}</button>`).join('')}</div>
           <div class="rc-url"><code>${esc(pick.url)}</code><button class="btn sm ghost" id="rcCopy">${icon('copy', 13)}Copy link</button></div>`
     : '<div class="rc-err">No network found. Connect this computer to Wi-Fi.</div>'}
       </div>
     </div>
     ${relayRow(r)}
+    ${r.relay && r.relay.state === 'on' ? codeRow(r) : ''}
     ${setRow('Cloudflare link', r.cloudflared ? (tun.state === 'on' ? 'On, through a private Cloudflare link (HTTPS). The link changes each time.' : tun.error ? esc(tun.error) : 'For a phone on mobile data. Uses a free Cloudflare quick tunnel.') : 'Install cloudflared, or put Tailscale on both devices. Without one, the phone must be on the same Wi-Fi.',
     r.cloudflared ? `<button class="btn sm ${tun.state === 'on' ? 'ghost' : ''} ${tun.state === 'starting' ? 'busy' : ''}" id="rcTun">${icon('globe', 13)}${tun.state === 'on' ? 'Turn off' : tun.state === 'starting' ? 'Starting…' : 'Turn on'}</button>` : '<button class="btn sm ghost" id="rcGetCf">Get cloudflared</button>')}
     ${setRow('Pairing key', 'A new key unpairs every phone.', '<button class="btn sm ghost" id="rcRotate">New key</button>')}
@@ -2687,11 +2696,21 @@ function wireRemote() {
       const r = await call('remote:relay', { on, url: url.trim() });
       if (r && !r.error) { S.remote = r; if (on) S.remoteKind = 'relay'; paintRemote(); } else if (r) toast(r.error, true);
     }
+    if (b.id === 'rcCode') {
+      b.classList.add('busy');
+      const c = await call('remote:paircode');
+      if (!c || c.error) { b.classList.remove('busy'); toast((c && c.error) || 'Could not make a code.', true); return; }
+      S.pairCode = c;
+      paintRemote();
+      clearTimeout(S.pairCodeTimer);
+      S.pairCodeTimer = setTimeout(() => { if (S.pairCode === c) { S.pairCode = null; paintRemote(); } }, Math.max(1000, c.expires - Date.now()));
+    }
     if (b.id === 'rcTun') { const r = await call('remote:tunnel', S.remote.tunnel.state !== 'on'); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); }
     if (b.id === 'rcGetCf') call('shell:openExternal', 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
     if (b.id === 'rcRotate') {
       if (!(await confirmBox('Make a new pairing key?', 'Every paired phone must scan the new code.'))) return;
       S.remote = await call('remote:rotate');
+      S.pairCode = null;
       paintRemote();
       toast('New key made. Old phones are unpaired.');
     }

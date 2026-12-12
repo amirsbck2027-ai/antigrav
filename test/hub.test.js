@@ -505,6 +505,25 @@ function run(threadId, agentId, text, extra = {}) {
   const fhClosed = await new Promise((r) => fakeHost.on('close', (c) => r(c)));
   assert.strictEqual(fhClosed, 4403, 'another computer cannot take the room');
   assert.strictEqual(rem.status().relay.state, 'on', 'real computer still connected');
+  // Pairing code: the computer leaves a sealed room key on the relay; the right code opens it once.
+  {
+    const { pairKeys, pairOpen } = require('../src/relay-client');
+    const pc = await rem.pairCode();
+    assert.ok(/^[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}$/.test(pc.code), pc.code);
+    assert.ok(pc.expires > Date.now());
+    const { id } = await pairKeys(pc.code);
+    const wrong = await fetch(`${relayUrl}/api/pair?id=${'0'.repeat(64)}`);
+    assert.strictEqual(wrong.status, 404, 'wrong code finds nothing');
+    const got = await fetch(`${relayUrl}/api/pair?id=${id}`);
+    assert.strictEqual(got.status, 200);
+    const opened = await pairOpen(pc.code, (await got.json()).blob);
+    assert.strictEqual(opened.r, room, 'code opens to this room');
+    assert.strictEqual(opened.k, config.remote.relayKey, 'code opens to this key');
+    const again = await fetch(`${relayUrl}/api/pair?id=${id}`);
+    assert.strictEqual(again.status, 404, 'a code works once');
+    const probe = await (await fetch(`${relayUrl}/api/pair`)).json();
+    assert.strictEqual(probe.relay, true);
+  }
   // The computer goes away and comes back; the phone hears both.
   ph.frames.length = 0;
   rem.stopRelay();

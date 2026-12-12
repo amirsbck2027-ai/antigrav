@@ -179,6 +179,12 @@ textarea::placeholder { color: var(--faint); }
 .p-logo { width: 72px; height: 72px; margin: 0 auto 10px; border-radius: 22px; display: grid; place-items: center; color: var(--acc); background: var(--card); border: 1px solid var(--line); animation: orb 3s ease-in-out infinite; }
 .pair h1 { margin: 0; font-size: 22px; }
 .pair p { color: var(--dim); max-width: 300px; margin: 6px auto; }
+.code-form { display: grid; gap: 10px; width: min(300px, 100%); margin: 14px auto 0; }
+.code-in { width: 100%; padding: 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: 600 22px/1 ui-monospace, monospace; letter-spacing: 4px; text-align: center; text-transform: uppercase; }
+.code-in:focus { outline: none; border-color: var(--acc); }
+.code-form .done:disabled { opacity: .6; }
+.code-err { color: #ffb4b4 !important; min-height: 1.2em; font-size: 14px; }
+.code-tip { font-size: 13px; }
 
 /* shared logo tile */
 .logo { --s: 24px; --lc: #9aa0a8; width: var(--s); height: var(--s); flex: none; display: inline-grid; place-items: center; border-radius: calc(var(--s) * .3);

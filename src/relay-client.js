@@ -33,6 +33,31 @@ function open(encKey, room, d) {
   return Buffer.concat([c.update(all.subarray(0, all.length - 16)), c.final()]).toString('utf8');
 }
 
+// ---- pairing codes ----
+// A short code the user types on the phone instead of scanning the QR code. The code is stretched
+// with PBKDF2 into a lookup id and a key; the relay keeps only the id and the encrypted room and key,
+// for 10 minutes and one pickup.
+const CODE_ABC = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'; // no 0/O, 1/I/L or U, so it is easy to read out
+const PAIR_SALT = 'hivemind-pair-v1';
+const PAIR_ITER = 210000;
+function newPairCode() {
+  let s = '';
+  while (s.length < 8) { const b = crypto.randomBytes(1)[0]; if (b < 248) s += CODE_ABC[b % 31]; } // 248 = 31 * 8, so every letter is equally likely
+  return s;
+}
+const normCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+function pairKeys(code) {
+  return new Promise((resolve, reject) => crypto.pbkdf2(normCode(code), PAIR_SALT, PAIR_ITER, 64, 'sha256', (e, out) => (e ? reject(e) : resolve({ id: out.subarray(0, 32).toString('hex'), enc: out.subarray(32) }))));
+}
+async function pairSeal(code, data) {
+  const k = await pairKeys(code);
+  return { id: k.id, blob: JSON.stringify(seal(k.enc, PAIR_SALT, JSON.stringify(data))) };
+}
+async function pairOpen(code, blob) {
+  const k = await pairKeys(code);
+  return JSON.parse(open(k.enc, PAIR_SALT, JSON.parse(blob)));
+}
+
 // Splits a message into encrypted pieces: { mid, i, n, s }.
 function pieces(encKey, room, text) {
   const mid = crypto.randomBytes(6).toString('hex');
@@ -241,4 +266,4 @@ class RelayLink {
   }
 }
 
-module.exports = { RelayLink, derive, seal, open, pieces, newRoom, newKey };
+module.exports = { RelayLink, derive, seal, open, pieces, newRoom, newKey, newPairCode, pairKeys, pairSeal, pairOpen };

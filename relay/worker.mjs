@@ -2,6 +2,7 @@
 // Each room is one Durable Object, so the computer and its phones always meet in the same place.
 // Idle sockets hibernate, and the keep-alive pings are answered without waking the room.
 import { Room, ID_RE, parseQuery } from './lib/room.mjs';
+import { pairOp, pairRequest } from './lib/pair.mjs';
 
 const FORGET_AFTER = 45 * 24 * 60 * 60 * 1000; // a room nobody uses for 45 days is forgotten
 
@@ -36,6 +37,21 @@ export class RelayRoom {
   }
 }
 
+// One pairing code, or one address's attempt count. Wiped when its time is up.
+export class PairBox {
+  constructor(ctx) { this.ctx = ctx; }
+
+  async fetch(req) {
+    const { op, data } = await req.json();
+    const st = this.ctx.storage;
+    const { res, alarm } = await pairOp(op, data, { get: (k) => st.get(k), put: (k, v) => st.put(k, v), del: (k) => st.delete(k) });
+    if (alarm) await st.setAlarm(alarm);
+    return Response.json(res);
+  }
+
+  async alarm() { await this.ctx.storage.deleteAll(); }
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -44,6 +60,11 @@ export default {
       const room = url.searchParams.get('room') || '';
       if (!ID_RE.test(room)) return new Response('Bad room', { status: 400 });
       return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);
+    }
+    if (url.pathname === '/api/pair') {
+      const call = async (name, op, data) => (await env.PAIRS.get(env.PAIRS.idFromName(name)).fetch('https://pair/', { method: 'POST', body: JSON.stringify({ op, data }) })).json();
+      const [status, body] = await pairRequest({ method: req.method, url: req.url, ip: req.headers.get('CF-Connecting-IP'), json: () => req.json() }, call);
+      return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
     }
     return env.ASSETS.fetch(req);
   },

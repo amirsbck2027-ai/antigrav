@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import { Room, ID_RE, MAX_FRAME, parseQuery } from './room.mjs';
 import { SOURCES } from '../build.mjs';
+import { pairRequest, memoryBoxes } from './pair.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
@@ -38,7 +39,15 @@ function memoryRoom() {
 
 export function startDevRelay(port = 0, host = '127.0.0.1') {
   const rooms = new Map();
-  const server = http.createServer((req, res) => {
+  const boxes = memoryBoxes();
+  const server = http.createServer(async (req, res) => {
+    if (req.url.startsWith('/api/pair')) {
+      let raw = '';
+      for await (const c of req) { raw += c; if (raw.length > 8192) break; }
+      const [status, body] = await pairRequest({ method: req.method, url: req.url, ip: req.socket.remoteAddress, json: () => JSON.parse(raw) }, boxes);
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(body));
+    }
     const name = new URL(req.url, 'http://x').pathname.slice(1) || 'index.html';
     const src = SOURCES[name];
     if (!src) { res.writeHead(404); return res.end('Not found'); }

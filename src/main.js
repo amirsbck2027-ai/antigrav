@@ -318,6 +318,7 @@ function registerIpc() {
   h('remote:stop', () => remote.stop());
   h('remote:rotate', () => remote.rotate());
   h('remote:relay', (arg) => remote.setRelay(arg || {}));
+  h('remote:paircode', () => remote.pairCode());
   h('remote:port', (port) => remote.setPort(port));
   h('remote:tunnel', (on) => (on ? remote.startTunnel() : (remote.stopTunnel(), remote.onChange(), remote.status())));
   // QR code as an SVG path, drawn by the window.

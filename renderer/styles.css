@@ -1628,3 +1628,4 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
 .team-card .tc-evs { margin: 0 16px 14px; }
 .rc-relay { padding: 0 16px 12px; }
 .rc-relay .set-in { width: 100%; font: 12.5px var(--mono); }
+.rc-code { font-family: var(--mono, ui-monospace, monospace); font-size: 15px; letter-spacing: 2px; padding: 1px 7px; border-radius: 6px; background: var(--hover, rgba(127,127,127,.15)); color: var(--text); user-select: all; }

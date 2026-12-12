@@ -203,8 +203,14 @@
   // ---------- views ----------
   function render() {
     if (S.unpaired) {
+      if (S.codePair) return renderCodePair();
       app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Pair this phone</h1>
-        <p>Open Hivemind on your computer, go to <b>Settings → Remote control</b>, and scan the QR code.</p></div>`;
+        <p>Open Hivemind on your computer, go to <b>Settings → Phone remote</b>, and scan the QR code.</p></div>`;
+      if (S.codePair === undefined) {
+        S.codePair = false;
+        // The relay page can also pair with a short code (the computer's own page cannot).
+        fetch('/api/pair', { cache: 'no-store' }).then((r) => r.json()).then((j) => { if (j && j.relay) { S.codePair = true; render(); } }).catch(() => {});
+      }
       return;
     }
     if (S.view === 'chat' && S.thread) return renderChat();
@@ -220,6 +226,57 @@
     $('#newBtn').onclick = () => { vib(); openChat(null); };
     renderAgents();
     renderList();
+  }
+
+  // Pair by typing the code from the computer. Works inside an app added to the home screen,
+  // which keeps its own storage and so never sees a QR code scanned in the browser.
+  function renderCodePair() {
+    app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Pair this phone</h1>
+      <p>In Hivemind on your computer, open <b>Settings → Phone remote</b> and press <b>Get code</b>. Type it here.</p>
+      <form id="codeForm" class="code-form"><input id="codeIn" class="code-in" placeholder="XXXX-XXXX" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go">
+        <button class="done" id="codeGo">Pair</button></form>
+      <p class="code-err" id="codeErr"></p>
+      <p class="code-tip">Want an app icon? Add this page to your home screen first, then pair from there.</p></div>`;
+    const inp = $('#codeIn');
+    inp.oninput = () => {
+      const v = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+      inp.value = v.length > 4 ? `${v.slice(0, 4)}-${v.slice(4)}` : v;
+    };
+    $('#codeForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const go = $('#codeGo');
+      $('#codeErr').textContent = '';
+      go.disabled = true;
+      go.textContent = 'Pairing…';
+      try {
+        await pairWithCode(inp.value);
+        location.reload();
+      } catch (err) {
+        $('#codeErr').textContent = err.message || 'That did not work. Try a new code.';
+        go.disabled = false;
+        go.textContent = 'Pair';
+      }
+    };
+  }
+
+  async function pairWithCode(code) {
+    const norm = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (norm.length !== 8) throw new Error('The code has 8 letters and numbers, like ABCD-2345.');
+    const te = new TextEncoder();
+    const fromB64 = (x) => { x = String(x).replace(/-/g, '+').replace(/_/g, '/'); while (x.length % 4) x += '='; return Uint8Array.from(atob(x), (c) => c.charCodeAt(0)); };
+    const salt = te.encode('hivemind-pair-v1');
+    const base = await crypto.subtle.importKey('raw', te.encode(norm), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 210000, hash: 'SHA-256' }, base, 512));
+    const id = Array.from(bits.slice(0, 32), (b) => b.toString(16).padStart(2, '0')).join('');
+    const r = await fetch(`/api/pair?id=${id}`, { cache: 'no-store' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `The relay answered ${r.status}.`);
+    const d = JSON.parse(j.blob);
+    const key = await crypto.subtle.importKey('raw', bits.slice(32), 'AES-GCM', false, ['decrypt']);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(d.iv), additionalData: salt }, key, fromB64(d.ct));
+    const c = JSON.parse(new TextDecoder().decode(pt));
+    if (!c || !c.r || !c.k) throw new Error('That code did not hold a pairing. Make a new one.');
+    localStorage.setItem('relay', JSON.stringify({ room: c.r, key: c.k }));
   }
 
   function renderAgents() {

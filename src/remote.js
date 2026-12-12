@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
-const { RelayLink, newRoom, newKey: newRelayKey } = require('./relay-client');
+const { RelayLink, newRoom, newKey: newRelayKey, newPairCode, pairSeal } = require('./relay-client');
 
 // The relay every copy of Hivemind uses unless the user pastes their own. Set once in
 // package.json ("hivemind": { "relayUrl": "https://..." }) before a release.
@@ -121,6 +121,19 @@ class Remote {
     if (!this.relayOn(r) || !this.relayUrl(r) || !(this.server && this.server.listening)) return;
     this.link = new RelayLink({ url: this.relayUrl(r), room: r.relayRoom, key: r.relayKey, route: (m, p, b) => this.route(m, p, b), onChange: () => this.onChange() });
     this.link.start();
+  }
+
+  // A short code for a phone that opens the relay page by itself (for example from the home screen).
+  async pairCode() {
+    const r = this.cfg();
+    const url = this.relayUrl(r);
+    if (!url || !this.link || this.link.state !== 'on') throw new Error('Turn on the Hivemind relay first, and wait until it says Connected.');
+    const code = newPairCode();
+    const { id, blob } = await pairSeal(code, { r: r.relayRoom, k: r.relayKey });
+    const res = await fetch(`${url}/api/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, blob }) });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(res.status === 404 ? 'This relay is older and has no pairing codes yet. Deploy the relay again.' : j.error || `The relay answered ${res.status}.`);
+    return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expires: j.expires || Date.now() + 10 * 60 * 1000, url };
   }
 
   stopRelay() {

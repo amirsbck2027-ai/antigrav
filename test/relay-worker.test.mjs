@@ -13,11 +13,12 @@ class FakeSocket {
 globalThis.WebSocketPair = class { constructor() { const a = new FakeSocket(); const b = new FakeSocket(); a.peer = b; b.peer = a; return { 0: a, 1: b }; } };
 globalThis.WebSocketRequestResponsePair = class { constructor(req, res) { this.req = req; this.res = res; } };
 const RealResponse = globalThis.Response;
+const RealRequest = globalThis.Request;
 globalThis.Response = class extends RealResponse {
   constructor(body, init = {}) { super(body, init.status === 101 ? { status: 200 } : init); this.ws = init.webSocket; this.realStatus = init.status || 200; }
 };
 
-const { RelayRoom, default: worker } = await import('../relay/worker.mjs');
+const { RelayRoom, PairBox, default: worker } = await import('../relay/worker.mjs');
 
 function fakeCtx() {
   const accepted = []; // [ws, tags]
@@ -98,6 +99,51 @@ assert.strictEqual(await worker.fetch(new Request('https://relay.test/'), env), 
 assert.strictEqual((await worker.fetch(new Request(url({ room })), env)).status, 426);
 assert.strictEqual((await worker.fetch(new Request(url({ room: 'bad' }), { headers: { Upgrade: 'websocket' } }), env)).status, 400);
 assert.strictEqual(await worker.fetch(new Request(url({ room }), { headers: { Upgrade: 'websocket' } }), env), 'room');
+
+// Pairing codes through the worker, with one PairBox object per name.
+{
+  const boxes = new Map();
+  const PAIRS = {
+    idFromName: (n) => n,
+    get: (n) => {
+      if (!boxes.has(n)) {
+        const st = new Map();
+        const c = { alarm: 0, storage: { get: async (k) => structuredClone(st.get(k)), put: async (k, v) => { st.set(k, structuredClone(v)); }, delete: async (k) => st.delete(k), setAlarm: async (t) => { c.alarm = t; }, deleteAll: async () => st.clear() } };
+        boxes.set(n, { obj: new PairBox(c), c, st });
+      }
+      return { fetch: (u, init) => boxes.get(n).obj.fetch(new RealRequest(u, init)) };
+    },
+  };
+  const penv = { ...env, PAIRS };
+  const ip = (n) => ({ 'CF-Connecting-IP': `10.0.0.${n}` });
+  const call = async (method, q, body, n = 1) => {
+    const res = await worker.fetch(new Request(`https://relay.test/api/pair${q}`, { method, headers: { ...ip(n), 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }), penv);
+    return [res.status, await res.json()];
+  };
+  const id = 'a'.repeat(64);
+  assert.deepStrictEqual(await call('GET', ''), [200, { relay: true }], 'the phone page can tell it is on a relay');
+  assert.strictEqual((await call('POST', '', { id: 'nope', blob: 'x' }))[0], 400);
+  assert.strictEqual((await call('POST', '', { id, blob: 'x'.repeat(3000) }))[0], 400, 'blob size capped');
+  let [st, body] = await call('POST', '', { id, blob: 'sealed' });
+  assert.strictEqual(st, 200);
+  assert.ok(body.expires > Date.now());
+  assert.ok(boxes.get(`id:${id}`).c.alarm >= body.expires, 'code wiped when it runs out');
+  assert.strictEqual((await call('POST', '', { id, blob: 'other' }))[0], 409, 'a live code is not replaced');
+  assert.strictEqual((await call('GET', `?id=${'b'.repeat(64)}`, null, 2))[0], 404, 'wrong code');
+  assert.deepStrictEqual(await call('GET', `?id=${id}`, null, 2), [200, { blob: 'sealed' }]);
+  assert.strictEqual((await call('GET', `?id=${id}`, null, 2))[0], 404, 'a code works once');
+  // Too many tries from one address.
+  let last;
+  for (let i = 0; i < 31; i++) last = await call('GET', `?id=${'c'.repeat(64)}`, null, 3);
+  assert.strictEqual(last[0], 429);
+  assert.strictEqual((await call('GET', `?id=${'c'.repeat(64)}`, null, 4))[0], 404, 'other addresses are not blocked');
+  // An expired code is gone.
+  const { pairOp } = await import('../relay/lib/pair.mjs');
+  const m = new Map();
+  const store = { get: async (k) => m.get(k), put: async (k, v) => { m.set(k, v); }, del: async (k) => { m.delete(k); } };
+  await pairOp('put', { blob: 'z' }, store, 1000);
+  assert.strictEqual((await pairOp('take', {}, store, 1000 + 11 * 60 * 1000)).res.status, 404);
+}
 
 ph.closed = [1000];
 await obj.alarm();
