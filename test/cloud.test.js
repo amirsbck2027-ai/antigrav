@@ -31,7 +31,11 @@ if (process.platform === 'win32') { console.log('cloud tests skipped on Windows 
   const fake = (n) => path.join(__dirname, 'fakes', `fake-${n}.js`);
   const config = {
     defaultWorkspace: dir, userName: 'Amir',
-    agents: [{ id: 'a1', name: 'Claude #1', provider: 'claude', cliPath: fake('claude'), approval: 'auto_edit', limits: {}, color: '#e08a5f' }],
+    agents: [
+      { id: 'a1', name: 'Claude #1', provider: 'claude', cliPath: fake('claude'), approval: 'auto_edit', limits: {}, color: '#e08a5f' },
+      { id: 'a2', name: 'Claude #2', provider: 'claude', cliPath: fake('claude'), approval: 'auto_edit', limits: {}, color: '#e08a5f' },
+      { id: 'a3', name: 'Antigravity', provider: 'antigravity', approval: 'auto_edit', limits: {}, color: '#7aa2ff' },
+    ],
     remote: { port: 46000 + Math.floor(Math.random() * 900), relayOn: true, relayUrl },
   };
   const pcData = path.join(dir, 'pc');
@@ -54,10 +58,12 @@ if (process.platform === 'win32') { console.log('cloud tests skipped on Windows 
   // Hivemind in Colab, with a "claude" CLI on its PATH.
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${fake('claude')}" "$@"\n`, { mode: 0o755 });
+  // The shim notes which login each run got, then runs the fake CLI.
+  const seen = path.join(dir, 'seen.log');
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\necho "$HIVEMIND_AGENT|$CLAUDE_CODE_OAUTH_TOKEN|\${CLAUDE_CODE_OAUTH_TOKEN_2:-none}" >> "${seen}"\nexec "${process.execPath}" "${fake('claude')}" "$@"\n`, { mode: 0o755 });
   const out = [];
   const child = spawn(process.execPath, [path.join(__dirname, '..', 'src', 'cloud.js')], {
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: path.join(dir, 'home'), HIVE_CLOUD_KEY: key, CLAUDE_CODE_OAUTH_TOKEN: 'test', HIVE_WORK: path.join(dir, 'work'), HIVE_DATA: path.join(dir, 'cloud') },
+    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: path.join(dir, 'home'), HIVE_CLOUD_KEY: key, CLAUDE_CODE_OAUTH_TOKEN: 'tok-one', CLAUDE_CODE_OAUTH_TOKEN_2: 'tok-two', HIVE_WORK: path.join(dir, 'work'), HIVE_DATA: path.join(dir, 'cloud') },
   });
   fs.mkdirSync(path.join(dir, 'home'));
   child.stdout.on('data', (d) => out.push(String(d)));
@@ -86,11 +92,19 @@ if (process.platform === 'win32') { console.log('cloud tests skipped on Windows 
     };
     const st = await ask('c1', 'GET', '/api/state');
     assert.ok(st.body.cloud, 'state says cloud');
-    assert.ok(st.body.agents.some((a) => a.id === 'a1'), 'same agent id as the computer');
+    assert.ok(st.body.agents.some((a) => a.id === 'a1') && st.body.agents.some((a) => a.id === 'a2'), 'same agent ids as the computer');
+    assert.ok(!st.body.agents.some((a) => a.id === 'a3'), 'no Gemini key, so no Antigravity account');
     assert.ok(st.body.threads.some((t) => t.id === t0.id), 'the computer\'s chat is there');
     const sent = await ask('c2', 'POST', '/api/send', { text: 'from colab', threadId: t0.id, agentId: 'a1' });
     assert.strictEqual(sent.status, 200, JSON.stringify(sent.body));
     await until(() => got.some((x) => x.ev === 'msg' && x.data.msg.status === 'done'), 15000, 'reply from Colab');
+    const n = got.filter((x) => x.ev === 'msg' && x.data.msg.status === 'done').length;
+    const sent2 = await ask('c3', 'POST', '/api/send', { text: 'second account', threadId: t0.id, agentId: 'a2' });
+    assert.strictEqual(sent2.status, 200, JSON.stringify(sent2.body));
+    await until(() => got.filter((x) => x.ev === 'msg' && x.data.msg.status === 'done').length > n, 15000, 'reply from the second account');
+    const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
+    assert.ok(lines.includes('Claude #1|tok-one|none'), `first account uses the first login: ${lines}`);
+    assert.ok(lines.includes('Claude #2|tok-two|none'), `second account uses the second login: ${lines}`);
 
     // The computer comes back: Colab steps aside and the computer gets the chat.
     await new Promise((r) => setTimeout(r, 3500)); // Colab leaves its copy on the relay within seconds

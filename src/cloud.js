@@ -14,6 +14,11 @@
 //   HIVE_WORK       where projects are cloned (default ~/hivemind-projects)
 //   HIVE_DATA       where chats are kept (default ~/.hivemind-cloud)
 //   GH_TOKEN        optional, lets it clone private repos and push the work
+// Logins, one per account. Add _2, _3 ... _9 for more accounts of the same AI, numbered in the same
+// order as the accounts in Hivemind on the computer:
+//   CLAUDE_CODE_OAUTH_TOKEN  from `claude setup-token` (or ANTHROPIC_API_KEY, billed per use)
+//   CODEX_AUTH_JSON          the text of that account's Codex auth.json (or OPENAI_API_KEY, billed per use)
+//   GEMINI_API_KEY           a Google AI Studio key, used for Gemini and Antigravity accounts
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -49,15 +54,38 @@ function which(bin) {
   return '';
 }
 
-// Which AI CLIs can run here: installed, and signed in through the notebook's secrets.
-function availableProviders() {
-  const home = os.homedir();
-  const out = new Set();
-  if (which('claude') && (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY)) out.add('claude');
-  if (which('codex') && (fs.existsSync(path.join(home, '.codex', 'auth.json')) || process.env.OPENAI_API_KEY)) out.add('codex');
-  if (which('gemini') && (process.env.GEMINI_API_KEY || fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json')))) out.add('gemini');
+// The logins the notebook passed in, one entry per account, in order: NAME, NAME_2 ... NAME_9.
+// They are taken out of this process's environment, so no AI can read another account's login.
+const LOGIN_VARS = {
+  claude: [['CLAUDE_CODE_OAUTH_TOKEN', 'env'], ['ANTHROPIC_API_KEY', 'env']],
+  codex: [['CODEX_AUTH_JSON', 'file'], ['OPENAI_API_KEY', 'env']],
+  gemini: [['GEMINI_API_KEY', 'env']],
+};
+function takeLogins(env = process.env) {
+  const out = { claude: [], codex: [], gemini: [] };
+  for (const [p, vars] of Object.entries(LOGIN_VARS)) {
+    for (const [name, how] of vars) {
+      for (let i = 1; i <= 9; i++) {
+        const k = i === 1 ? name : `${name}_${i}`;
+        const v = String(env[k] || '').trim();
+        delete env[k];
+        if (!v) continue;
+        out[p].push(how === 'file' ? { authJson: v, label: k } : { env: { [name]: v }, label: k });
+      }
+    }
+  }
   return out;
 }
+
+// Which AI CLIs can run here: installed, and given at least one login.
+function availableProviders(logins) {
+  const out = new Set();
+  for (const p of Object.keys(logins)) if (logins[p].length && which(p)) out.add(p);
+  return out;
+}
+
+// Gemini and Antigravity accounts on the computer both run with the Gemini CLI here.
+const cloudProvider = (p) => (p === 'antigravity' ? 'gemini' : p);
 
 const COLORS = { claude: '#e08a5f', codex: '#5fd39a', gemini: '#7aa2ff' };
 const NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
@@ -72,9 +100,10 @@ async function main() {
   fs.mkdirSync(work, { recursive: true });
   fs.mkdirSync(data, { recursive: true });
 
-  const providers = availableProviders();
+  const logins = takeLogins();
+  const providers = availableProviders(logins);
   if (!providers.size) { console.error('No AI is signed in. Add at least one secret in the notebook: CLAUDE_CODE_OAUTH_TOKEN, CODEX_AUTH_JSON or GEMINI_API_KEY.'); process.exit(3); }
-  log('AIs ready here:', [...providers].map((p) => NAMES[p]).join(', '));
+  log('AIs ready here:', [...providers].map((p) => `${NAMES[p]} (${logins[p].length} account${logins[p].length > 1 ? 's' : ''})`).join(', '));
 
   const config = {
     agents: [],
@@ -87,14 +116,39 @@ async function main() {
   const saveConfig = () => {};
   const session = `hivemind-colab-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}`;
 
-  // Each agent keeps the id the computer gave it, so queued messages reach the right one.
+  // Gives an account its login: its own token or key, or its own Codex auth.json in its own folder.
+  // A Codex file is written once per session, so the tokens Codex refreshes are kept.
+  const withLogin = (agent, login) => {
+    if (login.authJson) {
+      const dir = path.join(data, 'profiles', agent.id);
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const f = path.join(dir, 'auth.json');
+      if (!fs.existsSync(f)) fs.writeFileSync(f, login.authJson, { mode: 0o600 });
+    }
+    return { ...agent, approval: 'auto_edit', limits: {}, useDefaultLogin: false, cloudEnv: login.env || {} };
+  };
+  const said = new Set();
+  // Each agent keeps the id the computer gave it, so queued messages reach the right one. The
+  // computer's accounts of one AI get the Colab logins in order (secret, secret_2, ...); with fewer
+  // logins than accounts they take turns, and extra logins become accounts of their own.
   const setAgents = (list) => {
     const next = [];
+    const used = { claude: 0, codex: 0, gemini: 0 };
     for (const a of list || []) {
-      if (!a || typeof a.id !== 'string' || !providers.has(a.provider)) continue;
-      next.push({ id: a.id, name: a.name || NAMES[a.provider], provider: a.provider, color: a.color || COLORS[a.provider], approval: 'auto_edit', limits: {}, useDefaultLogin: true });
+      const p = a && cloudProvider(a.provider);
+      if (!a || typeof a.id !== 'string' || !providers.has(p)) continue;
+      const login = logins[p][used[p] % logins[p].length];
+      const name = a.name || NAMES[p];
+      if (!said.has(a.id)) { said.add(a.id); log(`${name} uses ${login.label}`); }
+      used[p]++;
+      next.push(withLogin({ id: a.id, name, accountLabel: a.accountLabel || '', provider: p, color: a.color || COLORS[p] }, login));
     }
-    for (const p of providers) if (!next.some((a) => a.provider === p)) next.push({ id: `cloud-${p}`, name: `${NAMES[p]} (Colab)`, provider: p, color: COLORS[p], approval: 'auto_edit', limits: {}, useDefaultLogin: true });
+    for (const p of providers) {
+      for (let i = used[p]; i < logins[p].length; i++) {
+        const n = i + 1;
+        next.push(withLogin({ id: `cloud-${p}-${n}`, name: `${NAMES[p]} ${n > 1 ? `#${n} ` : ''}(Colab)`, provider: p, color: COLORS[p] }, logins[p][i]));
+      }
+    }
     config.agents = next;
     hub.emit('agents');
   };
@@ -216,4 +270,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(e.stack || e.message); process.exit(1); });
-module.exports = { readKey };
+module.exports = { readKey, takeLogins };

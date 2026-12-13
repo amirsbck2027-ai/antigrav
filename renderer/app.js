@@ -2803,7 +2803,43 @@ function remoteCardHtml() {
 function colabRow(r) {
   return setRow('Run in Colab when this computer is off',
     'Your phone gets a Run now in Colab button while this computer is off. Copy the key once into the notebook\'s secrets (HIVEMIND_KEY). It uses your Colab credits only while it runs, and stops itself after 10 quiet minutes or when this computer is back.',
-    `<div class="rc-colab"><button class="btn sm" id="rcColabKey">${icon('copy', 13)}Copy Colab key</button>${r.cloudNotebook ? `<button class="btn sm ghost" id="rcColabOpen">${icon('globe', 13)}Open notebook</button>` : ''}</div>`);
+    `<div class="rc-colab"><button class="btn sm" id="rcColabKey">${icon('copy', 13)}Copy Colab key</button><button class="btn sm ghost" id="rcColabLogins">${icon('login', 13)}Logins for Colab</button>${r.cloudNotebook ? `<button class="btn sm ghost" id="rcColabOpen">${icon('globe', 13)}Open notebook</button>` : ''}</div>`);
+}
+
+// Each account's Colab secret name. Accounts of one AI are numbered in this list's order, the same
+// order Hivemind in Colab hands out the logins (Gemini and Antigravity share GEMINI_API_KEY).
+function colabSecrets() {
+  const base = { claude: 'CLAUDE_CODE_OAUTH_TOKEN', codex: 'CODEX_AUTH_JSON', gemini: 'GEMINI_API_KEY', antigravity: 'GEMINI_API_KEY' };
+  const n = {};
+  const out = [];
+  for (const a of S.agents) {
+    const b = base[a.provider];
+    if (!b) continue;
+    n[b] = (n[b] || 0) + 1;
+    out.push({ a, secret: n[b] === 1 ? b : `${b}_${n[b]}` });
+  }
+  return out;
+}
+function colabLoginsMenu(anchor) {
+  const list = colabSecrets();
+  if (!list.length) return toast('Add a Claude, Codex, Gemini or Antigravity account first.', true);
+  openMenu(anchor, [
+    { label: 'Pick an account. Its Colab secret name is under it.' },
+    ...list.map(({ a, secret }) => ({
+      lead: icon(a.provider === 'codex' ? 'copy' : a.provider === 'claude' ? 'terminal' : 'sparkle'),
+      html: esc(a.name) + (a.accountLabel ? ` <span class="muted">${esc(a.accountLabel)}</span>` : ''),
+      sub: a.provider === 'codex' ? `Copy login as ${secret}` : a.provider === 'claude' ? `Get a token as ${secret}` : `Google AI Studio key as ${secret}`,
+      info: a.provider !== 'codex' && a.provider !== 'claude',
+      run: async () => {
+        let r; try { r = await call('colab:login', a.id); } catch { return; }
+        if (!r) return;
+        if (r.error) return toast(r.error, true);
+        if (r.copied) return toast(`${a.name}'s login copied. In Colab, add it as the secret ${secret}. Anyone with it can use this account.`);
+        if (r.manual) return toast(`Run this in a terminal, then paste the token as ${secret}: ${r.manual}`);
+        toast(`A console opened for ${a.name}. Paste the token it prints as the Colab secret ${secret}.`);
+      },
+    })),
+  ]);
 }
 async function drawQr() {
   const r = S.remote;
@@ -2867,6 +2903,7 @@ function wireRemote() {
       toast('Colab key copied. Paste it as the HIVEMIND_KEY secret in Colab. Anyone with it can act as this computer.');
     }
     if (b.id === 'rcColabOpen') call('shell:openExternal', S.remote.cloudNotebook);
+    if (b.id === 'rcColabLogins') colabLoginsMenu(b);
     if (b.id === 'rcTun') { const r = await call('remote:tunnel', S.remote.tunnel.state !== 'on'); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); }
     if (b.id === 'rcGetCf') call('shell:openExternal', 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
     if (b.id === 'rcRotate') {

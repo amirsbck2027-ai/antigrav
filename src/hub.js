@@ -359,7 +359,8 @@ class Hub extends EventEmitter {
       fs.writeFileSync(promptFile, prompt);
     }
     const args = provider.buildArgs(run, { resumeId: opts.resumeId, effort: opts.effort, images: opts.images || [], github: !!gh, promptFile });
-    const env = { ...process.env, ...provider.profileEnv(agent, profileDir), ...((gh && gh.env) || {}), HIVEMIND_AGENT: agent.name };
+    // cloudEnv: the one login Hivemind in Colab gave this account (its own token or key).
+    const env = { ...process.env, ...provider.profileEnv(agent, profileDir), ...(agent.cloudEnv || {}), ...((gh && gh.env) || {}), HIVEMIND_AGENT: agent.name };
     const cli = provider.resolveCli ? provider.resolveCli(agent.cliPath || provider.defaultCli) : (agent.cliPath || provider.defaultCli);
     const wsDir = this.wsPath(thread.workspace);
     const cwd = wsDir && fs.existsSync(wsDir) ? wsDir : require('os').homedir();

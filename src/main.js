@@ -322,6 +322,22 @@ function registerIpc() {
   h('remote:relay', (arg) => remote.setRelay(arg || {}));
   h('remote:paircode', () => remote.pairCode());
   h('remote:cloudkey', () => ({ key: remote.cloudKey() }));
+  // One account's login for a Colab secret. Codex: the account's auth.json goes to the clipboard.
+  // Claude: a console opens with that account signed in and runs claude setup-token.
+  h('colab:login', (id) => {
+    const a = config.agents.find((x) => x.id === id);
+    if (!a) throw new Error('That account is gone.');
+    if (a.provider === 'codex') {
+      const home = a.useDefaultLogin ? (process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) : path.join(dataDir(), 'profiles', a.id);
+      let text = '';
+      try { text = fs.readFileSync(path.join(home, 'auth.json'), 'utf8'); } catch {}
+      if (!/"(tokens|OPENAI_API_KEY)"/.test(text)) return { error: `${a.name} has no Codex sign-in saved in a file. Sign it in from Accounts first.` };
+      clipboard.writeText(text);
+      return { copied: true };
+    }
+    if (a.provider === 'claude') return openConsole(a, 'claude setup-token', 'Copy the token it prints, then paste it into the Colab secret.');
+    return { error: 'This account uses GEMINI_API_KEY in Colab.' };
+  });
   h('remote:port', (port) => remote.setPort(port));
   h('remote:tunnel', (on) => (on ? remote.startTunnel() : (remote.stopTunnel(), remote.onChange(), remote.status())));
   // QR code as an SVG path, drawn by the window.
