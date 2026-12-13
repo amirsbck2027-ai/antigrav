@@ -932,7 +932,7 @@
       if (r && r.queued) {
         S.pendingList.push({ threadId: S.thread.id || null, title: S.thread.id ? S.thread.title : 'New chat', text, at: Date.now() });
         savePending();
-        toast('Saved. It runs when your computer is back.');
+        toast(colabLink() ? 'Saved. It runs as soon as Colab or your computer is online.' : 'Saved. It runs when your computer is back.');
         if (!S.thread.id) back(); else { paintPending(); const box = $('#msgs'); if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); }
       } else if (!S.thread.id) { await openChat(r.threadId); } else { const t = await api(`thread/${r.threadId}`); S.thread = t; renderChat(); }
     } catch (e) { toast(e.message, true); } finally { S.sending = false; }

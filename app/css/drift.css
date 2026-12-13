@@ -1006,3 +1006,6 @@ b.ad { color: var(--ok); font-weight: 500; } b.dl { color: var(--bad); font-weig
   .mp .mp-sub { display: none; }
   .mp-slot:not(:empty) + .t-title { display: none; }
 }
+/* menus fade out */
+.menu.out { animation: menuout .12s ease forwards; }
+@keyframes menuout { to { opacity: 0; transform: translateY(2px) scale(.98); } }

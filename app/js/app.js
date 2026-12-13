@@ -72,7 +72,16 @@ const fail = (e) => toast(e && e.message ? e.message : String(e), { err: true })
 
 // ---------- menus ----------
 let menuEl = null;
-function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; document.removeEventListener('mousedown', menuAway, true); } }
+function closeMenu() {
+  if (!menuEl) return;
+  const m = menuEl;
+  menuEl = null;
+  document.removeEventListener('mousedown', menuAway, true);
+  if (m._anchor) m._anchor.classList.remove('open');
+  m.classList.add('out');
+  m.style.pointerEvents = 'none';
+  setTimeout(() => m.remove(), 130);
+}
 function menuAway(e) { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }
 // items: [{ label, icon, sub, on, danger, disabled, right, fn } | 'sep' | { head }]
 function openMenu(anchor, items, opts = {}) {
