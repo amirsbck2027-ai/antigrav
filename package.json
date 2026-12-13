@@ -1,72 +1,17 @@
 {
-  "name": "hivemind",
-  "productName": "Hivemind",
-  "version": "0.1.0",
-  "description": "One chat app for all your AI coding subscriptions, with a shared brain.",
-  "main": "src/main.js",
-  "hivemind": {
-    "relayUrl": "https://hivemind-relay.amirs3486j.workers.dev",
-    "cloudNotebook": "https://colab.research.google.com/github/amirsbck2027-ai/antigrav/blob/HEAD/colab/hivemind-cloud.ipynb"
-  },
-  "author": "Hivemind",
+  "name": "drift",
+  "private": true,
+  "version": "1.0.0",
+  "description": "One desktop app for all your AI coding plans: Claude Code, Codex, Gemini and Antigravity, side by side, with a shared brain.",
   "license": "MIT",
   "scripts": {
-    "start": "electron .",
-    "relay:deploy": "cd relay && npm install && npx wrangler deploy",
-    "check": "node --check src/main.js && node --check src/github.js && node --check renderer/prism.js && node --check renderer/logos.js && node --check renderer/ghpage.js && node --check src/efforts.js && node --check src/remote.js && node --check src/relay-client.js && node --check relay/lib/room.mjs && node --check relay/lib/dev.mjs && node --check relay/worker.mjs && node --check src/team.js && node --check renderer/remote/app.js && node --check renderer/markdown.js && node --check src/webapps.js && node --check src/preload.js && node --check renderer/app.js && node --check renderer/panel.js && node --check renderer/graph.js && node --check src/shells.js && node --check src/cloud.js && node test/hub.test.js && node test/relay-worker.test.mjs && node test/cloud.test.js && node test/links.test.js && node test/push.test.js",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
-    "release": "electron-builder --win nsis --x64 --publish always"
+    "dev": "tauri dev",
+    "build": "tauri build --bundles nsis",
+    "web": "cargo run -p drift-core --example dev",
+    "test": "cargo test -p drift-core && node test/relay-worker.test.mjs",
+    "relay:deploy": "cd relay && npm install && node build.mjs && npx wrangler deploy"
   },
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
-  },
-  "build": {
-    "appId": "app.hivemind.desktop",
-    "productName": "Hivemind",
-    "copyright": "Hivemind",
-    "directories": {
-      "output": "dist",
-      "buildResources": "build"
-    },
-    "files": [
-      "src/**",
-      "renderer/**",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "build/icon.png",
-      "signAndEditExecutable": true
-    },
-    "nsis": {
-      "oneClick": true,
-      "perMachine": false,
-      "artifactName": "Hivemind-Setup-${version}.exe",
-      "shortcutName": "Hivemind",
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "deleteAppDataOnUninstall": false
-    },
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "amirsbck2027-ai",
-        "repo": "antigrav",
-        "releaseType": "release"
-      }
-    ]
-  },
-  "dependencies": {
-    "electron-updater": "^6.8.11",
-    "qrcode-generator": "^1.5.2",
-    "ws": "^8.18.0"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

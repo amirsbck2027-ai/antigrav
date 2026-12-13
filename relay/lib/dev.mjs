@@ -72,5 +72,5 @@ export function startDevRelay(port = 0, host = '127.0.0.1') {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  startDevRelay(+process.argv[2] || 8787).then(({ port }) => console.log(`Hivemind relay on http://127.0.0.1:${port}`));
+  startDevRelay(+process.argv[2] || 8787).then(({ port }) => console.log(`Drift relay on http://127.0.0.1:${port}`));
 }

@@ -5,12 +5,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-export const SOURCES = {
-  'index.html': '../renderer/remote/index.html', 'app.js': '../renderer/remote/app.js', 'app.css': '../renderer/remote/app.css',
-  'manifest.json': '../renderer/remote/manifest.json', 'icon.svg': '../renderer/remote/icon.svg',
-  'icon-180.png': '../renderer/remote/icon-180.png', 'icon-512.png': '../renderer/remote/icon-512.png',
-  'logos.js': '../renderer/logos.js', 'markdown.js': '../renderer/markdown.js',
-};
+export const SOURCES = Object.fromEntries(
+  ['index.html', 'app.js', 'app.css', 'manifest.json', 'icon.svg', 'icon-180.png', 'icon-512.png', 'logos.js', 'markdown.js'].map((n) => [n, `../app/phone/${n}`]),
+);
 const HEADERS = `/*
   Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Drift</title>
+  <link rel="stylesheet" href="css/drift.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="side" id="side">
+      <div class="side-in">
+        <div class="side-head" data-tauri-drag-region>
+          <span class="brand" data-tauri-drag-region><span id="brandMark"></span>Drift</span>
+          <span class="grow" data-tauri-drag-region></span>
+          <button class="icon-btn sm" id="sideClose" title="Hide sidebar (Ctrl+B)"></button>
+        </div>
+        <div class="side-body">
+          <div class="side-acts">
+            <button class="new-chat" id="newChat"></button>
+            <button class="sq-btn" id="searchBtn" title="Search chats (Ctrl+K)"></button>
+          </div>
+          <nav class="nav" id="nav"></nav>
+          <div class="threads" id="threads"></div>
+        </div>
+        <div class="side-foot" id="sideFoot"></div>
+      </div>
+    </aside>
+    <section class="content" id="content">
+      <div class="bgfx" aria-hidden="true"><canvas id="glyphs"></canvas><div class="aurora"></div></div>
+      <header class="titlebar" id="titlebar">
+        <button class="icon-btn" id="sideOpen" title="Show sidebar (Ctrl+B)"></button>
+        <div class="t-title" id="tTitle" data-tauri-drag-region></div>
+        <span class="grow" data-tauri-drag-region></span>
+        <div id="tActs" style="display:flex;gap:2px;align-items:center"></div>
+        <div class="winctl" id="winctl"></div>
+      </header>
+      <main class="view" id="main"></main>
+    </section>
+  </div>
+  <div class="toasts" id="toasts"></div>
+  <script src="js/bridge.js"></script>
+  <script src="js/icons.js"></script>
+  <script src="js/logos.js"></script>
+  <script src="js/markdown.js"></script>
+  <script src="js/fx.js"></script>
+  <script src="js/graph.js"></script>
+  <script src="js/app.js"></script>
+  <script src="js/home.js"></script>
+  <script src="js/chat.js"></script>
+  <script src="js/preview.js"></script>
+  <script src="js/settings.js"></script>
+  <script src="js/github.js"></script>
+  <script src="js/brain.js"></script>
+  <script>boot();</script>
+</body>
+</html>

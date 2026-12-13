@@ -1,0 +1,655 @@
+/* global S, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
+// Chat: the message list, the team run card and the composer.
+// Messages are patched in place by id, so streaming never re-draws the page.
+
+// ---------- composer state ----------
+const C = {
+  mode: localStorage.getItem('mode') || 'solo',
+  agentId: localStorage.getItem('agentId') || '',
+  teamIds: JSON.parse(localStorage.getItem('teamIds') || '[]'),
+  leadId: localStorage.getItem('leadId') || '',
+  model: {}, effort: {},
+  atts: [],
+  skill: null, // { name, desc } suggested for the draft
+  skillOff: false,
+  slash: { open: false, items: [], sel: 0, cache: {} },
+  models: {},
+};
+const saveC = () => {
+  localStorage.setItem('mode', C.mode);
+  localStorage.setItem('agentId', C.agentId);
+  localStorage.setItem('teamIds', JSON.stringify(C.teamIds));
+  localStorage.setItem('leadId', C.leadId);
+};
+function curAgent() {
+  const t = S.thread;
+  const pref = (t && t.agentId) || C.agentId;
+  return S.agents.find((a) => a.id === pref) || S.agents[0] || null;
+}
+function teamList() {
+  const ids = C.teamIds.filter((id) => S.agents.some((a) => a.id === id));
+  return ids.length >= 2 ? ids : S.agents.slice(0, 4).map((a) => a.id);
+}
+const busyHere = () => !!(S.thread && S.thread.messages.some((m) => m.status === 'running' || (m.role === 'team' && !['done', 'error', 'stopped'].includes(m.status))));
+
+function composerHtml(ctx = {}) {
+  return `<div class="dock-in">
+    <div class="ctx" id="ctx">${ctxHtml()}</div>
+    <div class="composer ${C.mode === 'team' ? 'team-mode' : ''}" id="composer">
+      ${Fx.mascots()}
+      <div id="cStatus"></div>
+      <div class="c-atts" id="cAtts" style="display:none"></div>
+      <textarea class="draft" id="draft" rows="1" placeholder="${C.mode === 'team' ? 'Describe what the team should build…' : 'Ask anything, or type / for commands'}"></textarea>
+      <div class="c-tools">
+        <div class="left">
+          <button class="round" id="cAttach" title="Attach files">${icon('plus', 16)}</button>
+          ${seg([['solo', 'Solo', 'solo'], ['team', 'Team', 'team']], C.mode, 'sm')}
+          <span id="cPick"></span>
+        </div>
+        <div class="right"><span id="cSkill"></span><button class="send" id="send" disabled title="Send">${icon('send', 17)}</button></div>
+      </div>
+    </div>
+    <div class="under" id="under"></div>
+  </div>`;
+}
+
+function ctxHtml() {
+  const t = S.thread;
+  const ws = t ? t.workspace : (C.ws || (S.config && S.config.defaultWorkspace));
+  let h = `<button class="chip" id="wsBtn" title="${esc(ws)}">${icon('folder', 14)}<span>${esc(wsName(ws))}</span>${icon('down', 12)}</button>`;
+  if (t) h += `<button class="chip" id="gitBtn">${icon('branch', 14)}<span id="gitTxt">git</span></button>`;
+  if (t && t.preview && t.preview.url) h += `<button class="chip on" data-panel="preview">${icon('device', 14)}<span>Preview</span></button>`;
+  if (t && t.expo && t.expo.url) h += `<button class="chip on" data-panel="expo">${icon('qr', 14)}<span>Expo Go</span></button>`;
+  return h;
+}
+
+function pickHtml() {
+  if (!S.agents.length) return `<button class="pick" data-go="settings:accounts">${icon('plus', 15)}<b>Add account</b></button>`;
+  if (C.mode === 'team') {
+    const ids = teamList();
+    const lead = S.agents.find((a) => a.id === C.leadId && ids.includes(a.id)) || agent(ids[0]);
+    return `<button class="pick" id="pickTeam"><span style="display:flex">${ids.slice(0, 4).map((id, i) => `<span style="margin-left:${i ? -7 : 0}px">${logo((agent(id) || {}).provider, 'xs')}</span>`).join('')}</span><b>${ids.length} accounts</b><small class="hide-sm">lead ${esc(lead ? lead.name : '')}</small>${icon('down', 12, 'chev')}</button>`;
+  }
+  const a = curAgent();
+  const model = C.model[a.id] || a.model || '';
+  const eff = C.effort[a.id] || '';
+  return `<button class="pick" id="pickAgent">${logo(a.provider, 'xs')}<b>${esc(a.name)}</b>${icon('down', 12, 'chev')}</button>
+    <button class="pick" id="pickModel" title="Model and effort"><small style="display:inline">${esc(shortModel(model) || 'Default model')}${eff ? ` · ${esc(eff)}` : ''}</small>${icon('down', 12, 'chev')}</button>`;
+}
+const shortModel = (m) => String(m || '').replace(/^claude-/, '').replace(/-\d{8}$/, '');
+
+function underHtml() {
+  if (setting('composerUsage') === false || !S.agents.length) return '';
+  const list = C.mode === 'team' ? teamList().map(agent).filter(Boolean) : [curAgent()].filter(Boolean);
+  return list.slice(0, 4).map((a) => {
+    const live = S.agents.find((x) => x.id === a.id) || a;
+    const w = windows(live);
+    const p = (x) => (x && x.used != null ? Math.round(x.used) : null);
+    const h5 = p(w.h5), d7 = p(w.d7);
+    const cls = (v) => (v >= 90 ? 'bad' : v >= (setting('warnPct') || 80) ? 'warn' : '');
+    return `<span class="u">${logo(live.provider, 'xs')}${list.length === 1 ? esc(live.name) : ''}${h5 != null ? `<span class="hide-sm">5h</span><span class="bar"><i class="${cls(h5)}" style="width:${h5}%"></i></span>${h5}%` : ''}${d7 != null ? `<span class="hide-sm">week</span><span class="bar"><i class="${cls(d7)}" style="width:${d7}%"></i></span>${d7}%` : ''}${h5 == null && d7 == null ? '<span>no plan numbers yet</span>' : ''}${w.h5 && w.h5.resetsAt && list.length === 1 ? `<span class="hide-sm">· resets in ${untilTxt(w.h5.resetsAt)}</span>` : ''}</span>`;
+  }).join('');
+}
+
+function composerAgentsChanged() {
+  const p = $('#cPick');
+  if (!p) return;
+  const h = pickHtml();
+  if (p._h !== h) { p._h = h; p.innerHTML = h; }
+  const u = $('#under');
+  if (u) { const uh = underHtml(); if (u._h !== uh) { u._h = uh; u.innerHTML = uh; } }
+  syncBusy();
+}
+function syncBusy() {
+  const c = $('#composer');
+  if (!c) return;
+  const busy = busyHere();
+  c.classList.toggle('busy', busy);
+  const b = $('#send');
+  const has = $('#draft').value.trim() || C.atts.length;
+  b.classList.toggle('stop', busy && !has);
+  b.innerHTML = icon(busy && !has ? 'stop' : 'send', 17);
+  b.title = busy && !has ? 'Stop' : 'Send';
+  b.disabled = !busy && !has;
+  const mb = $('#mascots');
+  if (mb) mb.classList.toggle('busy', S.agents.some((a) => a.state === 'working'));
+  const st = $('#cStatus');
+  const run = S.thread && [...S.thread.messages].reverse().find((m) => m.role === 'team' && !['done', 'error', 'stopped'].includes(m.status));
+  const sh = run ? `<div class="c-status">${icon('team', 14)}<span class="grow">${teamLine(run)}</span></div>` : '';
+  if (st._h !== sh) { st._h = sh; st.innerHTML = sh; }
+}
+
+function autoGrow(d) {
+  d.style.height = 'auto';
+  d.style.height = `${Math.min(d.scrollHeight, innerHeight * 0.4)}px`;
+}
+
+function drawAtts() {
+  const el = $('#cAtts');
+  if (!el) return;
+  el.style.display = C.atts.length ? '' : 'none';
+  el.innerHTML = C.atts.map((f, i) => `<span class="att">${icon(/\.(png|jpe?g|gif|webp)$/i.test(f) ? 'image' : 'file', 13)}<span>${esc(wsName(f))}</span><button data-rm="${i}" title="Remove">${icon('x', 12)}</button></span>`).join('');
+}
+
+const pickSkill = debounce(async () => {
+  const d = $('#draft');
+  const el = $('#cSkill');
+  if (!d || !el) return;
+  const text = d.value.trim();
+  if (setting('skills') === 'off' || text.length < 12 || text.startsWith('/')) { C.skill = null; el.innerHTML = ''; return; }
+  const list = await call('skills:pick', text).catch(() => []);
+  if ($('#draft') !== d) return;
+  C.skill = list[0] || null;
+  C.skillList = list;
+  el.innerHTML = C.skill ? `<button class="skill-pick ${C.skillOff ? 'off' : ''}" id="skillBtn" title="${esc(C.skill.desc)}">${icon('book', 13)}<span>${esc(C.skillOff ? 'No skill' : C.skill.name)}</span></button>` : '';
+}, 450);
+
+function wireComposer(ctx = {}) {
+  const d = $('#draft');
+  const dock = $('#dock');
+  composerAgentsChanged();
+  drawAtts();
+  wireSeg($('#composer'), (v) => {
+    C.mode = v; saveC();
+    $('#composer').classList.toggle('team-mode', v === 'team');
+    d.placeholder = v === 'team' ? 'Describe what the team should build…' : 'Ask anything, or type / for commands';
+    composerAgentsChanged();
+  });
+  requestAnimationFrame(() => segInd($('#composer')));
+  d.oninput = () => { autoGrow(d); syncBusy(); slashUpdate(); pickSkill(); };
+  d.onkeydown = (e) => {
+    const sl = C.slash;
+    if (sl.open && sl.items.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); sl.sel = (sl.sel + (e.key === 'ArrowDown' ? 1 : sl.items.length - 1)) % sl.items.length; slashDraw(); return; }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); slashPick(sl.sel); return; }
+      if (e.key === 'Escape') { e.stopPropagation(); slashClose(); return; }
+    }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      const mod = e.ctrlKey || e.metaKey;
+      if (setting('sendKey') === 'mod-enter' && !mod) return;
+      e.preventDefault();
+      sendNow();
+    }
+  };
+  d.onblur = () => setTimeout(slashClose, 150);
+  d.onpaste = (e) => {
+    const files = [...((e.clipboardData || {}).files || [])].filter((f) => /^image\//.test(f.type));
+    if (!files.length) return;
+    e.preventDefault();
+    for (const f of files) {
+      const r = new FileReader();
+      r.onload = async () => {
+        try { const x = await call('attach:saveImage', { data: r.result, ext: (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg') }); C.atts.push(x.path); drawAtts(); syncBusy(); } catch (er) { fail(er); }
+      };
+      r.readAsDataURL(f);
+    }
+  };
+  dock.addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.closest('#send')) return sendNow();
+    if (t.closest('#cAttach')) { const f = await hive.pickFiles(); if (f.length) { C.atts.push(...f); drawAtts(); syncBusy(); } return; }
+    const rm = t.closest('[data-rm]');
+    if (rm) { C.atts.splice(+rm.dataset.rm, 1); drawAtts(); syncBusy(); return; }
+    if (t.closest('#pickAgent')) return agentMenu(t.closest('#pickAgent'));
+    if (t.closest('#pickModel')) return modelMenu(t.closest('#pickModel'));
+    if (t.closest('#pickTeam')) return teamMenu(t.closest('#pickTeam'));
+    if (t.closest('#skillBtn')) return skillMenu(t.closest('#skillBtn'));
+    if (t.closest('#wsBtn')) return wsMenu(t.closest('#wsBtn'));
+    if (t.closest('#gitBtn')) return gitMenu(t.closest('#gitBtn'));
+    const pn = t.closest('[data-panel]');
+    if (pn) return openPanel(pn.dataset.panel);
+    const g = t.closest('[data-go]');
+    if (g) return go(g.dataset.go);
+    const m = t.closest('.mascots .m');
+    if (m) Fx.heart(m.classList.contains('ember') ? 'ember' : 'iris');
+    const sp = t.closest('[data-slash]');
+    if (sp) slashPick(+sp.dataset.slash);
+  });
+  autoGrow(d);
+  if (S.thread) gitRefresh();
+}
+
+// ---------- pickers ----------
+function agentMenu(btn) {
+  const cur = curAgent();
+  openMenu(btn, [
+    { head: 'Account' },
+    ...S.agents.map((a) => ({ label: a.name, sub: [prov(a.provider).label, a.state !== 'idle' ? a.state : ''].filter(Boolean).join(' · '), logo: a.provider, on: cur && a.id === cur.id, fn: () => {
+      C.agentId = a.id; saveC();
+      if (S.thread) { S.thread.agentId = a.id; call('thread:update', { id: S.thread.id, patch: { agentId: a.id } }).catch(() => {}); }
+      composerAgentsChanged();
+    } })),
+    'sep',
+    { label: 'Manage accounts', icon: 'settings', fn: () => go('settings:accounts') },
+  ], { up: true });
+}
+async function modelMenu(btn) {
+  const a = curAgent();
+  if (!a) return;
+  if (!C.models[a.id]) C.models[a.id] = await call('models:list', a.id).catch(() => ({ models: [] }));
+  const ml = C.models[a.id];
+  const cur = C.model[a.id] || a.model || '';
+  const curE = C.effort[a.id] || '';
+  const efforts = ml.efforts || prov(a.provider).efforts || [];
+  openMenu(btn, [
+    { head: 'Model' },
+    { label: 'Default', sub: a.model ? `Account setting: ${a.model}` : 'What the CLI picks', on: !C.model[a.id], fn: () => { delete C.model[a.id]; composerAgentsChanged(); } },
+    ...(ml.models || []).slice(0, 14).map((m) => ({ label: shortModel(m), sub: ml.info && ml.info[m] && ml.info[m].desc ? ml.info[m].desc : '', on: cur === m && !!C.model[a.id], fn: () => { C.model[a.id] = m; composerAgentsChanged(); } })),
+    ...(efforts.length ? ['sep', { head: 'Effort' }, { label: 'Default', on: !curE, fn: () => { delete C.effort[a.id]; composerAgentsChanged(); } },
+      ...efforts.map((x) => ({ label: x[0].toUpperCase() + x.slice(1), on: curE === x, fn: () => { C.effort[a.id] = x; composerAgentsChanged(); } }))] : []),
+  ], { up: true });
+}
+function teamMenu(btn) {
+  const draw = () => {
+    const ids = teamList();
+    return [
+      { head: 'Team members' },
+      ...S.agents.map((a) => ({ label: a.name, sub: prov(a.provider).label, logo: a.provider, on: ids.includes(a.id), keep: true, fn: () => {
+        const cur = teamList();
+        C.teamIds = cur.includes(a.id) ? cur.filter((x) => x !== a.id) : [...cur, a.id];
+        if (C.teamIds.length < 2) toast('A team needs at least two accounts.');
+        saveC(); composerAgentsChanged(); reopen();
+      } })),
+      'sep', { head: 'Lead (plans and checks)' },
+      ...ids.map(agent).filter(Boolean).map((a) => ({ label: a.name, logo: a.provider, on: (C.leadId || ids[0]) === a.id, keep: true, fn: () => { C.leadId = a.id; saveC(); composerAgentsChanged(); reopen(); } })),
+    ];
+  };
+  const reopen = () => { const b = $('#pickTeam'); if (b) openMenu(b, draw(), { up: true }); };
+  openMenu(btn, draw(), { up: true });
+}
+function skillMenu(btn) {
+  const list = C.skillList || [];
+  openMenu(btn, [
+    { head: 'Skill for this message' },
+    ...list.map((k) => ({ label: k.name, sub: k.desc, icon: 'book', on: !C.skillOff && C.skill && C.skill.name === k.name, fn: () => { C.skill = k; C.skillOff = false; pickSkillDraw(); } })),
+    { label: 'No skill', icon: 'x', on: C.skillOff, fn: () => { C.skillOff = true; pickSkillDraw(); } },
+    'sep', { label: 'Skill library', icon: 'settings', fn: () => go('settings:skills') },
+  ], { up: true, alignRight: true });
+}
+function pickSkillDraw() {
+  const el = $('#cSkill');
+  if (el && C.skill) el.innerHTML = `<button class="skill-pick ${C.skillOff ? 'off' : ''}" id="skillBtn" title="${esc(C.skill.desc)}">${icon('book', 13)}<span>${esc(C.skillOff ? 'No skill' : C.skill.name)}</span></button>`;
+}
+async function wsMenu(btn) {
+  const t = S.thread;
+  const cur = t ? t.workspace : C.ws || S.config.defaultWorkspace;
+  const recent = [...new Set([S.config.defaultWorkspace, ...(S.config.recent || []), ...S.threads.map((x) => x.workspace)].filter(Boolean))].slice(0, 8);
+  const set = async (p) => {
+    if (!p) return;
+    call('recent:add', p).then((r) => { S.config.recent = r; }).catch(() => {});
+    if (t) { await call('thread:update', { id: t.id, patch: { workspace: p } }).catch(fail); t.workspace = p; }
+    else C.ws = p;
+    $('#ctx').innerHTML = ctxHtml();
+    if (t) gitRefresh();
+  };
+  openMenu(btn, [
+    { head: 'Working folder' },
+    ...recent.map((p) => ({ label: wsName(p), sub: p, icon: 'folder', on: p === cur, fn: () => set(p) })),
+    'sep',
+    { label: 'Choose folder…', icon: 'plus', fn: async () => set(await hive.pickFolder('Pick the working folder')) },
+    ...(cur ? [{ label: 'Open in file explorer', icon: 'external', fn: () => hive.openPath(cur) }] : []),
+  ], { up: true });
+}
+async function gitRefresh() {
+  const t = S.thread;
+  if (!t) return;
+  const g = await call('git:info', t.workspace).catch(() => null);
+  if (!S.thread || S.thread.id !== t.id) return;
+  S.git = g;
+  const el = $('#gitTxt');
+  if (el) el.textContent = g && g.repo ? `${g.branch || 'detached'}${g.changed ? ` · ${g.changed} changed` : ''}` : 'No git';
+}
+function gitMenu(btn) {
+  const g = S.git || {};
+  const cwd = S.thread && S.thread.workspace;
+  if (!g.repo) {
+    return openMenu(btn, [{ label: 'Start git here', icon: 'branch', fn: () => call('git:init', cwd).then(gitRefresh).catch(fail) }, { label: 'Open GitHub page', icon: 'github', fn: () => go('github') }], { up: true });
+  }
+  openMenu(btn, [
+    { head: g.github || 'Branches' },
+    ...(g.branches || []).slice(0, 10).map((b) => ({ label: b, icon: 'branch', on: b === g.branch, fn: () => call('git:checkout', { cwd, branch: b }).then(gitRefresh).catch(fail) })),
+    'sep',
+    { label: 'New branch…', icon: 'plus', fn: async () => { const b = await askBox('New branch', 'Branch name', '', 'Create'); if (b) call('git:checkout', { cwd, branch: b, create: true }).then(gitRefresh).catch(fail); } },
+    { label: 'Commit and push…', icon: 'upload', fn: () => go('github') },
+  ], { up: true });
+}
+
+// ---------- slash commands ----------
+async function slashUpdate() {
+  const d = $('#draft');
+  const v = d.value;
+  const m = /^\/([\w:.-]*)$/.exec(v);
+  if (!m || C.mode === 'team') return slashClose();
+  const a = curAgent();
+  if (!a) return;
+  if (!C.slash.cache[a.id]) C.slash.cache[a.id] = (await call('abilities:scan', { id: a.id, workspace: S.thread && S.thread.workspace }).catch(() => ({ items: [] }))).items || [];
+  const q = m[1].toLowerCase();
+  C.slash.items = C.slash.cache[a.id].filter((x) => x.kind === 'command' || x.kind === 'skill').filter((x) => !q || x.name.toLowerCase().includes(q)).slice(0, 30);
+  C.slash.sel = 0;
+  C.slash.open = !!C.slash.items.length;
+  slashDraw();
+}
+function slashDraw() {
+  let p = $('#slashPop');
+  if (!C.slash.open) { if (p) p.remove(); return; }
+  if (!p) { p = document.createElement('div'); p.className = 'pop'; p.id = 'slashPop'; $('#composer').appendChild(p); }
+  p.innerHTML = C.slash.items.map((x, i) => `<button class="pop-item ${i === C.slash.sel ? 'on' : ''}" data-slash="${i}">${icon(x.kind === 'skill' ? 'book' : 'hash', 14)}<b>/${esc(x.name)}</b><span>${esc(x.desc || '')}</span></button>`).join('');
+  const on = p.querySelector('.on');
+  if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function slashPick(i) {
+  const x = C.slash.items[i];
+  if (!x) return;
+  const d = $('#draft');
+  d.value = `/${x.name} `;
+  slashClose();
+  d.focus();
+  syncBusy();
+}
+function slashClose() { C.slash.open = false; const p = $('#slashPop'); if (p) p.remove(); }
+
+// ---------- send ----------
+async function sendNow() {
+  const d = $('#draft');
+  const text = d.value.trim();
+  if (!text && !C.atts.length) {
+    if (busyHere() && S.thread) { call('team:stop', S.thread.id).catch(() => {}); S.thread.messages.filter((m) => m.status === 'running').forEach((m) => call('agent:stop', { id: m.agentId, threadId: S.thread.id }).catch(() => {})); }
+    return;
+  }
+  if (!S.agents.length) { toast('Add an account first.', { err: true }); return go('settings:accounts'); }
+  const ids = teamList();
+  if (C.mode === 'team' && ids.length < 2) return toast('Pick at least two accounts for team mode.', { err: true });
+  let t = S.thread;
+  const atts = C.atts.slice();
+  const skill = C.skillOff ? '' : C.skill ? C.skill.name : null;
+  d.value = '';
+  C.atts = [];
+  C.skill = null; C.skillOff = false;
+  $('#cSkill').innerHTML = '';
+  drawAtts();
+  autoGrow(d);
+  syncBusy();
+  try {
+    if (!t) {
+      const a = curAgent();
+      t = await call('thread:new', { workspace: C.ws || S.config.defaultWorkspace, agentId: C.mode === 'solo' && a ? a.id : null });
+      t.messages = t.messages || [];
+      S.open[t.id] = t;
+      C.ws = null;
+      await openThread(t.id);
+    }
+    if (C.mode === 'team') {
+      await call('team:send', { threadId: t.id, agentIds: ids, leadId: ids.includes(C.leadId) ? C.leadId : ids[0], text: atts.length ? `${text}\n\nFiles:\n${atts.map((f) => `- ${f}`).join('\n')}` : text, picks: {} });
+    } else {
+      const a = curAgent();
+      await call('chat:send', { threadId: t.id, agentId: a.id, text, attachments: atts, model: C.model[a.id] || '', effort: C.effort[a.id] || '', skill });
+    }
+  } catch (e) {
+    fail(e);
+    const dd = $('#draft');
+    if (dd && !dd.value) { dd.value = text; C.atts = atts; drawAtts(); autoGrow(dd); syncBusy(); }
+  }
+}
+
+// ---------- the chat view ----------
+const V = { stick: true, els: new Map(), pending: new Set(), raf: 0, shown: new Set() };
+
+function renderChat(t) {
+  setTitle(`<b id="tName" title="Rename">${esc(t.title || 'New chat')}</b>`,
+    `<button class="icon-btn" data-panel="preview" title="iPhone preview">${icon('device', 17)}</button>
+     <button class="icon-btn" data-panel="term" title="Terminal">${icon('terminal', 17)}</button>
+     <button class="icon-btn" id="chatMore" title="More">${icon('more', 17)}</button>`);
+  const main = $('#main');
+  main.innerHTML = `<div class="chat"><div class="chat-main">
+      <div class="msgs" id="msgs"><div class="msgs-in" id="msgsIn"></div></div>
+      <div class="dock" id="dock">${composerHtml()}</div>
+    </div><div id="panelSlot"></div></div>`;
+  V.els.clear();
+  V.stick = true;
+  const inner = $('#msgsIn');
+  const frag = document.createDocumentFragment();
+  for (const m of t.messages) {
+    const el = msgEl(m);
+    if (el) frag.appendChild(el);
+  }
+  inner.appendChild(frag);
+  if (!t.messages.length) inner.innerHTML = '';
+  const box = $('#msgs');
+  box.scrollTop = box.scrollHeight;
+  box.onscroll = () => { V.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80; };
+  // Keep the bottom in view while content above grows (pictures, code blocks).
+  new ResizeObserver(() => { if (V.stick) box.scrollTop = box.scrollHeight; }).observe(inner);
+  box.addEventListener('click', msgClick);
+  $('#tActs').onclick = (e) => {
+    const pn = e.target.closest('[data-panel]');
+    if (pn) return openPanel(pn.dataset.panel, true);
+    if (e.target.closest('#chatMore')) chatMore(e.target.closest('#chatMore'));
+  };
+  $('#tName').onclick = async () => { const v = await askBox('Rename chat', 'Name', t.title); if (v) { t.title = v; $('#tName').textContent = v; call('thread:update', { id: t.id, patch: { title: v } }).catch(fail); } };
+  wireComposer();
+  if (P.open) openPanel(P.tab); else chatLinks(true);
+  setTimeout(() => { const d = $('#draft'); if (d && innerWidth > 640) d.focus(); }, 30);
+}
+
+function chatMore(btn) {
+  const t = S.thread;
+  openMenu(btn, [
+    { label: 'Open folder', icon: 'folder', fn: () => hive.openPath(t.workspace) },
+    { label: 'Copy chat as text', icon: 'copy', fn: () => hive.copy(t.messages.filter((m) => m.text).map((m) => `${m.role === 'user' ? 'You' : m.agentName || 'AI'}: ${m.text}`).join('\n\n')).then(() => toast('Copied.')) },
+    { label: 'Duplicate', icon: 'copy', fn: () => call('thread:duplicate', t.id).then((n) => openThread(n.id)).catch(fail) },
+    'sep',
+    { label: 'Delete chat', icon: 'trash', danger: true, fn: async () => { if (await confirmBox('Delete this chat?', 'Files in the folder stay.', 'Delete', true)) { await call('thread:delete', t.id).catch(fail); go('home'); } } },
+  ], { alignRight: true });
+}
+
+// When a dev server link shows up, offer the preview (and open it once on wide windows).
+function chatLinks(auto) {
+  const t = S.thread;
+  if (!t) return;
+  const c = $('#ctx');
+  if (c) { c.innerHTML = ctxHtml(); gitRefresh(); }
+  if (auto && t.preview && t.preview.url && !P.open && innerWidth > 1100 && !P.seen[t.id + t.preview.url]) {
+    P.seen[t.id + t.preview.url] = 1;
+    openPanel('preview');
+  }
+  if (P.open && typeof panelLinks === 'function') panelLinks();
+}
+
+function chatAgentsChanged() { composerAgentsChanged(); }
+
+// ---------- message elements ----------
+function msgEl(m) {
+  const el = document.createElement('div');
+  el.className = `m ${m.role === 'user' ? 'm-user' : m.role === 'team' ? 'm-team' : 'm-ai'}`;
+  el.dataset.id = m.id;
+  // A team member's reply lives folded under the team card; a task row opens it.
+  if (m.role === 'assistant' && m.team && m.team.teamId) {
+    el.classList.add('sub');
+    el.dataset.team = m.team.teamId;
+    el.dataset.part = m.team.taskId || m.team.phase || '';
+    if (V.shown.has(`${m.team.teamId}|${el.dataset.part}`) || V.shown.has(`${m.team.teamId}|*`)) el.classList.add('show');
+  }
+  V.els.set(m.id, el);
+  paint(el, m, true);
+  return el;
+}
+// Adds or patches one message. Called for every streamed update.
+function chatMsg(m) {
+  const inner = $('#msgsIn');
+  if (!inner) return;
+  let el = V.els.get(m.id);
+  if (!el) {
+    el = msgEl(m);
+    el.classList.add('in');
+    inner.appendChild(el);
+    if (m.role === 'user') V.stick = true;
+  } else {
+    el._m = m;
+    V.pending.add(el);
+    if (!V.raf) V.raf = requestAnimationFrame(flush);
+  }
+  syncBusy();
+}
+function flush() {
+  V.raf = 0;
+  for (const el of V.pending) if (el.isConnected) paint(el, el._m);
+  V.pending.clear();
+  if (V.stick) { const b = $('#msgs'); if (b) b.scrollTop = b.scrollHeight; }
+}
+
+function paint(el, m, first) {
+  el._m = m;
+  if (m.role === 'user') { if (first) el.innerHTML = userHtml(m); return; }
+  if (m.role === 'team') { const h = teamHtml(m); if (el._h !== h) { el._h = h; el.innerHTML = h; } return; }
+  // Assistant: build the frame once, then patch the parts that changed.
+  if (first || !el._frame) {
+    el._frame = true;
+    el.innerHTML = `${logo(m.provider, 'md')}<div class="m-main" style="min-width:0">
+      <div class="m-head"><b>${esc(m.agentName || 'AI')}</b><span class="meta"></span><span class="acts"><button class="icon-btn sm" data-copy title="Copy">${icon('copy', 14)}</button></span></div>
+      <div class="think"></div><div class="acts-line"></div><div class="steps"></div><div class="m-body md"></div><div class="m-errbox"></div><div class="m-foot"></div></div>`;
+    el._p = { meta: $('.meta', el), think: $('.think', el), line: $('.acts-line', el), steps: $('.steps', el), body: $('.m-body', el), err: $('.m-errbox', el), foot: $('.m-foot', el) };
+  }
+  const p = el._p;
+  const running = m.status === 'running';
+  const tm = m.team && m.team.taskTitle ? `#${esc(m.team.taskId || '')} ${esc(m.team.taskTitle)}` : m.team && m.team.phase === 'plan' ? 'planning' : m.team && m.team.phase === 'review' ? 'review' : '';
+  set(p.meta, 'h', [tm, m.model ? shortModel(m.model) : '', m.effort || '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
+  const th = running && m.thinking && !m.text ? esc(m.thinking.slice(-400)) : '';
+  set(p.think, 'h', th);
+  p.think.style.display = th ? '' : 'none';
+  // One quiet line for what it did, with the steps folded under it.
+  const steps = m.steps || [];
+  const sig = steps.map((s) => `${s.id}:${s.output == null ? 0 : 1}:${s.isError ? 1 : 0}`).join(',');
+  if (p.steps._sig !== sig) {
+    p.steps._sig = sig;
+    p.steps.innerHTML = steps.map(stepHtml).join('');
+  }
+  const lineH = steps.length ? `${icon('right', 13, 'chev')}<span class="sum">${stepSummary(steps, running)}</span>` : '';
+  set(p.line, 'h', lineH);
+  p.line.style.display = steps.length ? '' : 'none';
+  // Text: markdown is re-rendered only when it changed, at most once a frame.
+  const txt = m.text || '';
+  if (p.body._t !== txt) {
+    p.body._t = txt;
+    p.body.innerHTML = txt ? md(txt) : '';
+  }
+  if (!txt && running && !steps.length && !th) p.body.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>', p.body._t = null;
+  const err = m.status === 'error' && (m.error || m.errorDetail) ? `<div class="m-err">${icon('warn', 15)}<div>${esc(m.error || 'Something went wrong.')}${m.errorDetail ? `<div class="faint" style="margin-top:4px;white-space:pre-wrap;font-size:12px">${esc(m.errorDetail.slice(0, 600))}</div>` : ''}</div></div>` : '';
+  set(p.err, 'h', err);
+  const u = m.usage || {};
+  const foot = running ? '' : [m.ms ? `<span class="pill">${icon('clock', 12)}${dur(m.ms)}</span>` : '', u.input || u.output ? `<span class="pill">${fmtN((u.input || 0) + (u.output || 0))} tokens</span>` : '', m.skill ? `<span class="skill-tag">${icon('book', 11)}${esc(m.skill)}</span>` : '', m.status === 'stopped' ? '<span>stopped</span>' : ''].filter(Boolean).join('');
+  set(p.foot, 'h', foot);
+  p.foot.style.display = foot ? '' : 'none';
+}
+function set(el, k, v) { if (el['_' + k] !== v) { el['_' + k] = v; el.innerHTML = v; } }
+
+function stepSummary(steps, running) {
+  const cmds = steps.filter((s) => s.type === 'command').length;
+  const files = new Set(steps.flatMap((s) => s.files || []));
+  const edits = steps.filter((s) => s.type === 'tool' && /write|edit|patch|create/i.test(s.name || '')).length;
+  const reads = steps.filter((s) => s.type === 'tool' && /read|view|grep|glob|search|list/i.test(s.name || '')).length;
+  if (running) {
+    const cur = [...steps].reverse().find((s) => s.output == null) || steps[steps.length - 1];
+    const what = cur.type === 'command' ? cur.command : [cur.name, cur.detail].filter(Boolean).join(' ');
+    return `<span class="now">${esc(String(what || '').slice(0, 120))}</span>`;
+  }
+  const parts = [];
+  if (edits || files.size) parts.push(`edited ${Math.max(edits, files.size)} file${Math.max(edits, files.size) === 1 ? '' : 's'}`);
+  if (cmds) parts.push(`ran ${cmds} command${cmds === 1 ? '' : 's'}`);
+  if (reads) parts.push(`read ${reads}`);
+  const other = steps.length - cmds - edits - reads;
+  if (!parts.length || other > 0) parts.push(`${other > 0 && parts.length ? other : steps.length} step${(other > 0 && parts.length ? other : steps.length) === 1 ? '' : 's'}`);
+  const s = parts.join(', ');
+  return s[0].toUpperCase() + s.slice(1);
+}
+function stepHtml(s) {
+  const st = s.output == null ? 'run' : s.isError ? 'err' : 'ok';
+  const ic = st === 'run' ? '' : icon(st === 'err' ? 'x' : 'check', 12);
+  const label = s.type === 'command' ? `<code>${esc(s.command || '')}</code>` : `<span>${esc(s.name || 'tool')}</span>${s.detail ? `<code>${esc(s.detail)}</code>` : ''}`;
+  const out = s.output ? `<pre>${esc(String(s.output).slice(-4000))}</pre>` : '';
+  return `<div class="step"><span class="s-ic ${st}">${ic}</span>${out ? `<details><summary>${label}</summary>${out}</details>` : label}</div>`;
+}
+function userHtml(m) {
+  const atts = (m.attachments || []).map((f) => `<span class="att">${icon(/\.(png|jpe?g|gif|webp)$/i.test(f) ? 'image' : 'file', 13)}<span>${esc(wsName(f))}</span></span>`).join('');
+  const to = m.team === true ? `${icon('team', 12)}to team` : m.toName ? `to ${esc(m.toName)}` : '';
+  return `${to ? `<div class="to">${to}</div>` : ''}<div class="bubble">${esc(m.command ? `/${m.command} ${m.text}` : m.text)}</div>${atts ? `<div class="att-row">${atts}</div>` : ''}`;
+}
+
+// ---------- the team run: a plain plan list ----------
+function teamLine(m) {
+  const tasks = m.tasks || [];
+  const done = tasks.filter((t) => t.status === 'done').length;
+  const work = tasks.filter((t) => t.status === 'running').map((t) => t.agentName);
+  if (m.status === 'planning' || !tasks.length) return `${esc(m.leadName || 'Lead')} is planning…`;
+  if (m.status === 'reviewing') return `${esc(m.leadName || 'Lead')} is checking the work…`;
+  return `${done} of ${tasks.length} done${work.length ? ` · ${esc([...new Set(work)].join(', '))} working` : ''}${m.etaAt ? ` · about ${untilTxt(m.etaAt)} left` : ''}`;
+}
+function teamHtml(m) {
+  const tasks = m.tasks || [];
+  const done = tasks.filter((t) => t.status === 'done').length;
+  const live = !['done', 'error', 'stopped'].includes(m.status);
+  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : live ? 4 : 100;
+  const lead = agent(m.leadId) || { provider: 'custom' };
+  const sub = live ? teamLine(m) : m.status === 'done' ? `${done} of ${tasks.length} done${m.ended && m.t ? ` · ${dur(m.ended - m.t)}` : ''}` : m.status === 'stopped' ? 'Stopped' : esc(m.error || 'Failed');
+  const rows = tasks.map((t) => {
+    const ic = t.status === 'done' ? icon('check', 11) : t.status === 'error' || t.status === 'stopped' ? icon('x', 10) : '';
+    const time = t.startedAt ? dur((t.endedAt || Date.now()) - t.startedAt) : '';
+    const after = (t.after || []).length ? `<small>after ${t.after.map((x) => `#${esc(x)}`).join(', ')}</small>` : '';
+    return `<div class="task ${esc(t.status)} ${V.shown.has(`${m.id}|${t.id}`) ? 'open' : ''}" data-part="${esc(t.id)}" role="button" tabindex="0"><span class="tk-st">${ic}</span><div class="tk-t">${t.check ? '<span class="kind">Check</span>' : t.fix ? '<span class="kind fix">Fix</span>' : ''}<span>${esc(t.title)}</span>${after}</div>
+      <div class="tk-who">${logo((agent(t.agentId) || {}).provider || 'custom', 'xs')}${esc(t.agentName)}<em>${time}</em></div></div>`;
+  }).join('');
+  const sum = !live && m.summary ? `<div class="run-sum md">${md(m.summary)}</div>` : '';
+  const all = V.shown.has(`${m.id}|*`);
+  const foot = `<div class="run-foot"><button class="link" data-showall="${m.id}">${all ? 'Hide the work' : 'Show the work'}</button><span class="faint">${[m.leadName ? `plan and check by ${esc(m.leadName)}` : '', tasks.length ? `${tasks.length} task${tasks.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</span></div>`;
+  return `<div class="run ${live ? 'live' : ''}">
+    <div class="run-head"><div class="lead">${logo(lead.provider, 'md')}<div><div class="goal">${esc(m.direct ? m.leadName + ' answered' : m.goal || 'Team run')}</div><div class="sub">${m.round ? `Fix round ${m.round} · ` : ''}${sub}</div></div></div>
+      ${live ? `<button class="btn sm ghost" data-stopteam>${icon('stop', 12)}Stop</button>` : ''}</div>
+    <div class="run-prog"><i style="width:${pct}%"></i></div>
+    ${rows ? `<div class="tasks">${rows}</div>` : ''}${sum}${foot}</div>`;
+}
+
+// ---------- clicks inside messages ----------
+async function msgClick(e) {
+  const t = e.target;
+  const line = t.closest('.acts-line');
+  if (line) { line.classList.toggle('open'); line.nextElementSibling.classList.toggle('open'); return; }
+  const cp = t.closest('[data-copy]');
+  if (cp) { const m = cp.closest('.m')._m; hive.copy(m.text || '').then(() => toast('Copied.')); return; }
+  const cc = t.closest('[data-codecopy]');
+  if (cc) { hive.copy(cc.closest('pre').querySelector('code').textContent).then(() => { cc.textContent = 'Copied'; setTimeout(() => { cc.textContent = 'Copy'; }, 1200); }); return; }
+  const run = t.closest('[data-run]');
+  if (run) return startRun(run.dataset.run);
+  if (t.closest('[data-stopteam]')) return call('team:stop', S.thread.id).catch(fail);
+  const sa = t.closest('[data-showall]');
+  if (sa) return toggleWork(sa.dataset.showall, '*');
+  const row = t.closest('.m-team .task[data-part]');
+  if (row) return toggleWork(row.closest('.m').dataset.id, row.dataset.part);
+  const f = t.closest('[data-openfile]');
+  if (f) {
+    const r = await call('file:preview', { path: f.dataset.openfile, cwd: S.thread.workspace }).catch(() => null);
+    if (r && r.path && !r.missing) hive.openPath(r.path); else toast('That file is not there.', { err: true });
+  }
+}
+// A dev server an AI suggested: run it in this chat's terminal; its link opens the preview.
+function startRun(cmd) {
+  openPanel('term');
+  termRun(cmd);
+}
+
+// Shows or hides team replies under a run card: one task, or all of them ('*').
+function toggleWork(teamId, part) {
+  const key = `${teamId}|${part}`;
+  const on = !V.shown.has(key);
+  if (on) V.shown.add(key); else V.shown.delete(key);
+  if (part === '*') [...V.shown].filter((k) => k.startsWith(`${teamId}|`) && k !== key).forEach((k) => V.shown.delete(k));
+  const all = V.shown.has(`${teamId}|*`);
+  let first = null;
+  $$(`.m.sub[data-team="${teamId}"]`).forEach((el) => {
+    const show = all || V.shown.has(`${teamId}|${el.dataset.part}`);
+    if (show && !el.classList.contains('show') && !first) first = el;
+    el.classList.toggle('show', show);
+  });
+  const card = V.els.get(teamId);
+  if (card) { card._h = null; paint(card, card._m); }
+  V.stick = false;
+  if (first && part !== '*') first.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}

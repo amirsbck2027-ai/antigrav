@@ -20,7 +20,7 @@ export const MAX_FRAME = 256 * 1024;
 // the computer's last snapshot (so the phone can show chats), and messages to run when it is back.
 export const MAX_CACHE = 200 * 1024;
 export const MAX_QUEUE = 40;
-// A third sealed thing: the AI logins the computer sends for Hivemind in Colab. It is sealed with a
+// A third sealed thing: the AI logins the computer sends for Drift in Colab. It is sealed with a
 // key that only the computer and the Colab key know (not the phone's), and handed only to Colab.
 export const MAX_VAULT = 32 * 1024;
 const MAX_QUEUE_BYTES = 600 * 1024;
@@ -46,7 +46,7 @@ const connId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b
 export function parseQuery(url) {
   const u = new URL(url || '/', 'http://x');
   const g = (k) => u.searchParams.get(k) || '';
-  // kind: 'cloud' for a stand-in host (Hivemind in Google Colab) that runs only while the computer is off.
+  // kind: 'cloud' for a stand-in host (Drift in Google Colab) that runs only while the computer is off.
   return { room: g('room'), role: g('role'), token: g('token'), phone: g('phone'), kind: g('kind') === 'cloud' ? 'cloud' : 'pc' };
 }
 

@@ -1,8 +1,8 @@
 {
-  "name": "hivemind-relay",
+  "name": "drift-relay",
   "private": true,
   "type": "module",
-  "description": "Passes end-to-end encrypted messages between Hivemind on a computer and its phone remote.",
+  "description": "Passes end-to-end encrypted messages between Drift on a computer and its phone remote.",
   "scripts": {
     "dev": "node lib/dev.mjs",
     "build": "node build.mjs",

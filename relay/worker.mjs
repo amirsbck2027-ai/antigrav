@@ -56,7 +56,7 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (url.pathname === '/api/ws') {
-      if (req.headers.get('Upgrade') !== 'websocket') return new Response('Hivemind relay: WebSocket only.', { status: 426 });
+      if (req.headers.get('Upgrade') !== 'websocket') return new Response('Drift relay: WebSocket only.', { status: 426 });
       const room = url.searchParams.get('room') || '';
       if (!ID_RE.test(room)) return new Response('Bad room', { status: 400 });
       return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(req);

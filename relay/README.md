@@ -1,10 +1,10 @@
-# Hivemind relay
+# Drift relay
 
-Lets the phone remote reach Hivemind on your computer from any network (mobile data, another Wi-Fi),
+Lets the phone remote reach Drift on your computer from any network (mobile data, another Wi-Fi),
 at an address that does not change.
 
 ```
-phone page  ──wss──▶  relay  ◀──wss──  Hivemind on your computer
+phone page  ──wss──▶  relay  ◀──wss──  Drift on your computer
 ```
 
 Both sides connect out to the relay, so nothing on your home network has to be opened.
@@ -17,7 +17,7 @@ Both sides connect out to the relay, so nothing on your home network has to be o
 - The relay checks tokens derived from the same secret: only your computer can hold the room, and only
   a phone that scanned the code can join it. Wrong tokens are closed straight away.
 - The computer refuses copied or old messages (each has an id and a time).
-- **New key** in Settings → Phone remote moves to a new room, which unpairs every phone.
+- **New key** in Settings → Phone and Colab moves to a new room, which unpairs every phone.
 
 ## Run it on Cloudflare (free plan)
 
@@ -31,17 +31,17 @@ Idle connections hibernate, and keep-alive pings are answered without waking the
    whether to replace it. Answer yes: the dashboard's "Hello World" code is not the relay.
 3. Wrangler prints the address, like `https://hivemind-relay.<you>.workers.dev`. Opening it in a
    browser shows the phone page, not "Hello World!".
-4. In Hivemind: Settings → Phone remote → Hivemind relay. Paste the address and turn it on.
+4. In Drift: Settings → Phone and Colab → Drift relay. Paste the address and turn it on.
 5. Pick **Anywhere** above the QR code and scan it with the phone.
 
-## Built into Hivemind
+## Built into Drift
 
-Hivemind can ship with one shared relay, so people only turn on the phone remote and scan the code.
+Drift can ship with one shared relay, so people only turn on the phone remote and scan the code.
 
 1. Deploy the relay once, as above.
-2. Put its address in the root `package.json`: `"hivemind": { "relayUrl": "https://hivemind-relay.<you>.workers.dev" }`.
+2. Put its address in `BUILT_IN_RELAY` in `core/src/remote.rs` (or set `DRIFT_RELAY_URL` when running Drift).
 3. Release a new version. New installs and updated apps use that relay unless someone pastes their own
-   address in Settings → Phone remote → Hivemind relay.
+   address in Settings → Phone and Colab.
 
 Every computer gets its own random room and key, so people sharing the relay never see each other.
 
