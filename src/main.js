@@ -321,6 +321,7 @@ function registerIpc() {
   h('remote:rotate', () => remote.rotate());
   h('remote:relay', (arg) => remote.setRelay(arg || {}));
   h('remote:paircode', () => remote.pairCode());
+  h('remote:cloudkey', () => ({ key: remote.cloudKey() }));
   h('remote:port', (port) => remote.setPort(port));
   h('remote:tunnel', (on) => (on ? remote.startTunnel() : (remote.stopTunnel(), remote.onChange(), remote.status())));
   // QR code as an SVG path, drawn by the window.
@@ -542,7 +543,7 @@ function registerIpc() {
     return out;
   });
   h('clip:write', (text) => { clipboard.writeText(String(text || '').slice(0, 2e6)); return true; });
-  h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com|developers\.cloudflare\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
+  h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com|developers\.cloudflare\.com|colab\.research\.google\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
   h('stats:get', (opts) => stats(opts || {}));
   h('sys:info', () => ({ host: os.hostname(), user: (() => { try { return os.userInfo().username; } catch { return ''; } })(), platform: process.platform }));
 

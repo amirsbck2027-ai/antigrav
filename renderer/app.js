@@ -2793,10 +2793,17 @@ function remoteCardHtml() {
     </div>
     ${relayRow(r)}
     ${r.relay && r.relay.state === 'on' ? codeRow(r) : ''}
+    ${r.relay && r.relay.state === 'on' ? colabRow(r) : ''}
     ${setRow('Cloudflare link', r.cloudflared ? (tun.state === 'on' ? 'On, through a private Cloudflare link (HTTPS). The link changes each time.' : tun.error ? esc(tun.error) : 'For a phone on mobile data. Uses a free Cloudflare quick tunnel.') : 'Install cloudflared, or put Tailscale on both devices. Without one, the phone must be on the same Wi-Fi.',
     r.cloudflared ? `<button class="btn sm ${tun.state === 'on' ? 'ghost' : ''} ${tun.state === 'starting' ? 'busy' : ''}" id="rcTun">${icon('globe', 13)}${tun.state === 'on' ? 'Turn off' : tun.state === 'starting' ? 'Starting…' : 'Turn on'}</button>` : '<button class="btn sm ghost" id="rcGetCf">Get cloudflared</button>')}
     ${setRow('Pairing key', 'A new key unpairs every phone.', '<button class="btn sm ghost" id="rcRotate">New key</button>')}
     ${setRow('Port', 'Change it if another app uses this one.', `<input class="set-in sm" id="rcPort" value="${r.port}" inputmode="numeric" maxlength="5">`)}`;
+}
+// Hivemind in Google Colab: runs the AIs while this computer is off, started from the phone.
+function colabRow(r) {
+  return setRow('Run in Colab when this computer is off',
+    'Your phone gets a Run now in Colab button while this computer is off. Copy the key once into the notebook\'s secrets (HIVEMIND_KEY). It uses your Colab credits only while it runs, and stops itself after 10 quiet minutes or when this computer is back.',
+    `<div class="rc-colab"><button class="btn sm" id="rcColabKey">${icon('copy', 13)}Copy Colab key</button>${r.cloudNotebook ? `<button class="btn sm ghost" id="rcColabOpen">${icon('globe', 13)}Open notebook</button>` : ''}</div>`);
 }
 async function drawQr() {
   const r = S.remote;
@@ -2853,6 +2860,13 @@ function wireRemote() {
       clearTimeout(S.pairCodeTimer);
       S.pairCodeTimer = setTimeout(() => { if (S.pairCode === c) { S.pairCode = null; paintRemote(); } }, Math.max(1000, c.expires - Date.now()));
     }
+    if (b.id === 'rcColabKey') {
+      const k = await call('remote:cloudkey');
+      if (!k || !k.key) return;
+      await call('clip:write', k.key);
+      toast('Colab key copied. Paste it as the HIVEMIND_KEY secret in Colab. Anyone with it can act as this computer.');
+    }
+    if (b.id === 'rcColabOpen') call('shell:openExternal', S.remote.cloudNotebook);
     if (b.id === 'rcTun') { const r = await call('remote:tunnel', S.remote.tunnel.state !== 'on'); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); }
     if (b.id === 'rcGetCf') call('shell:openExternal', 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
     if (b.id === 'rcRotate') {

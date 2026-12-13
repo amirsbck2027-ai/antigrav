@@ -12,6 +12,23 @@ const { RelayLink, newRoom, newKey: newRelayKey, newPairCode, pairSeal } = requi
 
 // The relay every copy of Hivemind uses unless the user pastes their own. Set once in
 // package.json ("hivemind": { "relayUrl": "https://..." }) before a release.
+const CLOUD_NOTEBOOK = String(((require('../package.json').hivemind || {}).cloudNotebook) || '');
+
+// Reads a folder's GitHub origin from .git/config without running git. Only https GitHub addresses,
+// with any user name or token taken out.
+function gitOrigin(dir) {
+  try {
+    const txt = require('fs').readFileSync(require('path').join(dir, '.git', 'config'), 'utf8');
+    const m = /\[remote "origin"\][^[]*?url\s*=\s*(\S+)/.exec(txt);
+    if (!m) return '';
+    let u = m[1].trim();
+    const ssh = /^git@github\.com:(.+)$/.exec(u);
+    if (ssh) u = `https://github.com/${ssh[1]}`;
+    u = u.replace(/^https:\/\/[^@/]+@github\.com\//, 'https://github.com/');
+    return /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+?(\.git)?$/.test(u) ? u : '';
+  } catch { return ''; }
+}
+
 const BUILT_IN_RELAY = String(process.env.HIVEMIND_RELAY_URL || ((require('../package.json').hivemind || {}).relayUrl) || '').trim().replace(/\/+$/, '');
 
 const UI_DIR = path.join(__dirname, '..', 'renderer', 'remote');
@@ -72,8 +89,15 @@ function lanUrls(port) {
 }
 
 class Remote {
-  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay }) {
+  // kind 'cloud': this is Hivemind in Colab standing in while the computer is off.
+  // onSnapshot(snap) sees the relay's last snapshot when the relay hands it over; onYield() runs when
+  // the computer comes back and the cloud copy must step aside.
+  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield }) {
     this.hub = hub;
+    this.kind = kind === 'cloud' ? 'cloud' : 'pc';
+    this.onSnapshot = onSnapshot || (() => {});
+    this.onYield = onYield || (() => {});
+    this.known = { repos: {}, cloud: null }; // carried in every snapshot, so neither host forgets them
     this.builtInRelay = builtInRelay === undefined ? BUILT_IN_RELAY : String(builtInRelay || '').replace(/\/+$/, '');
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
@@ -123,7 +147,12 @@ class Remote {
       url: this.relayUrl(r), room: r.relayRoom, key: r.relayKey,
       route: (m, p, b) => this.route(m, p, b),
       onChange: () => this.onChange(),
-      onOpen: () => this.cacheSoon(0),
+      // Wait a moment first: the relay hands over its last snapshot right after joining, and that
+      // gets merged in before this side writes a new one.
+      onOpen: () => this.cacheSoon(3000),
+      kind: this.kind,
+      onCache: (snap) => this.gotSnapshot(snap),
+      onYield: () => this.onYield(),
       queuedSeen: (id) => !!(this.cfg().queuedIds || {})[id],
       markQueued: (id) => {
         const c = this.cfg();
@@ -151,7 +180,42 @@ class Remote {
         messages: full.messages.slice(-nMsgs).map(slimMsg).map((m) => (m.text && m.text.length > textMax ? { ...m, text: clip(m.text, textMax) } : m)),
       };
     }
-    return { v: 1, at: Date.now(), state: { ...st, agents: st.agents.map((a) => ({ ...a, state: 'offline', lastLine: '' })) }, threads };
+    return { v: 1, at: Date.now(), state: { ...st, agents: st.agents.map((a) => ({ ...a, state: 'offline', lastLine: '' })) }, threads, repos: this.repos(), cloud: this.cloudInfo(), by: this.kind };
+  }
+
+  gotSnapshot(snap) {
+    if (!snap || snap.v !== 1) return;
+    if (snap.repos && typeof snap.repos === 'object') for (const [k, v] of Object.entries(snap.repos)) if (typeof v === 'string' && /^https:\/\/github\.com\//.test(v)) this.known.repos[k] = v;
+    if (snap.cloud && typeof snap.cloud.notebook === 'string' && this.kind === 'cloud') this.known.cloud = { notebook: snap.cloud.notebook };
+    try { this.onSnapshot(snap); } catch {}
+    if (this.hub.mergeThreads(snap.threads)) this.cacheSoon(5000);
+  }
+
+  // The GitHub address of each chat's folder, so Hivemind in Colab can clone it.
+  repos() {
+    const out = { ...this.known.repos };
+    for (const t of this.hub.threads.slice(0, 40)) {
+      if (!t.workspace || out[t.workspace]) continue;
+      const url = gitOrigin(t.workspace);
+      if (url) out[t.workspace] = url;
+    }
+    return out;
+  }
+
+  // Where the Colab notebook lives. Set in Settings, otherwise this app's own GitHub repo.
+  cloudInfo() {
+    if (this.kind === 'cloud') return this.known.cloud;
+    const r = this.cfg();
+    return { notebook: r.cloudNotebook || CLOUD_NOTEBOOK };
+  }
+
+  // What Hivemind in Colab needs to stand in for this computer: the relay address and this room's key.
+  // The user pastes it into a Colab secret; anyone with it can act as this computer, like the QR code.
+  cloudKey() {
+    const r = this.cfg();
+    const url = this.relayUrl(r);
+    if (!url) throw new Error('Turn on the Hivemind relay first.');
+    return Buffer.from(JSON.stringify({ v: 1, u: url, r: r.relayRoom, k: r.relayKey })).toString('base64url');
   }
 
   pushCache(l = this.link) {
@@ -161,10 +225,12 @@ class Remote {
   }
 
   // Keep the relay's copy fresh, but write it at most about once a minute (free plan limits).
-  cacheSoon(wait = 60000) {
+  // Hivemind in Colab writes it within seconds: it can be sent home at any moment, and the computer
+  // picks up its chats from this copy.
+  cacheSoon(wait = this.kind === 'cloud' ? 2000 : 60000) {
     clearTimeout(this.cacheTimer);
     if (wait === 0) { this.lastCache = Date.now(); this.pushCache(); return; }
-    const due = Math.max(5000, (this.lastCache || 0) + wait - Date.now());
+    const due = Math.max(this.kind === 'cloud' ? 1000 : 5000, (this.lastCache || 0) + wait - Date.now());
     this.cacheTimer = setTimeout(() => { this.lastCache = Date.now(); this.pushCache(); }, due);
   }
 
@@ -212,7 +278,7 @@ class Remote {
     return {
       on, port: r.port, urls, error: this.error, clients: this.clients.size + (l ? l.phoneCount : 0), lastSeen: this.lastSeen,
       relay: { on: this.relayOn(r), url: r.relayUrl || '', builtIn: this.builtInRelay || '', state: l ? l.state : 'off', error: l ? l.error : '', phones: l ? l.phoneCount : 0 },
-      tunnel: { ...this.tunnel }, cloudflared: this.cloudflared || null,
+      tunnel: { ...this.tunnel }, cloudflared: this.cloudflared || null, cloudNotebook: (this.cloudInfo() || {}).notebook || '',
     };
   }
 
@@ -486,7 +552,7 @@ class Remote {
 
   state() {
     const c = this.getConfig();
-    return { agents: this.agents(), threads: this.threads(), caveman: (c.settings || {}).caveman || 'off', host: os.hostname() };
+    return { agents: this.agents(), threads: this.threads(), caveman: (c.settings || {}).caveman || 'off', host: this.kind === 'cloud' ? 'Google Colab' : os.hostname(), cloud: this.kind === 'cloud' };
   }
 
   events(req, res) {

@@ -1872,3 +1872,4 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
 .md-file { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; vertical-align: -3px; padding: 0 7px 0 5px; border-radius: 6px; font: 500 12px/1.6 var(--mono, ui-monospace, monospace); color: var(--text); background: rgba(94, 230, 208, .08); border: 1px solid rgba(94, 230, 208, .22); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .15s, border-color .15s; }
 .md-file:hover { background: rgba(94, 230, 208, .16); border-color: rgba(94, 230, 208, .4); }
 .md-file i { width: 8px; height: 10px; flex: none; border-radius: 2px; border: 1.3px solid #5ee6d0; }
+.rc-colab { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }

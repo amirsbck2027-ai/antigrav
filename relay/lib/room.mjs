@@ -43,7 +43,8 @@ const connId = () => [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b
 export function parseQuery(url) {
   const u = new URL(url || '/', 'http://x');
   const g = (k) => u.searchParams.get(k) || '';
-  return { room: g('room'), role: g('role'), token: g('token'), phone: g('phone') };
+  // kind: 'cloud' for a stand-in host (Hivemind in Google Colab) that runs only while the computer is off.
+  return { room: g('room'), role: g('role'), token: g('token'), phone: g('phone'), kind: g('kind') === 'cloud' ? 'cloud' : 'pc' };
 }
 
 // Checks that need no storage. Returns [code, reason] or null.
@@ -78,12 +79,19 @@ export class Room {
     }
     const id = connId();
     const old = q.role === 'host' ? env.sockets('host') : [];
-    env.accept(ws, { role: q.role, id });
-    // One computer per room: a new connection from it replaces a stale one.
-    for (const s of old) { try { s.close(4409, 'replaced'); } catch {} }
+    const kindOf = (s) => (env.info(s) || {}).kind || 'pc';
+    // The real computer always wins: a cloud stand-in may not join while it is on.
+    if (q.role === 'host' && q.kind === 'cloud' && old.some((s) => kindOf(s) === 'pc')) return [4410, 'computer is on'];
+    env.accept(ws, { role: q.role, id, kind: q.role === 'host' ? q.kind : undefined });
+    // One computer per room: a new connection from it replaces a stale one, and a returning
+    // computer sends the cloud stand-in home.
+    for (const s of old) { try { kindOf(s) === 'cloud' && q.kind === 'pc' ? s.close(4410, 'computer is back') : s.close(4409, 'replaced'); } catch {} }
     if (q.role === 'host') {
       sendTo([ws], { t: 'sys', you: id, phones: env.sockets('phone').map((s) => env.info(s).id) });
-      sendTo(env.sockets('phone'), { t: 'sys', host: true });
+      sendTo(env.sockets('phone'), { t: 'sys', host: true, cloud: q.kind === 'cloud' });
+      // The last snapshot, so a host that was away (or a cloud stand-in) can pick up chats it missed.
+      const cache = await env.get('cache');
+      if (cache && cache.d) sendTo([ws], { t: 'cache', d: cache.d, at: cache.at });
       // Hand over what the phones left while the computer was away, oldest first.
       const queue = await this.queue();
       if (queue.length) {
@@ -92,8 +100,9 @@ export class Room {
         sendTo(env.sockets('phone'), { t: 'queued', n: 0 });
       }
     } else {
-      const host = env.sockets('host').length > 0;
-      sendTo([ws], { t: 'sys', host, you: id, queued: (await this.queue()).length });
+      const hosts = env.sockets('host');
+      const host = hosts.length > 0;
+      sendTo([ws], { t: 'sys', host, cloud: host && hosts.every((s) => (env.info(s) || {}).kind === 'cloud'), you: id, queued: (await this.queue()).length });
       if (host) sendTo(env.sockets('host'), { t: 'sys', phone: 'join', from: id });
       else {
         const cache = await env.get('cache');

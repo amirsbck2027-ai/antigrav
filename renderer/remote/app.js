@@ -17,6 +17,7 @@
     plus: '<path d="M8 3v10M3 8h10"/>', team: '<circle cx="5.5" cy="6" r="2.2"/><circle cx="11" cy="6.5" r="1.8"/><path d="M1.8 13c.5-2.2 2-3.4 3.7-3.4s3.2 1.2 3.7 3.4M9.6 10c1.6-.4 3.6.4 4.3 2.6"/>',
     chat: '<path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a2 2 0 0 1-1.5-2z"/>', crown: '<path d="m2.5 5 2.8 2.2L8 3.5l2.7 3.7L13.5 5l-1 6.5h-9z"/>',
     check: '<path d="m3.5 8.5 3 3 6-7"/>', down: '<path d="m4 6 4 4 4-4"/>', logo: '<path d="M8 1.5 13.6 4.75v6.5L8 14.5 2.4 11.25v-6.5z"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/>',
+    cloud: '<path d="M4.6 12.5h7a2.8 2.8 0 0 0 .3-5.6 4 4 0 0 0-7.7-.9A3.2 3.2 0 0 0 4.6 12.5z"/>',
     clock: '<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>', moon: '<path d="M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z"/>',
     term: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="m4.8 6.5 1.8 1.5-1.8 1.5M8.5 10h2.8"/>', file: '<path d="M4 1.8h5l3 3v9.4H4z"/><path d="M9 1.8v3h3"/>',
     spark: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4 4l1.8 1.8M10.2 10.2 12 12M12 4l-1.8 1.8M5.8 10.2 4 12"/>',
@@ -158,6 +159,7 @@
         if (m.t === 'sys' && 'host' in m) {
           const was = S.hostOnline;
           S.hostOnline = !!m.host;
+          S.cloud = !!(m.host && m.cloud);
           S.online = S.hostOnline;
           if (typeof m.queued === 'number') setQueued(m.queued);
           if (m.host) { S.offlineMsg = ''; hello(); }
@@ -278,6 +280,7 @@
   // Online / offline pill in the header.
   function statusHtml() {
     if (offline()) return `<span class="pill off">${icon('moon', 12)}<span>Computer off</span></span>`;
+    if (S.online && S.cloud) return '<span class="pill on cloud"><i></i><span>Colab</span></span>';
     if (S.online) return '<span class="pill on"><i></i><span>Live</span></span>';
     return '<span class="pill wait"><i></i><span>Connecting</span></span>';
   }
@@ -287,11 +290,22 @@
     if (b) b.outerHTML = bannerHtml();
     if (S.view === 'chat') composerState();
   }
+  // The Colab notebook the computer pointed to, if it set one up.
+  function colabLink() {
+    const u = S.cache && S.cache.cloud && S.cache.cloud.notebook;
+    return typeof u === 'string' && /^https:\/\/colab\.research\.google\.com\//.test(u) ? u : '';
+  }
   function bannerHtml() {
+    if (S.online && S.cloud) {
+      return `<div id="offBanner" class="banner cloud"><span class="b-ic">${icon('cloud', 18)}</span><div class="b-t"><b>Running in Google Colab</b>
+        <small>Your computer is off, so Colab is doing the work. It stops by itself after a few quiet minutes, or when your computer is back.</small></div></div>`;
+    }
     if (!offline()) return '<div id="offBanner" hidden></div>';
     const at = S.cache && S.cache.at;
+    const colab = colabLink();
     return `<div id="offBanner" class="banner"><span class="b-ic">${icon('moon', 18)}</span><div class="b-t"><b>Your computer is off</b>
-      <small>${at ? `Showing what it left ${agoLong(at)}.` : 'It has not left a copy of your chats yet.'} Messages you send now run when it is back${S.queued ? ` · <b>${S.queued} waiting</b>` : ''}.</small></div></div>`;
+      <small>${at ? `Showing what it left ${agoLong(at)}.` : 'It has not left a copy of your chats yet.'} Messages you send now run when it is back${S.queued ? ` · <b>${S.queued} waiting</b>` : ''}.</small>
+      ${colab ? `<a class="b-go" href="${esc(colab)}" target="_blank" rel="noopener">${icon('cloud', 14)}<span>Run now in Colab</span></a><small class="b-note">Opens your notebook. Press Run all there; it stops itself when idle.</small>` : ''}</div></div>`;
   }
 
   // ---------- views ----------

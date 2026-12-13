@@ -75,7 +75,12 @@ const newKey = () => crypto.randomBytes(32).toString('base64url');
 class RelayLink {
   // route(method, path, body) -> { status, body } (may be async)
   // queuedSeen(id) -> true if that held message already ran; markQueued(id) remembers it.
-  constructor({ url, room, key, route, onChange, onOpen, queuedSeen, markQueued }) {
+  // kind 'cloud': a stand-in host (Hivemind in Colab). onCache(snapshot) gets the relay's last
+  // snapshot when this host joins; onYield() runs when the real computer comes back.
+  constructor({ url, room, key, route, onChange, onOpen, queuedSeen, markQueued, kind, onCache, onYield }) {
+    this.kind = kind === 'cloud' ? 'cloud' : 'pc';
+    this.onCache = onCache || (() => {});
+    this.onYield = onYield || (() => {});
     this.url = String(url || '').replace(/\/+$/, '');
     this.room = room;
     this.keys = derive(key, room);
@@ -98,6 +103,7 @@ class RelayLink {
   wsUrl() {
     const base = this.url.replace(/^http/, 'ws');
     const q = new URLSearchParams({ room: this.room, role: 'host', token: this.keys.host, phone: crypto.createHash('sha256').update(this.keys.phone).digest('hex') });
+    if (this.kind === 'cloud') q.set('kind', 'cloud');
     return `${base}/api/ws?${q}`;
   }
 
@@ -153,6 +159,7 @@ class RelayLink {
       this.phones.clear();
       if (this.stopped) return;
       const why = String(reason || '');
+      if (code === 4410) { this.fail(this.kind === 'cloud' ? 'Your computer is on, so Hivemind in Colab stepped aside.' : 'Another copy is using this room.'); return this.onYield(); }
       if (code === 4403) return this.fail('The relay already knows this room with another key. Make a new pairing key.');
       if (code === 4409) return this.fail('Another copy of Hivemind is using this pairing key. Close it, or make a new pairing key here.');
       if (code === 4400) return this.fail('The relay did not accept this computer. Make a new pairing key.');
@@ -241,6 +248,12 @@ class RelayLink {
       if (m.phone === 'join' && m.from) this.phones.add(m.from);
       if (m.phone === 'leave' && m.from) this.phones.delete(m.from);
       this.onChange();
+      return;
+    }
+    if (m.t === 'cache' && m.d) {
+      let snap = null;
+      try { snap = JSON.parse(open(this.keys.enc, this.room, m.d)); } catch {} // sealed with our key, or not ours
+      if (snap && typeof snap === 'object') { try { this.onCache(snap, m.at); } catch {} }
       return;
     }
     if (m.t !== 'msg' || !m.d) return;

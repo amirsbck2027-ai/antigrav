@@ -59,6 +59,8 @@ class Hub extends EventEmitter {
     this.web = null; // set by main.js: drives Gemini / ChatGPT web chats
     // Returns { env, note } when agents may use GitHub, else null. Set by main.js.
     this.githubEnv = githubEnv || (() => null);
+    // Where a chat's folder really is on this machine. Hivemind in Colab maps the computer's folders to its clones.
+    this.wsPath = (p) => p;
     // Anything left "running" from a crash is not running now.
     for (const t of this.threads) {
       for (const m of t.messages) {
@@ -121,6 +123,38 @@ class Hub extends EventEmitter {
     this.stopThread(id);
     this.threads = this.threads.filter((t) => t.id !== id);
     this.saveThreads();
+  }
+
+  // Chats from another host of the same room (the computer, or Hivemind in Colab while it was off).
+  // Adds chats this side has never seen and messages it is missing. Returns how many changed.
+  mergeThreads(list) {
+    if (!list || typeof list !== 'object') return 0;
+    let changed = 0;
+    for (const x of Object.values(list)) {
+      if (!x || typeof x.id !== 'string' || !Array.isArray(x.messages)) continue;
+      const msgs = x.messages.filter((m) => m && typeof m.id === 'string' && m.status !== 'running');
+      let t = this.thread(x.id);
+      if (!t) {
+        if (!msgs.length) continue;
+        const last = [...msgs].reverse().find((m) => m.agentId);
+        t = { id: x.id, title: String(x.title || 'Chat'), workspace: x.workspace || this.getConfig().defaultWorkspace, agentId: last ? last.agentId : null, sessions: {}, messages: [], created: msgs[0].t || Date.now(), updated: Date.now(), merged: true };
+        this.threads.unshift(t);
+      }
+      const have = new Set(t.messages.map((m) => m.id));
+      const add = msgs.filter((m) => !have.has(m.id));
+      if (!add.length) continue;
+      t.messages.push(...add.map((m) => ({ ...m, merged: true })));
+      t.messages.sort((a, b) => (a.t || 0) - (b.t || 0));
+      t.updated = Math.max(t.updated || 0, ...add.map((m) => m.t || 0));
+      if (t.title === 'New chat' && x.title) t.title = String(x.title);
+      changed++;
+      this.emit('thread', t);
+    }
+    if (changed) {
+      this.threads.sort((a, b) => (b.updated || 0) - (a.updated || 0));
+      this.saveThreads();
+    }
+    return changed;
   }
 
   threadList() {
@@ -327,7 +361,8 @@ class Hub extends EventEmitter {
     const args = provider.buildArgs(run, { resumeId: opts.resumeId, effort: opts.effort, images: opts.images || [], github: !!gh, promptFile });
     const env = { ...process.env, ...provider.profileEnv(agent, profileDir), ...((gh && gh.env) || {}), HIVEMIND_AGENT: agent.name };
     const cli = provider.resolveCli ? provider.resolveCli(agent.cliPath || provider.defaultCli) : (agent.cliPath || provider.defaultCli);
-    const cwd = thread.workspace && fs.existsSync(thread.workspace) ? thread.workspace : require('os').homedir();
+    const wsDir = this.wsPath(thread.workspace);
+    const cwd = wsDir && fs.existsSync(wsDir) ? wsDir : require('os').homedir();
     const text = opts.task || msg.taskTitle || '';
 
     const live = (this.live[agent.id] = {

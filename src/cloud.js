@@ -1,0 +1,219 @@
+#!/usr/bin/env node
+// Hivemind in Google Colab: stands in for the computer while it is off.
+//
+// It joins the same relay room as the computer (with the key from Settings -> Phone remote ->
+// Run in Colab), picks up the chats and the messages the phone left, runs them with the AI CLIs
+// that were signed in inside Colab, saves the work to GitHub, and stops by itself:
+//   - after HIVE_IDLE_MIN minutes with nothing running and no phone activity (default 10),
+//   - after HIVE_MAX_HOURS hours in total (default 6),
+//   - or at once when the computer comes back online.
+// The notebook then releases the Colab machine, so no credits are used while nothing happens.
+//
+// Environment:
+//   HIVE_CLOUD_KEY  required, from the desktop app
+//   HIVE_WORK       where projects are cloned (default ~/hivemind-projects)
+//   HIVE_DATA       where chats are kept (default ~/.hivemind-cloud)
+//   GH_TOKEN        optional, lets it clone private repos and push the work
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const { Hub } = require('./hub');
+const { Brain } = require('./brain');
+const { Usage } = require('./usage');
+const { Remote } = require('./remote');
+
+const log = (...a) => console.log(`[${new Date().toISOString().slice(11, 19)}]`, ...a);
+
+function readKey(raw) {
+  try {
+    const j = JSON.parse(Buffer.from(String(raw || '').trim(), 'base64url').toString('utf8'));
+    if (j && j.v === 1 && /^https?:\/\//.test(j.u) && j.r && j.k) return j;
+  } catch {}
+  return null;
+}
+
+function run(cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: 180000, maxBuffer: 8 * 1024 * 1024, ...opts }, (err, stdout, stderr) => resolve({ ok: !err, out: String(stdout || ''), err: String(stderr || (err && err.message) || '') }));
+  });
+}
+
+function which(bin) {
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    const f = path.join(dir, bin);
+    try { fs.accessSync(f, fs.constants.X_OK); return f; } catch {}
+  }
+  return '';
+}
+
+// Which AI CLIs can run here: installed, and signed in through the notebook's secrets.
+function availableProviders() {
+  const home = os.homedir();
+  const out = new Set();
+  if (which('claude') && (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.ANTHROPIC_API_KEY)) out.add('claude');
+  if (which('codex') && (fs.existsSync(path.join(home, '.codex', 'auth.json')) || process.env.OPENAI_API_KEY)) out.add('codex');
+  if (which('gemini') && (process.env.GEMINI_API_KEY || fs.existsSync(path.join(home, '.gemini', 'oauth_creds.json')))) out.add('gemini');
+  return out;
+}
+
+const COLORS = { claude: '#e08a5f', codex: '#5fd39a', gemini: '#7aa2ff' };
+const NAMES = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
+
+async function main() {
+  const key = readKey(process.env.HIVE_CLOUD_KEY);
+  if (!key) { console.error('HIVE_CLOUD_KEY is missing or not valid. Copy it again from Hivemind: Settings, Phone remote, Run in Colab.'); process.exit(2); }
+  const work = process.env.HIVE_WORK || path.join(os.homedir(), 'hivemind-projects');
+  const data = process.env.HIVE_DATA || path.join(os.homedir(), '.hivemind-cloud');
+  const idleMs = Math.max(2, +process.env.HIVE_IDLE_MIN || 10) * 60000;
+  const maxMs = Math.max(0.5, +process.env.HIVE_MAX_HOURS || 6) * 3600000;
+  fs.mkdirSync(work, { recursive: true });
+  fs.mkdirSync(data, { recursive: true });
+
+  const providers = availableProviders();
+  if (!providers.size) { console.error('No AI is signed in. Add at least one secret in the notebook: CLAUDE_CODE_OAUTH_TOKEN, CODEX_AUTH_JSON or GEMINI_API_KEY.'); process.exit(3); }
+  log('AIs ready here:', [...providers].map((p) => NAMES[p]).join(', '));
+
+  const config = {
+    agents: [],
+    userName: process.env.HIVE_USER || 'you',
+    defaultWorkspace: work,
+    brainDir: path.join(data, 'brain'),
+    settings: { defaultApproval: 'auto_edit', githubForAgents: !!process.env.GH_TOKEN },
+    remote: { port: 47000 + crypto.randomInt(2000), key: crypto.randomBytes(24).toString('base64url'), relayUrl: key.u.replace(/\/+$/, ''), relayOn: true, relayRoom: key.r, relayKey: key.k },
+  };
+  const saveConfig = () => {};
+  const session = `hivemind-colab-${new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '')}`;
+
+  // Each agent keeps the id the computer gave it, so queued messages reach the right one.
+  const setAgents = (list) => {
+    const next = [];
+    for (const a of list || []) {
+      if (!a || typeof a.id !== 'string' || !providers.has(a.provider)) continue;
+      next.push({ id: a.id, name: a.name || NAMES[a.provider], provider: a.provider, color: a.color || COLORS[a.provider], approval: 'auto_edit', limits: {}, useDefaultLogin: true });
+    }
+    for (const p of providers) if (!next.some((a) => a.provider === p)) next.push({ id: `cloud-${p}`, name: `${NAMES[p]} (Colab)`, provider: p, color: COLORS[p], approval: 'auto_edit', limits: {}, useDefaultLogin: true });
+    config.agents = next;
+    hub.emit('agents');
+  };
+
+  const githubEnv = () => (process.env.GH_TOKEN ? {
+    env: { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GH_TOKEN, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' },
+    note: '=== GITHUB ===\nYou are running in Google Colab while the user\'s computer is off. git is signed in to GitHub (GH_TOKEN is set). ' +
+      `Commit your work and push it to the branch "${session}" (git push origin HEAD:${session}), unless the user names a branch. ` +
+      'Never force-push, never rewrite pushed history, and never print the token. This machine is temporary, so anything not pushed is lost.',
+  } : null);
+
+  // git asks this small script for the password, so the token is never written into a URL or a config file.
+  const askpass = path.join(data, 'askpass.sh');
+  fs.writeFileSync(askpass, '#!/bin/sh\ncase "$1" in *sername*) echo x-access-token ;; *) echo "$GH_TOKEN" ;; esac\n', { mode: 0o700 });
+  const gitEnv = { ...process.env, GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: '0' };
+
+  const hub = new Hub({ dataDir: data, brain: new Brain(config.brainDir), usage: new Usage(path.join(data, 'usage.json')), getConfig: () => config, githubEnv });
+  setAgents([]);
+
+  // The computer's folders, mapped to clones here.
+  const local = new Map();
+  hub.wsPath = (p) => local.get(p) || p;
+  let remote = null;
+  const preparing = new Map();
+  const ensureRepo = (ws) => {
+    if (!ws || local.has(ws) || fs.existsSync(ws)) return Promise.resolve();
+    if (preparing.has(ws)) return preparing.get(ws);
+    const job = (async () => {
+      const url = remote.repos()[ws];
+      const base = String(ws).split(/[\\/]/).filter(Boolean).pop() || 'project';
+      const name = (url ? url.replace(/\.git$/, '').split('/').pop() : base).replace(/[^\w.-]/g, '_');
+      const dest = path.join(work, name);
+      if (!fs.existsSync(dest)) {
+        if (url) {
+          log(`Cloning ${url} for ${base}`);
+          const r = await run('git', ['clone', '--depth', '50', '--no-single-branch', url, dest], { env: gitEnv });
+          if (!r.ok) { log(`Could not clone ${url}: ${r.err.split('\n')[0]}`); fs.mkdirSync(dest, { recursive: true }); }
+        } else {
+          log(`No GitHub repo known for ${base}; starting an empty folder.`);
+          fs.mkdirSync(dest, { recursive: true });
+        }
+      }
+      local.set(ws, dest);
+    })().finally(() => preparing.delete(ws));
+    preparing.set(ws, job);
+    return job;
+  };
+
+  // Work left uncommitted or unpushed goes to its own branch, never to the main one.
+  const saveWork = async (dir) => {
+    if (!process.env.GH_TOKEN || !fs.existsSync(path.join(dir, '.git'))) return;
+    const st = await run('git', ['status', '--porcelain'], { cwd: dir });
+    if (st.ok && st.out.trim()) {
+      await run('git', ['add', '-A'], { cwd: dir });
+      await run('git', ['-c', 'user.name=Hivemind in Colab', '-c', 'user.email=hivemind-colab@users.noreply.github.com', 'commit', '-m', 'Work from Hivemind in Colab'], { cwd: dir });
+    }
+    const ahead = await run('git', ['log', '--oneline', '--branches', '--not', '--remotes', '-n', '1'], { cwd: dir });
+    if (!ahead.ok || !ahead.out.trim()) return;
+    const r = await run('git', ['push', 'origin', `HEAD:refs/heads/${session}`], { cwd: dir, env: gitEnv });
+    log(r.ok ? `Saved work in ${path.basename(dir)} to branch ${session}` : `Could not push ${path.basename(dir)}: ${r.err.split('\n')[0]}`);
+  };
+  const saveAll = async () => { for (const dir of new Set(local.values())) await saveWork(dir); };
+
+  let last = Date.now();
+  const touch = () => { last = Date.now(); };
+  hub.on('msg', (m) => {
+    touch();
+    if (m.msg && m.msg.status && m.msg.status !== 'running') {
+      const t = hub.thread(m.threadId);
+      const dir = t && local.get(t.workspace);
+      if (dir) saveWork(dir).catch(() => {});
+    }
+  });
+
+  let stopping = false;
+  const shutdown = async (why, code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    log(`Stopping: ${why}`);
+    try { hub.team.stopAll(); hub.stopAll(); } catch {}
+    await saveAll().catch(() => {});
+    try { remote.pushCache(); } catch {}
+    await new Promise((r) => setTimeout(r, 1500));
+    try { remote.stop(true); } catch {}
+    process.exit(code);
+  };
+
+  remote = new Remote({
+    hub, getConfig: () => config, saveConfig, builtInRelay: '', kind: 'cloud',
+    onSnapshot: (snap) => { if (snap.state && Array.isArray(snap.state.agents) && snap.by !== 'cloud') setAgents(snap.state.agents); },
+    onYield: () => shutdown('your computer is back online'),
+    onChange: () => { if (remote && remote.link && remote.link.phoneCount) touch(); },
+  });
+  const route = remote.route.bind(remote);
+  remote.route = async (method, p, body) => {
+    touch();
+    if (method === 'POST' && p === '/api/send' && body && body.threadId) {
+      const t = hub.thread(String(body.threadId));
+      if (t) await ensureRepo(t.workspace);
+    }
+    return route(method, p, body);
+  };
+  await remote.start();
+  log('Joining your relay…');
+
+  process.on('SIGTERM', () => shutdown('stopped'));
+  process.on('SIGINT', () => shutdown('stopped'));
+  const started = Date.now();
+  let saidOn = false;
+  setInterval(() => {
+    const l = remote.link;
+    if (l && l.state === 'on' && !saidOn) { saidOn = true; log('Online. Your phone can use Hivemind now.'); }
+    if (l && l.state === 'error') return shutdown(l.error || 'the relay refused this copy', 4);
+    const busy = hub.runs.size > 0 || hub.team.runs.size > 0;
+    if (busy) touch();
+    if (!busy && Date.now() - last > idleMs) return shutdown(`nothing to do for ${Math.round(idleMs / 60000)} minutes`);
+    if (Date.now() - started > maxMs) return shutdown(`reached the ${Math.round(maxMs / 3600000)} hour limit`);
+  }, 15000);
+}
+
+if (require.main === module) main().catch((e) => { console.error(e.stack || e.message); process.exit(1); });
+module.exports = { readKey };
