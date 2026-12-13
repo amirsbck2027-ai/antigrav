@@ -1867,3 +1867,8 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
 .g-stats { letter-spacing: .2px; color: color-mix(in srgb, var(--faint) 70%, var(--accent)); }
 .g-side { background: rgba(12, 14, 20, .72); border-color: rgba(255, 255, 255, .08); backdrop-filter: blur(20px) saturate(1.4); box-shadow: -20px 0 60px -30px var(--accent), var(--shadow); }
 [data-view="brain"] .page-head h1 { background: linear-gradient(90deg, var(--text), var(--accent-hi) 60%, #c58af9); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+/* file links in replies show just the file name */
+.md-file { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; vertical-align: -3px; padding: 0 7px 0 5px; border-radius: 6px; font: 500 12px/1.6 var(--mono, ui-monospace, monospace); color: var(--text); background: rgba(94, 230, 208, .08); border: 1px solid rgba(94, 230, 208, .22); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .15s, border-color .15s; }
+.md-file:hover { background: rgba(94, 230, 208, .16); border-color: rgba(94, 230, 208, .4); }
+.md-file i { width: 8px; height: 10px; flex: none; border-radius: 2px; border: 1.3px solid #5ee6d0; }

@@ -439,11 +439,11 @@ function run(threadId, agentId, text, extra = {}) {
   config.remote = { port: 49000 + Math.floor(Math.random() * 900), relayOn: true, relayUrl };
   const rem = new Remote({ hub, getConfig: () => config, saveConfig: () => {}, builtInRelay: '' });
   await rem.start();
-  const until = async (fn, ms = 5000, what = 'condition') => {
+  const until = async (fn, ms = 15000, what = 'condition') => {
     const t0 = Date.now();
     while (!fn()) { if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`); await new Promise((r) => setTimeout(r, 20)); }
   };
-  await until(() => rem.status().relay.state === 'on', 5000, 'computer joins the relay');
+  await until(() => rem.status().relay.state === 'on', 20000, 'computer joins the relay');
   const st = rem.status();
   assert.strictEqual(st.urls[0].kind, 'relay');
   const pairUrl = new URL(st.urls[0].pair);

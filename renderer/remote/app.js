@@ -455,6 +455,15 @@
       </footer></div>`;
     $('#backBtn').onclick = back;
     const msgs = $('#msgs');
+    msgs.onclick = (e) => {
+      const b = e.target.closest('[data-more]');
+      if (!b) return;
+      const id = b.dataset.more;
+      if (opened.has(id)) opened.delete(id); else opened.add(id);
+      const box = b.closest('[data-id]');
+      const m = box && S.thread && S.thread.messages.find((x) => x.id === box.dataset.id);
+      if (m) { const top = box.getBoundingClientRect().top; box.outerHTML = msgHtml(m); const nb = msgs.querySelector(`[data-id="${CSS.escape(m.id)}"]`); if (nb) { nb.classList.add('still'); if (!opened.has(id)) msgs.scrollTop += nb.getBoundingClientRect().top - top; } }
+    };
     if (!t.loading && !t.messages.length) {
       msgs.innerHTML = `<div class="hello-chat"><span class="hc-orb">${S.mode === 'team' ? icon('team', 22) : a ? logo(a.provider, 'lg') : icon('logo', 22)}</span>
         <b>${S.mode === 'team' ? 'What should the team build?' : `Ask ${esc((a || {}).name || 'an account')}`}</b>
@@ -619,6 +628,30 @@
     requestAnimationFrame(step);
   }
 
+  // Long replies and long step lists fold on the phone; a tap opens them and they stay open.
+  const opened = new Set();
+  const LONG = 650;
+  function foldMd(id, text, cls, live) {
+    const long = !live && text.length > LONG;
+    const open = opened.has(id);
+    return `<div class="md ${cls || ''} ${long && !open ? 'clip' : ''}">${window.md(text)}</div>${long ? `<button class="more" data-more="${esc(id)}">${open ? 'Show less' : 'Show all'}${icon('down', 12)}</button>` : ''}`;
+  }
+  // "Write C:/Users/me/proj/app/page.tsx" reads as "Write page.tsx" on a small screen.
+  const shortPath = (t) => String(t || '').replace(/(?:file:\/\/\/?)?(?:[A-Za-z]:)?(?:[\\/][^\s\\/]+)+[\\/]([^\s\\/]+)/g, '$1');
+  function stepsHtml(m) {
+    const st = m.steps || [];
+    if (!st.length) return '';
+    const key = `${m.id}:steps`;
+    const open = opened.has(key);
+    const files = st.filter((x) => x.kind !== 'command').length;
+    const cmds = st.length - files;
+    const one = (x) => `<div class="stp ${x.done ? 'ok' : 'go'} ${x.err ? 'bad' : ''}">${icon(x.kind === 'command' ? 'term' : 'file', 12)}<span>${esc(shortPath(x.label))}</span></div>`;
+    if (st.length <= 3) return `<div class="steps">${st.map(one).join('')}</div>`;
+    const sum = [files && `${files} file${files > 1 ? 's' : ''}`, cmds && `${cmds} command${cmds > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
+    const shown = open ? st : st.slice(-2);
+    return `<div class="steps"><button class="stp-sum" data-more="${esc(key)}"><span>${sum}</span><em>${open ? 'Hide' : `Show ${st.length - shown.length} more`}</em>${icon('down', 12)}</button>${shown.map(one).join('')}</div>`;
+  }
+
   function msgHtml(m) {
     if (m.role === 'user') return `<div class="m u" data-id="${m.id}"><div class="bub">${esc(m.text || '')}</div>${m.toName ? `<small>To ${esc(m.toName)}</small>` : ''}</div>`;
     if (m.role === 'team') return teamHtml(m);
@@ -627,8 +660,8 @@
     const tag = m.team ? `<span class="tag">${m.team.phase === 'plan' ? `${icon('crown', 11)}Lead · plan` : m.team.phase === 'answer' ? `${icon('crown', 11)}Lead · answer` : m.team.phase === 'review' ? `${icon('crown', 11)}Lead · review` : `#${esc(m.team.taskId)} ${esc(m.team.taskTitle || '')}`}</span>` : '';
     return `<div class="m a ${run ? 'run' : ''} ${m.error ? 'err' : ''}" data-id="${m.id}" style="--c:${m.color || (a && a.color) || '#8ea3d4'}">
       <div class="a-h">${logo(m.provider || (a && a.provider))}<b>${esc(m.agentName || '')}</b>${tag}</div>
-      ${m.steps && m.steps.length ? `<div class="steps">${m.steps.map((s) => `<div class="stp ${s.done ? 'ok' : 'go'} ${s.err ? 'bad' : ''}">${icon(s.kind === 'command' ? 'term' : 'file', 12)}<span>${esc(s.label)}</span></div>`).join('')}</div>` : ''}
-      ${m.text ? `<div class="md">${window.md(m.text)}</div>` : run ? `<div class="think"><i></i><i></i><i></i><span>${esc(m.thinking ? m.thinking.split('\n').pop() : 'Thinking')}</span></div>` : ''}
+      ${stepsHtml(m)}
+      ${m.text ? foldMd(m.id, m.text, '', run || typing.has(m.id)) : run ? `<div class="think"><i></i><i></i><i></i><span>${esc(m.thinking ? m.thinking.split('\n').pop() : 'Thinking')}</span></div>` : ''}
       ${m.error ? `<div class="errt">${esc(m.error)}</div>` : ''}</div>`;
   }
 
@@ -642,7 +675,7 @@
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="tasks">${m.tasks.map((t) => `<div class="tk ${t.status}" style="--c:${t.color}"><i class="d"></i><span class="tt">${t.fix ? 'Fix · ' : t.check ? 'Check · ' : ''}${esc(t.title)}</span><span class="tw">${esc(t.agentName)}</span></div>`).join('') || '<div class="tk pending"><i class="d"></i><span class="tt shim">Lead is splitting the work…</span></div>'}</div>
       ${m.events && m.events.length ? `<div class="evs">${m.events.slice(-3).map((e) => `<div>${esc(e.text)}</div>`).join('')}</div>` : ''}
-      ${m.summary && !live ? `<div class="md sum">${window.md(m.summary)}</div>` : ''}${m.error ? `<div class="errt">${esc(m.error)}</div>` : ''}</div></div>`;
+      ${m.summary && !live ? `<div class="sumw">${foldMd(`${m.id}:sum`, m.summary, 'sum', false)}</div>` : ''}${m.error ? `<div class="errt">${esc(m.error)}</div>` : ''}</div></div>`;
   }
 
   function paintMsg(m, isNew) {
