@@ -82,6 +82,22 @@ pub const CAVEMAN_ULTRA: &str = "Reply style: ultra caveman. Fewest words that k
 const FINISH_NOTE: &str = "=== End your reply with the result only, in 1 to 3 short lines. The user already sees every step, so no recap of files read or commands run, no closing summary, no offers of more help. Longer only for what the user asked to see (code, a plan, a list). ===";
 const SERVER_NOTE: &str = "=== Dev servers: never run a command that keeps running (npx expo start, npm run dev, npm start, a watch mode) yourself; it blocks you. Put it alone in a code block whose language is drift-run, e.g.\n```drift-run\nnpx expo start --web\n```\nThe user gets a Run button that starts it in this chat's terminal, and the app shows the preview (iPhone viewer for web builds, Expo Go QR code for exp:// links). ===";
 
+const WORK_NOTE: &str = "=== How to work: read the files you will change before editing them. Keep changes small and in the code's own style. After a change, run the project's build, tests or linter if it has them, and fix what fails. Never say something works unless you checked it. If the request is unclear, take the most likely reading and say which in one line. Do not re-read files you already have. ===";
+
+/// Short stable fingerprint of a text block (not for security).
+fn fingerprint(s: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// Fenced code blocks out of an older message; the code lives in the files by now.
+fn strip_code(s: &str) -> String {
+    static FENCE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?s)```[^\n]*\n.*?```").unwrap());
+    FENCE.replace_all(s, "[code block left out]").into_owned()
+}
+
 fn style_note(level: &str) -> &'static str {
     match level {
         "lite" => CAVEMAN_LITE,
@@ -359,10 +375,19 @@ impl Hub {
     }
 
     /// Brain, chat history, files and the request, for one turn.
-    fn build_prompt(st: &State, agent: &Agent, thread: &Thread, user_text: &str, resume: Option<&str>, attachments: &[String]) -> String {
+    /// Returns the prompt and a fingerprint of the brain block it was built from: a resumed
+    /// session that already saw the same brain gets one line instead of the whole block.
+    fn build_prompt(st: &State, agent: &Agent, thread: &Thread, user_text: &str, resume: Option<&str>, attachments: &[String]) -> (String, String) {
         let saver = Self::saver(st);
         let compact = saver == "max" || (saver == "smart" && resume.is_some());
-        let mut parts = vec![st.brain.context(&agent.name, &agent.provider, &Self::others_working(st, &agent.id), compact)];
+        let brain = st.brain.context(&agent.name, &agent.provider, &Self::others_working(st, &agent.id), compact);
+        let print = fingerprint(&brain);
+        let seen = thread.extra.get("brainSeen").and_then(|m| m.get(&agent.id)).and_then(|v| v.as_str()) == Some(print.as_str());
+        let mut parts = vec![if resume.is_some() && saver != "off" && seen {
+            "=== DRIFT SHARED BRAIN: unchanged since your last turn (same rules, same BRAIN: lines) ===".to_string()
+        } else {
+            brain
+        }];
         let mem = crate::memory::prompt_block(&thread.workspace);
         if !mem.is_empty() {
             parts.push(mem);
@@ -379,19 +404,23 @@ impl Hub {
         if !history.is_empty() {
             parts.push(String::new());
             parts.push(if resume.is_some() { "=== WHAT OTHER AGENTS SAID IN THIS CHAT SINCE YOUR LAST TURN ===".into() } else { "=== CONVERSATION SO FAR (handed over to you) ===".into() });
-            for m in history {
+            let n = history.len();
+            for (i, m) in history.into_iter().enumerate() {
                 if m.role == "team" {
                     let tasks: Vec<String> = m.tasks.iter().map(|x| format!("#{} [{}] {} ({})", x.id, x.agent_name, x.title, x.status)).collect();
                     parts.push(format!("TEAM PLAN (lead {}): {}", m.lead_name.clone().unwrap_or_default(), tasks.join("; ")));
                     continue;
                 }
                 let who = if m.role == "user" { "USER".to_string() } else { format!("ASSISTANT ({})", m.agent_name.clone().unwrap_or_default()) };
-                let mut body = m.text.clone();
+                // The last four turns stay whole; older ones lose their code (it is in the files
+                // now) and get a shorter cap, which is where most of a long chat's tokens go.
+                let old = saver != "off" && i + 4 < n;
+                let mut body = if old { strip_code(&m.text) } else { m.text.clone() };
                 let cmds: Vec<String> = m.steps.iter().filter(|s| s.kind == "command").filter_map(|s| s.command.clone()).map(|c| format!("$ {c}")).collect();
                 if !cmds.is_empty() {
-                    body.push_str(&format!("\n[commands run: {}]", cmds[cmds.len().saturating_sub(6)..].join(" | ")));
+                    body.push_str(&format!("\n[commands run: {}]", cmds[cmds.len().saturating_sub(if old { 3 } else { 6 })..].join(" | ")));
                 }
-                parts.push(format!("{who}: {}", clip(&body, cap)));
+                parts.push(format!("{who}: {}", clip(&body, if old { cap / 3 } else { cap })));
             }
         }
         parts.push(String::new());
@@ -402,7 +431,7 @@ impl Hub {
         }
         parts.push("=== USER REQUEST ===".into());
         parts.push(user_text.into());
-        parts.join("\n")
+        (parts.join("\n"), print)
     }
 
     pub fn new_assistant(agent: &Agent) -> Msg {
@@ -475,7 +504,13 @@ impl Hub {
         t.messages.push(msg);
         let resume = if prov::supports_resume(&agent.provider) { t.session(&agent.id) } else { None };
         let thread = t.clone();
-        let mut prompt = Self::build_prompt(&st, &agent, &thread, &ask, resume.as_deref(), &files);
+        let (mut prompt, print) = Self::build_prompt(&st, &agent, &thread, &ask, resume.as_deref(), &files);
+        // Remember which brain this account saw, so the next resumed turn can skip it.
+        let seen = st.threads[ti].extra.entry("brainSeen").or_insert_with(|| json!({}));
+        if !seen.is_object() {
+            *seen = json!({});
+        }
+        seen[agent.id.as_str()] = json!(print);
         if let Some(s) = &skill {
             prompt = format!("{}\n\n{prompt}", skills::prompt_line(s));
         }
@@ -535,6 +570,7 @@ impl Hub {
             notes.push(FINISH_NOTE.into());
             // A resumed session already saw the dev-server rule; skip it to save tokens.
             if !(resumed && saver != "off") {
+                notes.push(WORK_NOTE.into());
                 notes.push(SERVER_NOTE.into());
             }
             let gh = !st.gh_token.is_empty() && st.config.s_bool("githubForAgents");
@@ -1128,4 +1164,22 @@ pub fn github_note(login: &str, push: &str) -> String {
         "=== GITHUB ===\nThe user linked GitHub as @{login}. git and gh are signed in for you (GH_TOKEN is set). Use them when the request needs GitHub: clone, branch, commit, push, pull requests, issues, releases, Actions. {} Never force-push, never rewrite pushed history, never print the token. ===",
         if push == "branch" { "Push changes to a new branch and open a pull request unless the user names a branch." } else { "When the work is done, commit and push to the folder's branch unless the user asks for a pull request." }
     )
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::{fingerprint, strip_code};
+
+    #[test]
+    fn old_code_blocks_are_left_out() {
+        let t = "Done.\n```rust\nfn main() {}\n```\nAll good.";
+        assert_eq!(strip_code(t), "Done.\n[code block left out]\nAll good.");
+        assert_eq!(strip_code("no code"), "no code");
+    }
+
+    #[test]
+    fn fingerprint_is_stable() {
+        assert_eq!(fingerprint("brain"), fingerprint("brain"));
+        assert_ne!(fingerprint("brain"), fingerprint("brain2"));
+    }
 }

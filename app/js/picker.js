@@ -5,10 +5,10 @@
 const EFFORT = {
   none: ['Off', 'Answers right away', 0],
   minimal: ['Minimal', 'A quick look before answering', 1],
-  low: ['Light', 'Fast, for easy tasks', 1],
-  medium: ['Standard', 'Balanced speed and depth', 2],
-  high: ['Extended', 'Thinks longer on harder work', 3],
-  xhigh: ['Heavy', 'Deep thinking for tough problems', 4],
+  low: ['Low', 'Fast, for easy tasks', 1],
+  medium: ['Medium', 'Balanced speed and depth', 2],
+  high: ['High', 'Thinks longer on harder work', 3],
+  xhigh: ['Extra high', 'Deep thinking for tough problems', 4],
   max: ['Max', 'The most this model allows', 5],
   ultra: ['Ultra', 'Very long runs for big jobs', 5],
   persistent: ['Persistent', 'Keeps going until it is done', 5],
@@ -186,29 +186,134 @@ function mpBody(a, ml, more) {
   return `${accs}${head}<div class="mp-list">${list}${empty}</div><div class="mp-foot"><button data-manage>${icon('settings', 14)}Manage accounts</button><kbd class="kbd">${MOD} ⇧ M</kbd></div>`;
 }
 
-// ---------- thinking chip in the composer ----------
+// ---------- thinking effort: a chip in the composer that opens a slider ----------
+// The chip reads "Thinking effort" on Auto, else the level. The pop-up has the level name on
+// top (tap it for the full list) and a slider with one stop per level the model takes.
 function effortChipHtml() {
   if (C.mode === 'team' || !S.agents.length) return '';
   const a = curAgent();
   if (!a) return '';
-  const list = effortsFor(a);
-  if (!list.length) return '';
+  if (!effortsFor(a).length) return '';
   const e = validEffort(a);
-  const lvl = e ? EFFORT[e] ? EFFORT[e][2] : 2 : 0;
-  return `<button class="think-chip ${e ? 'on' : ''}" id="pickEffort" title="Thinking time">${barsHtml(lvl)}<span>${e ? esc(effortName(e)) : 'Think'}</span>${icon('down', 12, 'chev')}</button>`;
+  return `<button class="think-chip ${e ? 'on' : ''}" id="pickEffort" title="Thinking effort" aria-haspopup="dialog">${e ? `${barsHtml(EFFORT[e] ? EFFORT[e][2] : 2)}<span>${esc(effortName(e))}</span>` : '<span>Thinking effort</span>'}${icon('down', 12, 'chev')}</button>`;
 }
 const barsHtml = (lvl) => `<span class="bars" data-l="${lvl}"><i></i><i></i><i></i><i></i><i></i></span>`;
+
+let efEl = null;
+function efClose() {
+  if (!efEl) return;
+  const el = efEl;
+  efEl = null;
+  el.classList.add('out');
+  setTimeout(() => el.parentNode && el.parentNode.removeChild(el), 140);
+  document.removeEventListener('mousedown', efAway, true);
+  document.removeEventListener('keydown', efKey, true);
+}
+function efAway(e) { if (efEl && !efEl.contains(e.target) && !e.target.closest('#pickEffort')) efClose(); }
+function efKey(e) {
+  if (!efEl) return;
+  if (e.key === 'Escape') { e.stopPropagation(); efClose(); return; }
+  if (efEl._list) return;
+  if (['ArrowLeft', 'ArrowDown'].includes(e.key)) { e.preventDefault(); efEl._step(-1); }
+  if (['ArrowRight', 'ArrowUp'].includes(e.key)) { e.preventDefault(); efEl._step(1); }
+  if (e.key === 'Home') { e.preventDefault(); efEl._go(0, true); }
+  if (e.key === 'End') { e.preventDefault(); efEl._go(1e9, true); }
+  if (e.key === 'Enter') { e.preventDefault(); efClose(); }
+}
+
 function effortMenu(btn) {
+  if (efEl) return efClose();
+  closeMenu();
   const a = curAgent();
   if (!a) return;
   const list = effortsFor(a);
-  const cur = validEffort(a);
+  if (!list.length) return;
   const m = activeModel(a);
-  const def = m.info && m.info.def;
+  const def = (m.info && m.info.def) || (list.includes('medium') ? 'medium' : list[0]);
+  const box = document.createElement('div');
+  box.className = 'ef-pop';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', 'Thinking effort');
+  document.body.appendChild(box);
+  efEl = box;
+  // On Auto the knob sits on the model's default, dimmed, so the slider never looks empty.
+  let i = Math.max(0, list.indexOf(validEffort(a) || def));
   const pick = (e) => { if (e) C.effort[a.id] = e; else delete C.effort[a.id]; savePicks(); composerAgentsChanged(); };
-  openMenu(btn, [
-    { head: `Thinking time · ${m.name}` },
-    { label: 'Auto', bars: 0, sub: def ? `Model default (${effortName(def)})` : 'Model default', on: !cur, fn: () => pick('') },
-    ...list.map((e) => ({ label: effortName(e), sub: EFFORT[e] ? EFFORT[e][1] : '', on: cur === e, right: e === def ? 'default' : '', bars: EFFORT[e] ? EFFORT[e][2] : 2, fn: () => pick(e) })),
-  ], { up: true, cls: 'think-menu' });
+  const pctOf = (k) => (list.length > 1 ? (k / (list.length - 1)) * 100 : 100);
+  const place = () => {
+    const chip = $('#pickEffort') || btn;
+    const r = chip.getBoundingClientRect();
+    const w = box.offsetWidth;
+    box.style.left = `${Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8))}px`;
+    box.style.top = `${Math.max(8, r.top - box.offsetHeight - 10)}px`;
+  };
+  const slider = () => {
+    const cur = validEffort(a);
+    return `<button class="ef-name" data-list title="All levels">${esc(cur ? effortName(list[i]) : 'Auto')}${icon('right', 13)}</button>
+      <div class="ef-sub">${esc(cur ? (EFFORT[list[i]] || ['', ''])[1] : `Model default · ${effortName(def)}`)}</div>
+      <div class="ef-track ${cur ? '' : 'auto'}" role="slider" tabindex="0" aria-label="Thinking effort" aria-valuemin="0" aria-valuemax="${list.length - 1}" aria-valuenow="${i}" aria-valuetext="${esc(effortName(list[i]))}" style="--p:${pctOf(i)}%">
+        <div class="ef-rail"><div class="ef-fill"></div>${list.map((_, k) => `<i class="ef-dot ${k <= i ? 'in' : ''}" style="left:${pctOf(k)}%"></i>`).join('')}<div class="ef-knob"></div></div>
+      </div>
+      <div class="ef-ends"><span>Faster</span><span>Smarter</span></div>`;
+  };
+  const listView = () => {
+    const cur = validEffort(a);
+    const row = (e, name, sub, on, lvl) => `<button class="ef-row ${on ? 'on' : ''}" data-e="${e}">${barsHtml(lvl)}<div class="grow"><b>${esc(name)}</b><span>${esc(sub)}</span></div><span class="tick">${on ? icon('check', 15) : ''}</span></button>`;
+    return `<button class="ef-name back" data-back>${icon('left', 13)}<span>Thinking effort · ${esc(m.name)}</span></button>
+      <div class="ef-rows">${row('', 'Auto', `Model default (${effortName(def)})`, !cur, 0)}${list.map((e) => row(e, effortName(e) + (e === def ? ' · default' : ''), EFFORT[e] ? EFFORT[e][1] : '', cur === e, EFFORT[e] ? EFFORT[e][2] : 2)).join('')}</div>`;
+  };
+  const draw = () => {
+    box.innerHTML = box._list ? listView() : slider();
+    box.classList.toggle('list', !!box._list);
+    place();
+    if (!box._list) wire();
+  };
+  // Moves the knob without rebuilding the slider, so a drag stays smooth.
+  const show = () => {
+    const tr = $('.ef-track', box);
+    if (!tr) return;
+    tr.style.setProperty('--p', `${pctOf(i)}%`);
+    tr.classList.remove('auto');
+    tr.setAttribute('aria-valuenow', i);
+    tr.setAttribute('aria-valuetext', effortName(list[i]));
+    $$('.ef-dot', tr).forEach((d, k) => d.classList.toggle('in', k <= i));
+    $('.ef-name', box).innerHTML = `${esc(effortName(list[i]))}${icon('right', 13)}`;
+    $('.ef-sub', box).textContent = (EFFORT[list[i]] || ['', ''])[1];
+  };
+  box._go = (k, save) => {
+    const n = Math.max(0, Math.min(list.length - 1, k));
+    const moved = n !== i || !validEffort(a);
+    i = n;
+    show();
+    if (save && moved) pick(list[i]);
+  };
+  box._step = (d) => box._go(i + d, true);
+  function wire() {
+    const tr = $('.ef-track', box);
+    const rail = $('.ef-rail', box);
+    const at = (x) => { const r = rail.getBoundingClientRect(); return Math.round(((x - r.left) / r.width) * (list.length - 1)); };
+    tr.onpointerdown = (e) => {
+      e.preventDefault();
+      tr.setPointerCapture(e.pointerId);
+      tr.classList.add('drag');
+      tr.focus({ preventScroll: true });
+      box._go(at(e.clientX));
+      tr.onpointermove = (ev) => box._go(at(ev.clientX));
+      tr.onpointerup = tr.onpointercancel = () => {
+        tr.onpointermove = tr.onpointerup = tr.onpointercancel = null;
+        tr.classList.remove('drag');
+        pick(list[i]);
+      };
+    };
+  }
+  box.onclick = (e) => {
+    if (e.target.closest('[data-list]')) { box._list = true; return draw(); }
+    if (e.target.closest('[data-back]')) { box._list = false; return draw(); }
+    const r = e.target.closest('[data-e]');
+    if (r) { pick(r.dataset.e); efClose(); }
+  };
+  setTimeout(() => { document.addEventListener('mousedown', efAway, true); document.addEventListener('keydown', efKey, true); });
+  draw();
+  const tr = $('.ef-track', box);
+  if (tr) tr.focus({ preventScroll: true });
 }

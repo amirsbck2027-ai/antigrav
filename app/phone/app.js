@@ -843,7 +843,7 @@
   }
 
   // Model and thinking time per account, like the desktop: saved on this phone.
-  const EFF = { none: 'Off', minimal: 'Minimal', low: 'Light', medium: 'Standard', high: 'Extended', xhigh: 'Heavy', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
+  const EFF = { none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
   const savePicks = () => { localStorage.setItem('pickModel', JSON.stringify(S.model)); localStorage.setItem('pickEffort', JSON.stringify(S.effort)); };
   const pickModels = (a) => (a && a.models && a.models.list) || [];
   function pickEfforts(a) {
@@ -871,7 +871,49 @@
     const effs = pickEfforts(a);
     const e = fixEffort();
     return `<h4 class="sh-sub">Model</h4><div class="rows">${row('', 'Auto', 'Let the CLI choose')}${list.map((m) => row(m.id, m.name, m.desc)).join('')}</div>
-      ${effs.length ? `<h4 class="sh-sub">Thinking time</h4><div class="chips">${['', ...effs].map((x) => `<button class="chipb ${e === x ? 'on' : ''}" data-effort="${x}">${x ? esc(EFF[x] || x) : 'Auto'}</button>`).join('')}</div>` : ''}`;
+      ${effs.length ? `<h4 class="sh-sub">Thinking effort</h4>${effSlider(a, effs, e)}` : ''}`;
+  }
+  // The slider card: level on top, one stop per level, knob dragged or tapped. Auto sits on
+  // the model's default, dimmed, until the user moves it.
+  function effDef(a, effs) {
+    const m = pickModels(a).find((x) => x.id === S.model[a.id]);
+    return (m && m.def) || (effs.includes('medium') ? 'medium' : effs[0]);
+  }
+  function effSlider(a, effs, e) {
+    const i = Math.max(0, effs.indexOf(e || effDef(a, effs)));
+    const pct = (k) => (effs.length > 1 ? (k / (effs.length - 1)) * 100 : 100);
+    return `<div class="ef-card"><div class="ef-top"><b class="ef-name">${esc(e ? EFF[e] || e : 'Auto')}</b>${e ? '<button class="ef-auto" data-effort="">Auto</button>' : `<small>Model default · ${esc(EFF[effDef(a, effs)] || '')}</small>`}</div>
+      <div class="ef-track ${e ? '' : 'auto'}" data-n="${effs.length}" style="--p:${pct(i)}%"><div class="ef-rail"><div class="ef-fill"></div>${effs.map((_, k) => `<i class="ef-dot ${k <= i ? 'in' : ''}" style="left:${pct(k)}%"></i>`).join('')}<div class="ef-knob"></div></div></div>
+      <div class="ef-ends"><span>Faster</span><span>Smarter</span></div></div>`;
+  }
+  function wireEff(root, onPick) {
+    const tr = $('.ef-track', root);
+    if (!tr) return;
+    const a = agent(S.pick);
+    const effs = pickEfforts(a);
+    let i = -1;
+    const at = (x) => { const r = $('.ef-rail', tr).getBoundingClientRect(); return Math.max(0, Math.min(effs.length - 1, Math.round(((x - r.left) / r.width) * (effs.length - 1)))); };
+    const show = (k) => {
+      if (k === i) return;
+      if (i >= 0) vib();
+      i = k;
+      tr.classList.remove('auto');
+      tr.style.setProperty('--p', `${effs.length > 1 ? (k / (effs.length - 1)) * 100 : 100}%`);
+      $$('.ef-dot', tr).forEach((d, n) => d.classList.toggle('in', n <= k));
+      $('.ef-name', root).textContent = EFF[effs[k]] || effs[k];
+    };
+    tr.onpointerdown = (e) => {
+      e.preventDefault();
+      tr.setPointerCapture(e.pointerId);
+      tr.classList.add('drag');
+      show(at(e.clientX));
+      tr.onpointermove = (ev) => show(at(ev.clientX));
+      tr.onpointerup = tr.onpointercancel = () => {
+        tr.onpointermove = tr.onpointerup = tr.onpointercancel = null;
+        tr.classList.remove('drag');
+        onPick(effs[i]);
+      };
+    };
   }
 
   // Bottom sheet: pick the account (solo) or the members and lead (team).
@@ -892,14 +934,15 @@
     requestAnimationFrame(() => wrap.classList.add('in'));
     const close = () => { wrap.classList.remove('in'); setTimeout(() => wrap.remove(), 320); composerState(); };
     const save = () => { S.team = { ids: sel.ids, lead: sel.lead }; localStorage.setItem('team', JSON.stringify(S.team)); };
-    const redraw = () => { $('.rows', wrap).innerHTML = rows(); if (!team) $('#mSec', wrap).innerHTML = modelSec(); };
-    if (!team) $('#mSec', wrap).innerHTML = modelSec();
+    const pickEff = (x) => { if (x) S.effort[S.pick] = x; else delete S.effort[S.pick]; savePicks(); redraw(); };
+    const redraw = () => { $('.rows', wrap).innerHTML = rows(); if (!team) { $('#mSec', wrap).innerHTML = modelSec(); wireEff(wrap, pickEff); } };
+    if (!team) { $('#mSec', wrap).innerHTML = modelSec(); wireEff(wrap, pickEff); }
     wrap.onclick = (e) => {
       if (e.target === wrap || e.target.id === 'sheetDone') return close();
       const mr = e.target.closest('[data-model]');
       if (mr) { vib(); if (mr.dataset.model) S.model[S.pick] = mr.dataset.model; else delete S.model[S.pick]; fixEffort(); savePicks(); return redraw(); }
       const er = e.target.closest('[data-effort]');
-      if (er) { vib(); if (er.dataset.effort) S.effort[S.pick] = er.dataset.effort; else delete S.effort[S.pick]; savePicks(); return redraw(); }
+      if (er) { vib(); return pickEff(er.dataset.effort); }
       const lead = e.target.closest('[data-lead]');
       if (lead) { vib(); sel.lead = lead.dataset.lead; if (!sel.ids.includes(sel.lead)) sel.ids.push(sel.lead); save(); return redraw(); }
       const r = e.target.closest('.row');

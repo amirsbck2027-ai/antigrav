@@ -479,3 +479,22 @@ html.android .notice .ic { color: #146c2e; }
 .chipb.on { background: #fff; border-color: #fff; color: #000; font-weight: 600; }
 html.ios .chipb { border: 0; background: var(--fill); color: var(--text); }
 html.ios .chipb.on { background: var(--tint); color: #fff; }
+
+/* Thinking effort slider */
+.ef-card { margin-top: 8px; padding: 14px 14px 10px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); }
+.ef-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 4px 12px; }
+.ef-name { font-size: 19px; font-weight: 600; letter-spacing: -.01em; }
+.ef-top small { font-size: 12.5px; }
+.ef-auto { padding: 4px 12px; border-radius: 12px; background: var(--card2); color: var(--dim); font-size: 13px; }
+.ef-track { position: relative; height: 44px; border-radius: 22px; background: var(--card2); touch-action: none; }
+.ef-rail { position: absolute; inset: 0 22px; }
+.ef-fill { position: absolute; left: -19px; top: 3px; bottom: 3px; width: calc(var(--p) + 38px); border-radius: 19px; background: #0a84ff; transition: width .2s var(--ease), opacity .2s; }
+.ef-dot { position: absolute; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--faint); }
+.ef-dot.in { background: rgba(255, 255, 255, .55); }
+.ef-knob { position: absolute; top: 50%; left: var(--p); width: 42px; height: 42px; margin: -21px 0 0 -21px; border-radius: 50%; background: #fff; box-shadow: 0 3px 10px rgba(0, 0, 0, .4); transition: left .2s var(--ease), transform .15s var(--ease); }
+.ef-track.drag .ef-fill, .ef-track.drag .ef-knob { transition: transform .15s var(--ease); }
+.ef-track.drag .ef-knob { transform: scale(1.08); }
+.ef-track.auto .ef-fill { opacity: .45; }
+.ef-ends { display: flex; justify-content: space-between; margin: 8px 6px 0; font-size: 12px; color: var(--faint); }
+html.android .ef-card { border-radius: 24px; }
+html.android .ef-fill { background: #8ab4f8; }
