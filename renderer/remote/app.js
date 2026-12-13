@@ -1,16 +1,25 @@
-// Hivemind Remote: the phone side. Talks to the desktop app over /api with the paired cookie.
+// Hivemind Remote: the phone side. Reaches the desktop app over the home network, or anywhere
+// through the Hivemind relay (end to end encrypted). While the computer is off, the relay hands
+// over the computer's last sealed snapshot, and keeps new messages until the computer is back.
 (() => {
   const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const app = $('#app');
-  const S = { agents: [], threads: [], thread: null, view: 'home', mode: 'solo', pick: localStorage.getItem('pick') || '', team: JSON.parse(localStorage.getItem('team') || 'null'), host: '', online: false, sending: false };
-  const esc = window.esc;
+  const S = {
+    agents: [], threads: [], thread: null, view: 'home', mode: 'solo', pick: localStorage.getItem('pick') || '',
+    team: JSON.parse(localStorage.getItem('team') || 'null'), host: '', online: false, sending: false,
+    hostOnline: undefined, cache: null, queued: 0, pendingList: JSON.parse(localStorage.getItem('pending') || '[]'),
+  };
+  const esc = window.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const logo = (p, size = 'sm') => (window.Logos ? window.Logos.tile(p, size) : '');
   const I = {
     back: '<path d="M10 3 5 8l5 5"/>', send: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>', stop: '<rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor"/>',
     plus: '<path d="M8 3v10M3 8h10"/>', team: '<circle cx="5.5" cy="6" r="2.2"/><circle cx="11" cy="6.5" r="1.8"/><path d="M1.8 13c.5-2.2 2-3.4 3.7-3.4s3.2 1.2 3.7 3.4M9.6 10c1.6-.4 3.6.4 4.3 2.6"/>',
     chat: '<path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a2 2 0 0 1-1.5-2z"/>', crown: '<path d="m2.5 5 2.8 2.2L8 3.5l2.7 3.7L13.5 5l-1 6.5h-9z"/>',
     check: '<path d="m3.5 8.5 3 3 6-7"/>', down: '<path d="m4 6 4 4 4-4"/>', logo: '<path d="M8 1.5 13.6 4.75v6.5L8 14.5 2.4 11.25v-6.5z"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/>',
-    bolt: '<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>', x: '<path d="m4 4 8 8M12 4l-8 8"/>',
+    clock: '<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>', moon: '<path d="M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z"/>',
+    term: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="m4.8 6.5 1.8 1.5-1.8 1.5M8.5 10h2.8"/>', file: '<path d="M4 1.8h5l3 3v9.4H4z"/><path d="M9 1.8v3h3"/>',
+    spark: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4 4l1.8 1.8M10.2 10.2 12 12M12 4l-1.8 1.8M5.8 10.2 4 12"/>',
   };
   const icon = (n, s = 16) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${I[n] || ''}</svg>`;
   const ago = (t) => {
@@ -20,12 +29,20 @@
     if (s < 86400) return `${Math.floor(s / 3600)}h`;
     return `${Math.floor(s / 86400)}d`;
   };
+  const agoLong = (t) => {
+    const s = (Date.now() - t) / 1000;
+    if (s < 90) return 'just now';
+    if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
+    if (s < 86400 * 1.5) return `${Math.round(s / 3600)} hours ago`;
+    return `${Math.round(s / 86400)} days ago`;
+  };
   const agent = (id) => S.agents.find((a) => a.id === id);
   const vib = (n = 8) => { try { navigator.vibrate && navigator.vibrate(n); } catch {} };
+  const savePending = () => localStorage.setItem('pending', JSON.stringify(S.pendingList));
 
   // ---------- transport ----------
   // Two ways to reach the computer: straight over the home network (this page came from the
-  // computer itself), or through the Hivemind relay, encrypted end to end with the key from the QR code.
+  // computer itself), or through the Hivemind relay, encrypted end to end with the pairing key.
   const RELAY = (() => {
     const h = new URLSearchParams(location.hash.slice(1));
     if (h.get('r') && h.get('k')) {
@@ -37,14 +54,30 @@
     try { const c = JSON.parse(localStorage.getItem('relay') || 'null'); if (c && c.room && c.key) return c; } catch {}
     return null;
   })();
+  const offline = () => !!RELAY && S.hostOnline === false;
 
   async function api(path, body) {
-    if (RELAY) return relay.call(body ? 'POST' : 'GET', `/api/${path}`, body);
+    if (RELAY) return offline() ? offlineApi(path, body) : relay.call(body ? 'POST' : 'GET', `/api/${path}`, body);
     const r = await fetch(`/api/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' } : { credentials: 'same-origin' });
     const j = await r.json().catch(() => ({}));
     if (r.status === 401 || r.status === 404) { S.unpaired = true; render(); }
     if (!r.ok || j.error) throw new Error(j.error || `Error ${r.status}`);
     return j;
+  }
+
+  // The computer is off: read from its last snapshot, and leave messages on the relay.
+  async function offlineApi(path, body) {
+    if (!body) {
+      if (path === 'state') { if (S.cache) return S.cache.state; throw new Error('Your computer is off and left no copy yet.'); }
+      const m = /^thread\/(.+)$/.exec(path);
+      if (m) {
+        const t = S.cache && S.cache.threads && S.cache.threads[m[1]];
+        if (t) return t;
+        throw new Error('This chat was not saved for reading while your computer is off.');
+      }
+    }
+    if (path === 'send' || path === 'stop') return relay.call('POST', `/api/${path}`, body, true);
+    throw new Error('Your computer is off.');
   }
 
   const relay = (() => {
@@ -77,11 +110,16 @@
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(d.iv), additionalData: te.encode(RELAY.room) }, keys.enc, fromB64(d.ct));
       return td.decode(pt);
     }
-    async function sendObj(obj) {
+    async function sendObj(obj, queue) {
       const text = JSON.stringify(obj);
       const mid = rid();
       const n = Math.max(1, Math.ceil(text.length / CHUNK));
-      for (let i = 0; i < n; i++) ws.send(JSON.stringify({ t: 'msg', d: await seal(JSON.stringify({ mid, i, n, s: text.slice(i * CHUNK, (i + 1) * CHUNK) })) }));
+      if (queue && n > 1) throw new Error('That message is too long to keep while your computer is off.');
+      for (let i = 0; i < n; i++) {
+        const frame = { t: 'msg', d: await seal(JSON.stringify({ mid, i, n, s: text.slice(i * CHUNK, (i + 1) * CHUNK) })) };
+        if (queue) { frame.q = true; frame.qid = obj.id; }
+        ws.send(JSON.stringify(frame));
+      }
     }
     function joinPart(p) {
       if (p.n === 1) return p.s;
@@ -94,7 +132,14 @@
     }
     function ready() {
       if (ws && ws.readyState === 1) return Promise.resolve();
-      return new Promise((resolve, reject) => { waiters.push({ resolve, reject }); setTimeout(() => reject(new Error('Cannot reach the relay.')), 15000); });
+      return new Promise((resolve, reject) => { waiters.push({ resolve, reject }); setTimeout(() => reject(new Error('Cannot reach the relay. Check your internet.')), 15000); });
+    }
+    function settle(id, err, body) {
+      const p = pending.get(id);
+      if (!p) return;
+      pending.delete(id);
+      clearTimeout(p.timer);
+      if (err) p.reject(new Error(err)); else p.resolve(body);
     }
     async function open() {
       await derive();
@@ -114,9 +159,22 @@
           const was = S.hostOnline;
           S.hostOnline = !!m.host;
           S.online = S.hostOnline;
-          dot();
-          if (m.host) hello();
-          else if (was !== false) toast('Your computer is offline. Open Hivemind there.', true);
+          if (typeof m.queued === 'number') setQueued(m.queued);
+          if (m.host) { S.offlineMsg = ''; hello(); }
+          else if (was !== false) { useCache(); if (was === true) toast('Your computer went offline. You can still read and leave messages.'); }
+          paintStatus();
+          return;
+        }
+        if (m.t === 'cache' && m.d) {
+          try {
+            const c = JSON.parse(await unseal(m.d));
+            if (c && c.state) { S.cache = c; try { localStorage.setItem('cache', JSON.stringify(c)); } catch {} if (offline()) useCache(); }
+          } catch {}
+          return;
+        }
+        if (m.t === 'queued') {
+          if (m.qid) settle(m.qid, m.full ? 'The relay is already holding a lot of messages. Try again once your computer is back.' : '', { ok: true, queued: true });
+          if (typeof m.n === 'number') setQueued(m.n);
           return;
         }
         if (m.t !== 'msg' || !m.d) return;
@@ -125,50 +183,66 @@
         const whole = joinPart(part);
         if (whole == null) return;
         const obj = JSON.parse(whole);
-        if (obj.re) {
-          const p = pending.get(obj.re);
-          if (!p) return;
-          pending.delete(obj.re);
-          clearTimeout(p.timer);
-          if (obj.status >= 400 || (obj.body && obj.body.error)) p.reject(new Error((obj.body && obj.body.error) || `Error ${obj.status}`));
-          else p.resolve(obj.body);
-        } else if (obj.ev) onEvent(obj.ev, obj.data);
+        if (obj.re) settle(obj.re, obj.status >= 400 || (obj.body && obj.body.error) ? (obj.body && obj.body.error) || `Error ${obj.status}` : '', obj.body);
+        else if (obj.ev) onEvent(obj.ev, obj.data);
       };
       sock.onclose = (e) => {
         if (ws !== sock) return;
         ws = null;
         S.online = false;
-        dot();
+        paintStatus();
         if (e.code === 4403) { localStorage.removeItem('relay'); S.unpaired = true; render(); return; }
-        if (e.code === 4404) { S.offlineMsg = 'Hivemind on your computer has not reached the relay yet. Open it, go to Settings, Phone remote, and turn on "Hivemind relay".'; render(); }
+        if (e.code === 4404) { S.offlineMsg = 'Hivemind on your computer has not reached the relay yet. Open it once and leave it running for a moment.'; render(); }
         setTimeout(open, delay);
         delay = Math.min(delay * 2, 20000);
       };
     }
-    async function call(method, path, body) {
+    async function call(method, path, body, queue) {
       await open();
       await ready();
       const id = rid();
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { pending.delete(id); reject(new Error(S.hostOnline === false ? 'Your computer is offline.' : 'No answer from your computer.')); }, 20000);
+        const timer = setTimeout(() => { pending.delete(id); reject(new Error(S.hostOnline === false ? 'Your computer is offline.' : 'No answer from your computer.')); }, queue ? 12000 : 20000);
         pending.set(id, { resolve, reject, timer });
-        sendObj({ id, ts: Date.now(), method, path, body: body || null }).catch((e) => { clearTimeout(timer); pending.delete(id); reject(e); });
+        sendObj({ id, ts: Date.now(), method, path, body: body || null, ...(queue ? { q: true } : {}) }, queue).catch((e) => { clearTimeout(timer); pending.delete(id); reject(e); });
       });
     }
     return { call, open };
   })();
+
+  function setQueued(n) {
+    const before = S.queued;
+    S.queued = n;
+    if (n === 0 && S.pendingList.length && S.hostOnline) {
+      S.pendingList = [];
+      savePending();
+      if (before > 0) toast('Your computer is back and got your messages.');
+    }
+    paintStatus();
+    if (S.view === 'home') renderPending();
+    else if (S.view === 'chat') paintPending();
+  }
+
+  function useCache() {
+    if (!S.cache) { try { S.cache = JSON.parse(localStorage.getItem('cache') || 'null'); } catch {} }
+    if (!S.cache || !offline()) { render(); return; }
+    Object.assign(S, { agents: S.cache.state.agents || [], threads: S.cache.state.threads || [], host: S.cache.state.host || S.host });
+    if (S.view === 'chat' && S.thread && S.thread.id && S.cache.threads[S.thread.id]) S.thread = S.cache.threads[S.thread.id];
+    render();
+  }
 
   async function hello() {
     try { onEvent('hello', await api('state')); } catch {}
   }
 
   function toast(t, bad) {
+    for (const old of $$('.toast')) old.remove();
     const el = document.createElement('div');
     el.className = `toast ${bad ? 'bad' : ''}`;
     el.textContent = t;
     document.body.appendChild(el);
-    setTimeout(() => el.classList.add('out'), 2600);
-    setTimeout(() => el.remove(), 3100);
+    setTimeout(() => el.classList.add('out'), 2800);
+    setTimeout(() => el.remove(), 3300);
   }
 
   // ---------- live updates ----------
@@ -177,7 +251,9 @@
       Object.assign(S, data);
       S.online = true;
       S.offlineMsg = '';
-      if (S.view === 'home') render(); else composerState();
+      if (S.view === 'home') render();
+      else if (S.view === 'chat' && S.thread && S.thread.id) api(`thread/${S.thread.id}`).then((t) => { S.thread = t; renderChat(); }).catch(() => composerState());
+      else composerState();
     } else if (ev === 'threads') { S.threads = data; if (S.view === 'home') renderList(); }
     else if (ev === 'agents') { S.agents = data; renderAgents(); }
     else if (ev === 'msg') {
@@ -195,10 +271,28 @@
     if (es) es.close();
     es = new EventSource('/api/events');
     for (const ev of ['hello', 'threads', 'agents', 'msg']) es.addEventListener(ev, (e) => onEvent(ev, JSON.parse(e.data)));
-    es.onerror = () => { S.online = false; dot(); };
-    es.onopen = () => { S.online = true; dot(); };
+    es.onerror = () => { S.online = false; paintStatus(); };
+    es.onopen = () => { S.online = true; paintStatus(); };
   }
-  const dot = () => { const d = $('#live'); if (d) d.className = `live ${S.online ? 'on' : ''}`; };
+
+  // Online / offline pill in the header.
+  function statusHtml() {
+    if (offline()) return `<span class="pill off">${icon('moon', 12)}<span>Computer off</span></span>`;
+    if (S.online) return '<span class="pill on"><i></i><span>Live</span></span>';
+    return '<span class="pill wait"><i></i><span>Connecting</span></span>';
+  }
+  function paintStatus() {
+    for (const el of $$('[data-status]')) el.innerHTML = statusHtml();
+    const b = $('#offBanner');
+    if (b) b.outerHTML = bannerHtml();
+    if (S.view === 'chat') composerState();
+  }
+  function bannerHtml() {
+    if (!offline()) return '<div id="offBanner" hidden></div>';
+    const at = S.cache && S.cache.at;
+    return `<div id="offBanner" class="banner"><span class="b-ic">${icon('moon', 18)}</span><div class="b-t"><b>Your computer is off</b>
+      <small>${at ? `Showing what it left ${agoLong(at)}.` : 'It has not left a copy of your chats yet.'} Messages you send now run when it is back${S.queued ? ` · <b>${S.queued} waiting</b>` : ''}.</small></div></div>`;
+  }
 
   // ---------- views ----------
   function render() {
@@ -218,13 +312,26 @@
       app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Waiting for your computer</h1><p>${esc(S.offlineMsg)}</p></div>`;
       return;
     }
-    app.innerHTML = `<header class="top"><div class="brand">${icon('logo', 18)}<span>Hivemind</span><i id="live" class="live ${S.online ? 'on' : ''}"></i></div>
-        <span class="host">${esc(S.host || '')}</span></header>
+    const hour = new Date().getHours();
+    const hi = hour < 5 ? 'Up late' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+    const working = S.agents.filter((a) => a.state === 'working').length;
+    const where = esc(S.host || 'your computer');
+    app.innerHTML = `<div class="home" id="home">
+      ${bannerHtml()}
+      <header class="hero">
+        <div class="hero-top"><span class="brand"><span class="mark">${icon('logo', 16)}</span>Hivemind</span><span data-status>${statusHtml()}</span></div>
+        <h1>${hi}</h1>
+        <p class="lede">${offline() ? `${where} is resting. Your chats are still here.` : working ? `${working} account${working > 1 ? 's are' : ' is'} working on ${where}.` : `Everything on ${where} is ready.`}</p>
+      </header>
       <section class="agents" id="agents"></section>
-      <div class="sec-h"><span>Chats</span><button class="new" id="newBtn">${icon('plus', 14)}New</button></div>
-      <section class="list" id="list"></section>`;
+      <section id="pending"></section>
+      <div class="sec-h"><span>Chats</span><span class="count">${S.threads.length || ''}</span></div>
+      <section class="list" id="list"></section>
+      <button class="fab" id="newBtn">${icon('plus', 18)}<span>New chat</span></button>
+    </div>`;
     $('#newBtn').onclick = () => { vib(); openChat(null); };
     renderAgents();
+    renderPending();
     renderList();
   }
 
@@ -279,22 +386,35 @@
     localStorage.setItem('relay', JSON.stringify({ room: c.r, key: c.k }));
   }
 
+  const stateText = (a) => (offline() ? 'Waiting for your computer' : a.state === 'working' ? a.lastLine || 'Working…' : a.state === 'limited' ? 'At plan limit' : 'Ready');
   function renderAgents() {
     const el = $('#agents');
     if (!el) { if (S.view === 'chat') composerState(); return; }
-    el.innerHTML = S.agents.map((a, i) => `<div class="ag ${a.state}" style="--c:${a.color};--i:${i}">${logo(a.provider)}<div class="ag-t"><b>${esc(a.name)}</b>
-      <small>${a.state === 'working' ? `<span class="shim">${esc(a.lastLine || 'working…')}</span>` : a.state === 'limited' ? 'At plan limit' : 'Ready'}</small></div><i class="st"></i></div>`).join('')
+    el.innerHTML = S.agents.map((a, i) => `<div class="ag ${offline() ? 'offline' : a.state}" style="--c:${a.color};--i:${i}"><span class="ag-ring">${logo(a.provider, 'md')}</span><div class="ag-t"><b>${esc(a.name)}</b>
+      <small class="${a.state === 'working' && !offline() ? 'shim' : ''}">${esc(stateText(a))}</small></div></div>`).join('')
       || '<div class="empty">No accounts yet. Add one on your computer.</div>';
+  }
+
+  function renderPending() {
+    const el = $('#pending');
+    if (!el) return;
+    const list = S.pendingList;
+    el.innerHTML = list.length ? `<div class="sec-h"><span>Waiting to run</span><span class="count">${list.length}</span></div>
+      <div class="pend">${list.map((p) => `<div class="pd">${icon('clock', 14)}<span class="pd-t"><b>${esc(p.title || 'New chat')}</b><small>${esc(p.text.slice(0, 90))}</small></span><span class="th-ago">${ago(p.at)}</span></div>`).join('')}</div>` : '';
   }
 
   function renderList() {
     const el = $('#list');
     if (!el) return;
-    el.innerHTML = S.threads.map((t, i) => `<button class="th" data-id="${t.id}" style="--i:${i}">
-        <span class="th-ic ${t.running ? 'run' : ''}">${icon(t.team ? 'team' : 'chat', 15)}</span>
-        <span class="th-t"><b>${esc(t.title)}</b><small>${t.running ? '<span class="shim">Working…</span>' : esc((agent(t.agentId) || {}).name || '')}</small></span>
-        <span class="th-ago">${ago(t.updated)}</span></button>`).join('') || '<div class="empty">No chats yet.</div>';
-    el.querySelectorAll('.th').forEach((b) => (b.onclick = () => { vib(); openChat(b.dataset.id); }));
+    el.innerHTML = S.threads.map((t, i) => {
+      const a = agent(t.agentId);
+      const saved = !offline() || (S.cache && S.cache.threads && S.cache.threads[t.id]);
+      return `<button class="th ${t.running && !offline() ? 'run' : ''} ${saved ? '' : 'dim'}" data-id="${t.id}" style="--i:${i};--c:${(a && a.color) || '#7aa2ff'}">
+        <span class="th-ic">${t.team ? icon('team', 16) : a ? logo(a.provider, 'sm') : icon('chat', 16)}</span>
+        <span class="th-t"><b>${esc(t.title)}</b><small>${t.running && !offline() ? '<span class="shim">Working…</span>' : esc(t.team ? 'Team chat' : (a || {}).name || '')}</small></span>
+        <span class="th-ago">${ago(t.updated)}</span></button>`;
+    }).join('') || `<div class="empty-card">${icon('spark', 22)}<b>No chats yet</b><small>Start one and your accounts get to work on your computer.</small></div>`;
+    $$('.th', el).forEach((b) => (b.onclick = () => { vib(); openChat(b.dataset.id); }));
   }
 
   async function openChat(id) {
@@ -311,24 +431,23 @@
       S.mode = S.thread.messages.some((m) => m.role === 'team') ? 'team' : 'solo';
       if (S.thread.messages.length && !S.pick) S.pick = S.thread.messages.filter((m) => m.agentId).pop()?.agentId || '';
       renderChat();
-    } catch (e) { toast(e.message, true); }
+    } catch (e) { S.thread.loading = false; renderChat(); toast(e.message, true); }
   }
 
   function back() {
     vib();
     S.view = 'home';
     S.thread = null;
-    app.classList.add('slide-back');
     render();
-    setTimeout(() => app.classList.remove('slide-back'), 400);
   }
 
   function renderChat() {
     const t = S.thread;
+    const a = agent(S.pick);
     app.innerHTML = `<div class="chat">
-      <header class="top chat-top"><button class="ib" id="backBtn">${icon('back', 18)}</button>
-        <div class="ct"><b>${esc(t.title || 'New chat')}</b><small id="ctSub"></small></div><i id="live" class="live ${S.online ? 'on' : ''}"></i></header>
-      <main class="msgs" id="msgs">${t.loading ? '<div class="skel"></div><div class="skel s2"></div>' : ''}</main>
+      <header class="top chat-top"><button class="ib" id="backBtn" aria-label="Back">${icon('back', 18)}</button>
+        <div class="ct"><b>${esc(t.title || 'New chat')}</b><small id="ctSub"></small></div><span data-status>${statusHtml()}</span></header>
+      <main class="msgs" id="msgs">${t.loading ? '<div class="skel"></div><div class="skel s2"></div><div class="skel s3"></div>' : ''}</main>
       <footer class="composer" id="composer">
         <div class="who" id="who"></div>
         <div class="box"><textarea id="input" rows="1" placeholder="Message…"></textarea>
@@ -336,7 +455,16 @@
       </footer></div>`;
     $('#backBtn').onclick = back;
     const msgs = $('#msgs');
-    for (const m of t.messages) msgs.insertAdjacentHTML('beforeend', msgHtml(m));
+    if (!t.loading && !t.messages.length) {
+      msgs.innerHTML = `<div class="hello-chat"><span class="hc-orb">${S.mode === 'team' ? icon('team', 22) : a ? logo(a.provider, 'lg') : icon('logo', 22)}</span>
+        <b>${S.mode === 'team' ? 'What should the team build?' : `Ask ${esc((a || {}).name || 'an account')}`}</b>
+        <small>${offline() ? 'Your computer is off. This runs when it is back.' : 'It runs on your computer, in your projects.'}</small></div>`;
+    }
+    for (const m of t.messages) {
+      msgs.insertAdjacentHTML('beforeend', msgHtml(m));
+      if (m.text && !typing.has(m.id)) typed.set(m.id, m.text.length); // already on screen: only new words get typed
+    }
+    paintPending();
     msgs.scrollTop = msgs.scrollHeight;
     const input = $('#input');
     input.oninput = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; };
@@ -345,9 +473,21 @@
     composerState();
   }
 
+  // Messages left on the relay for this chat, shown until the computer takes them.
+  function paintPending() {
+    const box = $('#msgs');
+    if (!box || !S.thread) return;
+    $$('.pend-m', box).forEach((x) => x.remove());
+    const mine = S.pendingList.filter((x) => (x.threadId || null) === (S.thread.id || null));
+    if (mine.length) { const hc = $('.hello-chat', box); if (hc) hc.remove(); }
+    for (const p of mine) {
+      box.insertAdjacentHTML('beforeend', `<div class="m u pend-m"><div class="bub">${esc(p.text)}</div><small>${icon('clock', 11)} Waiting for your computer</small></div>`);
+    }
+  }
+
   const busy = () => {
     const t = S.thread;
-    if (!t || !t.id) return false;
+    if (!t || !t.id || offline()) return false;
     return t.messages.some((m) => m.status === 'running' || (m.role === 'team' && ['planning', 'running', 'reviewing'].includes(m.status)));
   };
 
@@ -370,7 +510,7 @@
       <button class="pickb" id="pickBtn">${team
         ? `<span class="faces">${sel.ids.slice(0, 4).map((id) => logo(agent(id).provider, 'xs')).join('')}</span><span>${sel.ids.length} accounts</span>`
         : agent(S.pick) ? `${logo(agent(S.pick).provider, 'xs')}<span>${esc(agent(S.pick).name)}</span>` : '<span>Pick account</span>'}${icon('down', 13)}</button>`;
-    who.querySelectorAll('[data-m]').forEach((b) => (b.onclick = () => {
+    $$('[data-m]', who).forEach((b) => (b.onclick = () => {
       if (b.dataset.m === 'team' && S.agents.length < 2) return toast('Team needs two accounts.', true);
       vib(); S.mode = b.dataset.m; composerState();
     }));
@@ -378,12 +518,13 @@
     const b = busy();
     const sb = $('#sendBtn');
     sb.classList.toggle('stop', b);
-    sb.innerHTML = icon(b ? 'stop' : 'send', 18);
-    $('#input').placeholder = team ? 'What should the team build?' : `Message ${(agent(S.pick) || {}).name || ''}…`;
+    sb.classList.toggle('later', offline());
+    sb.innerHTML = icon(b ? 'stop' : offline() ? 'clock' : 'send', 18);
+    $('#input').placeholder = offline() ? 'Leave a message for later…' : team ? 'What should the team build?' : `Message ${(agent(S.pick) || {}).name || ''}…`;
     const sub = $('#ctSub');
     if (sub) {
       const tm = S.thread.messages.filter((m) => m.role === 'team').pop();
-      sub.innerHTML = b ? `<span class="shim">${tm && ['planning', 'running', 'reviewing'].includes(tm.status) ? teamLine(tm) : 'Working…'}</span>` : esc(String(S.thread.workspace || '').split(/[\\/]/).filter(Boolean).pop() || '');
+      sub.innerHTML = offline() ? 'Saved copy · computer off' : b ? `<span class="shim">${tm && ['planning', 'running', 'reviewing'].includes(tm.status) ? esc(teamLine(tm)) : 'Working…'}</span>` : esc(String(S.thread.workspace || '').split(/[\\/]/).filter(Boolean).pop() || '');
     }
   }
 
@@ -400,15 +541,17 @@
     wrap.className = 'sheet-wrap';
     const rows = () => S.agents.map((a, i) => {
       const on = team ? sel.ids.includes(a.id) : S.pick === a.id;
-      return `<button class="row ${on ? 'on' : ''} ${a.state}" data-id="${a.id}" style="--i:${i};--c:${a.color}">${logo(a.provider)}<span class="r-t"><b>${esc(a.name)}</b><small>${a.state === 'working' ? 'Working' : a.state === 'limited' ? 'At plan limit' : 'Ready'}</small></span>
+      return `<button class="row ${on ? 'on' : ''} ${a.state}" data-id="${a.id}" style="--i:${i};--c:${a.color}">${logo(a.provider)}<span class="r-t"><b>${esc(a.name)}</b><small>${esc(stateText(a))}</small></span>
         ${team ? `<span class="crown ${sel.lead === a.id ? 'on' : ''}" data-lead="${a.id}" title="Lead">${icon('crown', 15)}</span>` : ''}<span class="tick">${icon('check', 14)}</span></button>`;
     }).join('');
     wrap.innerHTML = `<div class="sheet"><i class="grab"></i><h3>${team ? 'Team members' : 'Who answers'}</h3>
-      ${team ? '<p class="hint">Tap to add or remove. Crown picks the lead who plans and reviews.</p>' : ''}
+      ${team ? '<p class="hint">Tap to add or remove. The crown picks the lead who plans and reviews.</p>' : ''}
       <div class="rows">${rows()}</div><button class="done" id="sheetDone">Done</button></div>`;
     document.body.appendChild(wrap);
     requestAnimationFrame(() => wrap.classList.add('in'));
     const close = () => { wrap.classList.remove('in'); setTimeout(() => wrap.remove(), 320); composerState(); };
+    const save = () => { S.team = { ids: sel.ids, lead: sel.lead }; localStorage.setItem('team', JSON.stringify(S.team)); };
+    const redraw = () => { $('.rows', wrap).innerHTML = rows(); };
     wrap.onclick = (e) => {
       if (e.target === wrap || e.target.id === 'sheetDone') return close();
       const lead = e.target.closest('[data-lead]');
@@ -421,8 +564,6 @@
       if (sel.ids.includes(id)) { if (sel.ids.length <= 2) return toast('A team needs two accounts.', true); sel.ids = sel.ids.filter((x) => x !== id); if (sel.lead === id) sel.lead = sel.ids[0]; } else sel.ids.push(id);
       save(); redraw();
     };
-    const save = () => { S.team = { ids: sel.ids, lead: sel.lead }; localStorage.setItem('team', JSON.stringify(S.team)); };
-    const redraw = () => { $('.rows', wrap).innerHTML = rows(); };
   }
 
   async function send() {
@@ -433,11 +574,17 @@
     S.sending = true;
     const team = S.mode === 'team';
     const sel = teamSel();
+    const body = team ? { threadId: S.thread.id, text, mode: 'team', agentIds: sel.ids, leadId: sel.lead } : { threadId: S.thread.id, text, mode: 'solo', agentId: S.pick };
     try {
-      const r = await api('send', team ? { threadId: S.thread.id, text, mode: 'team', agentIds: sel.ids, leadId: sel.lead } : { threadId: S.thread.id, text, mode: 'solo', agentId: S.pick });
+      const r = await api('send', body);
       input.value = '';
       input.style.height = 'auto';
-      if (!S.thread.id) { await openChat(r.threadId); } else { const t = await api(`thread/${r.threadId}`); S.thread = t; renderChat(); }
+      if (r && r.queued) {
+        S.pendingList.push({ threadId: S.thread.id || null, title: S.thread.id ? S.thread.title : 'New chat', text, at: Date.now() });
+        savePending();
+        toast('Saved. It runs when your computer is back.');
+        if (!S.thread.id) back(); else { paintPending(); const box = $('#msgs'); if (box) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); }
+      } else if (!S.thread.id) { await openChat(r.threadId); } else { const t = await api(`thread/${r.threadId}`); S.thread = t; renderChat(); }
     } catch (e) { toast(e.message, true); } finally { S.sending = false; }
   }
 
@@ -447,22 +594,47 @@
   }
 
   // ---------- messages ----------
+  // While a reply streams in, the new words are written out a little at a time.
+  const typed = new Map(); // msg id -> characters shown so far
+  const typing = new Map(); // msg id -> latest full text being typed
+  function typeOut(el, id, full) {
+    const first = !typing.has(id);
+    typing.set(id, full);
+    const body = el.querySelector('.md');
+    if (!body) return;
+    const shown = typed.get(id) || 0;
+    body.innerHTML = window.md(full.slice(0, shown)) + '<span class="caret"></span>';
+    if (!first) return; // a loop is already running and will pick up the longer text
+    const step = () => {
+      const now = typing.get(id);
+      const live = document.querySelector(`#msgs [data-id="${CSS.escape(id)}"] .md`);
+      if (!live || now == null) { typing.delete(id); return; }
+      let n = typed.get(id) || 0;
+      if (n >= now.length) { live.innerHTML = window.md(now); typing.delete(id); return; }
+      n = Math.min(now.length, n + Math.max(2, Math.ceil((now.length - n) / 14)));
+      typed.set(id, n);
+      live.innerHTML = window.md(now.slice(0, n)) + (n < now.length ? '<span class="caret"></span>' : '');
+      setTimeout(() => requestAnimationFrame(step), 16);
+    };
+    requestAnimationFrame(step);
+  }
+
   function msgHtml(m) {
-    if (m.role === 'user') return `<div class="m u" data-id="${m.id}"><div class="bub">${esc(m.text || '')}</div><small>${esc(m.toName || '')}</small></div>`;
+    if (m.role === 'user') return `<div class="m u" data-id="${m.id}"><div class="bub">${esc(m.text || '')}</div>${m.toName ? `<small>To ${esc(m.toName)}</small>` : ''}</div>`;
     if (m.role === 'team') return teamHtml(m);
     const a = agent(m.agentId);
-    const run = m.status === 'running';
+    const run = m.status === 'running' && !offline();
     const tag = m.team ? `<span class="tag">${m.team.phase === 'plan' ? `${icon('crown', 11)}Lead · plan` : m.team.phase === 'answer' ? `${icon('crown', 11)}Lead · answer` : m.team.phase === 'review' ? `${icon('crown', 11)}Lead · review` : `#${esc(m.team.taskId)} ${esc(m.team.taskTitle || '')}`}</span>` : '';
     return `<div class="m a ${run ? 'run' : ''} ${m.error ? 'err' : ''}" data-id="${m.id}" style="--c:${m.color || (a && a.color) || '#8ea3d4'}">
       <div class="a-h">${logo(m.provider || (a && a.provider))}<b>${esc(m.agentName || '')}</b>${tag}</div>
-      ${m.steps && m.steps.length ? `<div class="steps">${m.steps.map((s) => `<div class="stp ${s.done ? 'ok' : 'go'} ${s.err ? 'bad' : ''}"><i></i>${esc(s.label)}</div>`).join('')}</div>` : ''}
-      ${m.text ? `<div class="md">${window.md(m.text)}</div>` : run ? `<div class="think"><i></i><i></i><i></i>${m.thinking ? `<span>${esc(m.thinking.split('\n').pop())}</span>` : ''}</div>` : ''}
+      ${m.steps && m.steps.length ? `<div class="steps">${m.steps.map((s) => `<div class="stp ${s.done ? 'ok' : 'go'} ${s.err ? 'bad' : ''}">${icon(s.kind === 'command' ? 'term' : 'file', 12)}<span>${esc(s.label)}</span></div>`).join('')}</div>` : ''}
+      ${m.text ? `<div class="md">${window.md(m.text)}</div>` : run ? `<div class="think"><i></i><i></i><i></i><span>${esc(m.thinking ? m.thinking.split('\n').pop() : 'Thinking')}</span></div>` : ''}
       ${m.error ? `<div class="errt">${esc(m.error)}</div>` : ''}</div>`;
   }
 
   function teamHtml(m) {
     if (m.direct) return `<div class="m team done" data-id="${m.id}"><div class="tc"><div class="tc-h"><span class="orb">${icon('team', 15)}</span><div><b>Team run</b><small>${esc(m.leadName)} answered, so the team did not start</small></div></div></div></div>`;
-    const live = ['planning', 'running', 'reviewing'].includes(m.status);
+    const live = ['planning', 'running', 'reviewing'].includes(m.status) && !offline();
     const done = m.tasks.filter((t) => t.status === 'done').length;
     const pct = m.tasks.length ? Math.round((done / m.tasks.length) * 100) : m.status === 'planning' ? 8 : 100;
     return `<div class="m team ${m.status}" data-id="${m.id}"><div class="tc">
@@ -476,30 +648,42 @@
   function paintMsg(m, isNew) {
     const box = $('#msgs');
     if (!box) return;
+    const hc = $('.hello-chat', box);
+    if (hc) hc.remove();
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-    const old = box.querySelector(`[data-id="${m.id}"]`);
-    if (old) {
-      old.outerHTML = msgHtml(m);
-      const el = box.querySelector(`[data-id="${m.id}"]`);
-      if (el) el.classList.add('still');
-    } else box.insertAdjacentHTML('beforeend', msgHtml(m));
+    const old = box.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    const html = msgHtml(m);
+    if (old) { old.outerHTML = html; } else {
+      const firstPend = $('.pend-m', box);
+      if (firstPend) firstPend.insertAdjacentHTML('beforebegin', html); else box.insertAdjacentHTML('beforeend', html);
+    }
+    const el = box.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    if (el) {
+      if (old) el.classList.add('still');
+      // Type out a reply that is streaming in, and finish one that was mid-typing when it ended.
+      if (m.role === 'assistant' && m.text && (m.status === 'running' || typing.has(m.id))) typeOut(el, m.id, m.text);
+    }
     if (near || isNew) box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
   }
 
   // ---------- start ----------
   (async () => {
-    if (RELAY) { render(); connect(); } // the computer's state arrives once the relay says it is online
-    else if (!S.unpaired) {
+    if (RELAY) {
+      try { S.cache = JSON.parse(localStorage.getItem('cache') || 'null'); } catch {}
+      render();
+      connect(); // the computer's state arrives once the relay says it is online
+    } else {
       try {
         Object.assign(S, await api('state'));
         S.online = true;
       } catch {}
+      render();
+      if (!S.unpaired) connect();
     }
-    if (!RELAY) { render(); if (!S.unpaired) connect(); }
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !S.unpaired) {
         connect();
-        if (S.view === 'chat' && S.thread && S.thread.id) api(`thread/${S.thread.id}`).then((t) => { S.thread = t; renderChat(); }).catch(() => {});
+        if (S.view === 'chat' && S.thread && S.thread.id && !offline()) api(`thread/${S.thread.id}`).then((t) => { S.thread = t; renderChat(); }).catch(() => {});
       }
     });
   })();

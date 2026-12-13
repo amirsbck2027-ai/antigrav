@@ -8,6 +8,8 @@ const b64 = (buf) => Buffer.from(buf).toString('base64url');
 const unb64 = (s) => Buffer.from(String(s), 'base64url');
 const CHUNK = 90 * 1024; // characters per encrypted piece, well under the relay's 256 KiB frame limit
 const MAX_SKEW = 5 * 60 * 1000;
+const QUEUE_AGE = 7 * 24 * 60 * 60 * 1000; // a message the relay held while this computer was off
+const CACHE_MAX = 190 * 1024; // the relay keeps up to 200 KiB of sealed snapshot
 
 function derive(keyB64, room) {
   const ikm = unb64(keyB64);
@@ -72,12 +74,16 @@ const newKey = () => crypto.randomBytes(32).toString('base64url');
 
 class RelayLink {
   // route(method, path, body) -> { status, body } (may be async)
-  constructor({ url, room, key, route, onChange }) {
+  // queuedSeen(id) -> true if that held message already ran; markQueued(id) remembers it.
+  constructor({ url, room, key, route, onChange, onOpen, queuedSeen, markQueued }) {
     this.url = String(url || '').replace(/\/+$/, '');
     this.room = room;
     this.keys = derive(key, room);
     this.route = route;
     this.onChange = onChange || (() => {});
+    this.onOpen = onOpen || (() => {});
+    this.queuedSeen = queuedSeen || (() => false);
+    this.markQueued = markQueued || (() => {});
     this.state = 'off';
     this.error = '';
     this.hostOnline = false;
@@ -124,6 +130,7 @@ class RelayLink {
       clearInterval(this.pinger);
       this.pinger = setInterval(() => this.raw({ t: 'ping' }), 25000);
       this.onChange();
+      this.onOpen();
     });
     ws.on('message', (data) => this.onFrame(data.toString('utf8')));
     // With this listener set, ws leaves the request open, so close it here. Otherwise the
@@ -189,6 +196,15 @@ class RelayLink {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(obj));
   }
 
+  // Leaves a sealed snapshot on the relay, for phones that open while this computer is off.
+  // Returns false when it is too big; the caller sends a smaller one.
+  pushCache(obj) {
+    const d = seal(this.keys.enc, this.room, JSON.stringify(obj));
+    if (d.ct.length + 64 > CACHE_MAX) return false;
+    this.raw({ t: 'cache', d });
+    return true;
+  }
+
   sendMsg(obj, to) {
     for (const d of pieces(this.keys.enc, this.room, JSON.stringify(obj))) this.raw(to ? { t: 'msg', d, to } : { t: 'msg', d });
   }
@@ -234,8 +250,26 @@ class RelayLink {
     if (whole == null) return;
     let req;
     try { req = JSON.parse(whole); } catch { return; }
+    if (m.q === true) return this.handleQueued(req);
     if (m.from) { this.phones.add(m.from); this.lastPhone = Date.now(); }
     this.handle(req, m.from);
+  }
+
+  // A message a phone left while this computer was off. Only new messages run, and only once:
+  // the relay could hand the same one over twice, so ids are remembered for a week.
+  async handleQueued(req) {
+    if (!req || req.q !== true || typeof req.id !== 'string' || req.id.length > 40) return;
+    const age = Date.now() - (+req.ts || 0);
+    if (!(age > -MAX_SKEW && age < QUEUE_AGE) || this.queuedSeen(req.id)) return;
+    if (req.method !== 'POST' || !['/api/send', '/api/stop'].includes(req.path)) return;
+    this.markQueued(req.id);
+    let r;
+    try {
+      r = await this.route('POST', String(req.path), { ...(req.body || {}), queued: true });
+    } catch (e) {
+      r = { status: 500, body: { error: e.message || String(e) } };
+    }
+    this.sendMsg({ re: req.id, status: r.status, body: r.body, queued: true });
   }
 
   join(p) {
@@ -266,4 +300,4 @@ class RelayLink {
   }
 }
 
-module.exports = { RelayLink, derive, seal, open, pieces, newRoom, newKey, newPairCode, pairKeys, pairSeal, pairOpen };
+module.exports = { CACHE_MAX, RelayLink, derive, seal, open, pieces, newRoom, newKey, newPairCode, pairKeys, pairSeal, pairOpen };

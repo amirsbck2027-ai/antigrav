@@ -88,9 +88,53 @@ const host2 = server(r);
 assert.strictEqual(host.closed[0], 4409);
 obj.webSocketClose(host, 4409);
 assert.ok(!ph.sent.some((m) => m.host === false), 'phone not told offline during the swap');
+await obj.webSocketMessage(host2, JSON.stringify({ t: 'cache', d: { iv: 'i', ct: 'snapshot' } }));
 obj.webSocketClose(host2, 1006);
 host2.closed = [1006];
 assert.strictEqual(ph.sent.at(-1).host, false, 'phone told the computer left');
+await new Promise((r) => setTimeout(r, 0));
+assert.strictEqual(ph.sent.at(-1).t, 'cache', 'watching phones get the last snapshot');
+
+// While the computer is away, the relay hands phones its sealed snapshot and keeps messages for it.
+{
+  r = await obj.fetch(new Request(url({ room, role: 'phone', token: phoneTok })));
+  const ph2 = server(r);
+  assert.strictEqual(ph2.closed, null, 'a paired phone can open while the computer is off');
+  assert.strictEqual(ph2.sent[0].host, false);
+  assert.strictEqual(ph2.sent[0].queued, 0);
+  assert.strictEqual(ph2.sent[1].t, 'cache');
+  assert.strictEqual(ph2.sent[1].d.ct, 'snapshot');
+  await obj.webSocketMessage(ph2, JSON.stringify({ t: 'msg', d: { iv: 'q', ct: 'plain' } }));
+  assert.strictEqual(ph2.sent.length, 2, 'unmarked messages are not kept');
+  await obj.webSocketMessage(ph2, JSON.stringify({ t: 'msg', d: { iv: 'q', ct: 'one' }, q: true, qid: 'abcd1' }));
+  assert.deepStrictEqual(ph2.sent.at(-1), { t: 'queued', qid: 'abcd1', n: 1 });
+  assert.deepStrictEqual(ph.sent.at(-1), { t: 'queued', n: 1 }, 'other phones see the count');
+  await obj.webSocketMessage(ph2, JSON.stringify({ t: 'cache', d: { iv: 'x', ct: 'evil' } }));
+  assert.strictEqual(ctx.store.get('cache').d.ct, 'snapshot', 'only the computer sets the snapshot');
+  for (let i = 0; i < 45; i++) await obj.webSocketMessage(ph2, JSON.stringify({ t: 'msg', d: { iv: 'q', ct: `m${i}` }, q: true, qid: `id${i}x` }));
+  assert.strictEqual(ph2.sent.at(-1).full, true, 'the queue is capped');
+  assert.strictEqual(ctx.store.get('queue').length, 40);
+  // The computer comes back: it gets the messages in order, and the queue empties.
+  r = await obj.fetch(new Request(url({ room, role: 'host', token: hostTok, phone: await sha(phoneTok) })));
+  const host3 = server(r);
+  const got = host3.sent.filter((m) => m.t === 'msg');
+  assert.strictEqual(got.length, 40);
+  assert.ok(got.every((m) => m.q === true));
+  assert.strictEqual(got[0].d.ct, 'one');
+  assert.deepStrictEqual(ctx.store.get('queue'), []);
+  assert.deepStrictEqual(ph2.sent.at(-1), { t: 'queued', n: 0 });
+  // With the computer here, marked messages go straight to it.
+  await obj.webSocketMessage(ph2, JSON.stringify({ t: 'msg', d: { iv: 'q', ct: 'now' }, q: true, qid: 'zz99' }));
+  assert.strictEqual(host3.sent.at(-1).d.ct, 'now');
+  assert.deepStrictEqual(ctx.store.get('queue'), []);
+  // Old messages run out after a week.
+  obj.webSocketClose(host3, 1000); host3.closed = [1000];
+  ctx.store.set('queue', [{ d: { iv: 'a', ct: 'old' }, at: Date.now() - 8 * 864e5 }]);
+  r = await obj.fetch(new Request(url({ room, role: 'phone', token: phoneTok })));
+  assert.strictEqual(server(r).sent[0].queued, 0);
+  server(r).closed = [1000];
+  ph2.closed = [1000];
+}
 obj.webSocketClose(ph, 1000);
 
 // Worker routing.

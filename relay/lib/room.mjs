@@ -16,6 +16,14 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const HEX_RE = /^[a-f0-9]{64}$/;
 const CONN_RE = /^[a-f0-9]{16}$/;
 export const MAX_FRAME = 256 * 1024;
+// While the computer is away the relay keeps two sealed things for its phones, still unreadable to it:
+// the computer's last snapshot (so the phone can show chats), and messages to run when it is back.
+export const MAX_CACHE = 200 * 1024;
+export const MAX_QUEUE = 40;
+const MAX_QUEUE_BYTES = 600 * 1024;
+const QUEUE_DAYS = 7;
+const QID_RE = /^[A-Za-z0-9_-]{4,40}$/;
+const sealed = (d) => d && typeof d === 'object' && typeof d.iv === 'string' && typeof d.ct === 'string' && d.iv.length <= 32;
 
 export async function sha256hex(s) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(s)));
@@ -76,28 +84,62 @@ export class Room {
     if (q.role === 'host') {
       sendTo([ws], { t: 'sys', you: id, phones: env.sockets('phone').map((s) => env.info(s).id) });
       sendTo(env.sockets('phone'), { t: 'sys', host: true });
+      // Hand over what the phones left while the computer was away, oldest first.
+      const queue = await this.queue();
+      if (queue.length) {
+        for (const item of queue) sendTo([ws], { t: 'msg', d: item.d, q: true });
+        await env.put('queue', []);
+        sendTo(env.sockets('phone'), { t: 'queued', n: 0 });
+      }
     } else {
-      sendTo([ws], { t: 'sys', host: env.sockets('host').length > 0, you: id });
-      sendTo(env.sockets('host'), { t: 'sys', phone: 'join', from: id });
+      const host = env.sockets('host').length > 0;
+      sendTo([ws], { t: 'sys', host, you: id, queued: (await this.queue()).length });
+      if (host) sendTo(env.sockets('host'), { t: 'sys', phone: 'join', from: id });
+      else {
+        const cache = await env.get('cache');
+        if (cache && cache.d) sendTo([ws], { t: 'cache', d: cache.d, at: cache.at });
+      }
     }
     return null;
   }
 
-  message(ws, text) {
+  async queue() {
+    const q = (await this.env.get('queue')) || [];
+    const fresh = q.filter((x) => Date.now() - x.at < QUEUE_DAYS * 864e5);
+    if (fresh.length !== q.length) await this.env.put('queue', fresh);
+    return fresh;
+  }
+
+  async message(ws, text) {
     if (typeof text !== 'string' || text.length > MAX_FRAME) return;
     let m;
     try { m = JSON.parse(text); } catch { return; }
     if (!m || typeof m !== 'object') return;
     if (m.t === 'ping') return sendTo([ws], { t: 'pong' });
-    if (m.t !== 'msg' || !m.d || typeof m.d !== 'object') return;
     const { env } = this;
     const me = env.info(ws);
     if (!me) return;
+    // The computer's sealed snapshot, kept for phones that open while it is away.
+    if (m.t === 'cache' && me.role === 'host') {
+      if (sealed(m.d) && text.length <= MAX_CACHE) await env.put('cache', { d: m.d, at: Date.now() });
+      return;
+    }
+    if (m.t !== 'msg' || !m.d || typeof m.d !== 'object') return;
     // Only routing fields are added; the encrypted body passes through untouched.
     const out = { t: 'msg', d: m.d };
     if (me.role === 'phone') {
       out.from = me.id;
-      sendTo(env.sockets('host'), out);
+      const hosts = env.sockets('host');
+      if (hosts.length) return sendTo(hosts, out);
+      // The computer is away: keep a message the phone marked as one to run later.
+      if (m.q !== true || !QID_RE.test(String(m.qid || '')) || !sealed(m.d)) return;
+      const queue = await this.queue();
+      const bytes = queue.reduce((n, x) => n + x.d.ct.length, 0) + m.d.ct.length;
+      if (queue.length >= MAX_QUEUE || bytes > MAX_QUEUE_BYTES) return sendTo([ws], { t: 'queued', qid: m.qid, full: true, n: queue.length });
+      queue.push({ d: m.d, at: Date.now() });
+      await env.put('queue', queue);
+      sendTo([ws], { t: 'queued', qid: m.qid, n: queue.length });
+      sendTo(env.sockets('phone').filter((s) => s !== ws), { t: 'queued', n: queue.length });
     } else if (typeof m.to === 'string' && CONN_RE.test(m.to)) {
       out.to = m.to;
       sendTo(env.sockets(m.to), out);
@@ -109,7 +151,11 @@ export class Room {
     const me = env.info(ws);
     if (!me) return;
     if (me.role === 'host') {
-      if (!env.sockets('host').some((s) => s !== ws)) sendTo(env.sockets('phone'), { t: 'sys', host: false });
+      if (!env.sockets('host').some((s) => s !== ws)) {
+        sendTo(env.sockets('phone'), { t: 'sys', host: false });
+        // Phones that were watching keep working from the computer's last snapshot.
+        return Promise.resolve(env.get('cache')).then((c) => { if (c && c.d) sendTo(env.sockets('phone'), { t: 'cache', d: c.d, at: c.at }); }).catch(() => {});
+      }
     } else sendTo(env.sockets('host').filter((s) => s !== ws), { t: 'sys', phone: 'leave', from: me.id });
   }
 }

@@ -528,8 +528,25 @@ function run(threadId, agentId, text, extra = {}) {
   ph.frames.length = 0;
   rem.stopRelay();
   await until(() => ph.frames.some((f) => f.t === 'sys' && f.host === false), 3000, 'phone sees the computer leave');
+  // While it is off: a phone opening now still gets the chats (sealed), and can leave a message.
+  const ph2 = phone();
+  await until(() => ph2.frames.some((f) => f.t === 'cache'), 3000, 'saved copy handed to the phone');
+  assert.strictEqual(ph2.frames[0].host, false);
+  const snap = JSON.parse(unseal(keys.enc, room, ph2.frames.find((f) => f.t === 'cache').d));
+  assert.ok(snap.state.agents.some((a) => a.name === 'Claude #1'), 'accounts in the copy');
+  assert.strictEqual(snap.threads[snd.body.threadId].messages[0].text, 'via relay', 'chat in the copy');
+  const later = { id: 'qq01', ts: Date.now(), method: 'POST', path: '/api/send', body: { threadId: snd.body.threadId, text: 'while you were away', mode: 'solo', agentId: 'a1' }, q: true };
+  for (const d of pieces(keys.enc, room, JSON.stringify(later))) ph2.ws.send(JSON.stringify({ t: 'msg', d, q: true, qid: 'qq01' }));
+  await until(() => ph2.frames.some((f) => f.t === 'queued' && f.qid === 'qq01'), 3000, 'relay keeps the message');
+  assert.strictEqual(ph2.frames.find((f) => f.qid === 'qq01').n, 1);
   rem.startRelay();
   await until(() => ph.frames.some((f) => f.t === 'sys' && f.host === true), 3000, 'phone sees it return');
+  await until(() => ph2.got.some((x) => x.re === 'qq01'), 5000, 'held message runs when the computer is back');
+  assert.strictEqual(ph2.got.find((x) => x.re === 'qq01').status, 200);
+  assert.ok(ph2.frames.some((f) => f.t === 'queued' && f.n === 0), 'phone told nothing is waiting');
+  await until(() => hub.thread(snd.body.threadId).messages.some((m) => m.text === 'while you were away'), 3000, 'message in the chat');
+  assert.ok(config.remote.queuedIds.qq01, 'held message remembered so it never runs twice');
+  ph2.ws.close();
   // A new key moves to a new room; the old phone can no longer reach the computer.
   ph.frames.length = 0;
   rem.rotate();

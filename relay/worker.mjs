@@ -27,9 +27,9 @@ export class RelayRoom {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  webSocketMessage(ws, msg) { if (typeof msg === 'string') this.room.message(ws, msg); }
-  webSocketClose(ws, code) { this.room.closed(ws); try { ws.close(code === 1005 ? 1000 : code); } catch {} }
-  webSocketError(ws) { this.room.closed(ws); }
+  async webSocketMessage(ws, msg) { if (typeof msg === 'string') await this.room.message(ws, msg); }
+  async webSocketClose(ws, code) { const p = this.room.closed(ws); try { ws.close(code === 1005 ? 1000 : code); } catch {} await p; }
+  async webSocketError(ws) { await this.room.closed(ws); }
 
   async alarm() {
     if (this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(Date.now() + FORGET_AFTER);

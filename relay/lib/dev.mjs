@@ -17,6 +17,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 function memoryRoom() {
   const open = new Map(); // ws -> { role, id }
   const store = new Map();
+  let chain = Promise.resolve(); // one message at a time, like a Durable Object
   const env = {
     sockets: (tag) => [...open].filter(([, i]) => i.role === tag || i.id === tag).map(([ws]) => ws),
     info: (ws) => open.get(ws),
@@ -26,7 +27,7 @@ function memoryRoom() {
         if (bin) return;
         const text = d.toString('utf8');
         if (text === '{"t":"ping"}') return ws.send('{"t":"pong"}');
-        room.message(ws, text);
+        chain = chain.then(() => room.message(ws, text)).catch(() => {});
       });
       ws.on('close', () => { room.closed(ws); open.delete(ws); });
     },

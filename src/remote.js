@@ -85,8 +85,8 @@ class Remote {
     this.tunnelProc = null;
     this.error = '';
     this.lastSeen = 0;
-    hub.on('msg', (m) => this.broadcast('msg', { threadId: m.threadId, msg: slimMsg(m.msg) }));
-    hub.on('thread', () => this.broadcast('threads', this.threads()));
+    hub.on('msg', (m) => { this.broadcast('msg', { threadId: m.threadId, msg: slimMsg(m.msg) }); if (this.link && m.msg && m.msg.status !== 'running') this.cacheSoon(); });
+    hub.on('thread', () => { this.broadcast('threads', this.threads()); if (this.link) this.cacheSoon(); });
     hub.on('agents', () => this.broadcastSoon('agents'));
   }
 
@@ -119,8 +119,53 @@ class Remote {
     const r = this.cfg();
     this.stopRelay();
     if (!this.relayOn(r) || !this.relayUrl(r) || !(this.server && this.server.listening)) return;
-    this.link = new RelayLink({ url: this.relayUrl(r), room: r.relayRoom, key: r.relayKey, route: (m, p, b) => this.route(m, p, b), onChange: () => this.onChange() });
+    this.link = new RelayLink({
+      url: this.relayUrl(r), room: r.relayRoom, key: r.relayKey,
+      route: (m, p, b) => this.route(m, p, b),
+      onChange: () => this.onChange(),
+      onOpen: () => this.cacheSoon(0),
+      queuedSeen: (id) => !!(this.cfg().queuedIds || {})[id],
+      markQueued: (id) => {
+        const c = this.cfg();
+        const ids = c.queuedIds || {};
+        for (const [k, t] of Object.entries(ids)) if (Date.now() - t > 8 * 864e5) delete ids[k];
+        ids[id] = Date.now();
+        c.queuedIds = ids;
+        this.saveConfig();
+      },
+    });
     this.link.start();
+  }
+
+  // ---------- offline snapshot ----------
+  // What the phone shows while this computer is off: accounts, chats and the latest messages,
+  // sealed with the pairing key before it leaves, so the relay cannot read it.
+  snapshot(nThreads, nMsgs, textMax) {
+    const st = this.state();
+    const threads = {};
+    for (const t of st.threads.slice(0, nThreads)) {
+      const full = this.hub.thread(t.id);
+      if (!full) continue;
+      threads[t.id] = {
+        id: full.id, title: full.title, workspace: full.workspace, team: full.team || null,
+        messages: full.messages.slice(-nMsgs).map(slimMsg).map((m) => (m.text && m.text.length > textMax ? { ...m, text: clip(m.text, textMax) } : m)),
+      };
+    }
+    return { v: 1, at: Date.now(), state: { ...st, agents: st.agents.map((a) => ({ ...a, state: 'offline', lastLine: '' })) }, threads };
+  }
+
+  pushCache(l = this.link) {
+    if (!l || l.state !== 'on') return false;
+    for (const [n, m, x] of [[12, 30, 6000], [8, 20, 3000], [5, 12, 1500], [3, 6, 800], [0, 0, 0]]) if (l.pushCache(this.snapshot(n, m, x))) return true;
+    return false;
+  }
+
+  // Keep the relay's copy fresh, but write it at most about once a minute (free plan limits).
+  cacheSoon(wait = 60000) {
+    clearTimeout(this.cacheTimer);
+    if (wait === 0) { this.lastCache = Date.now(); this.pushCache(); return; }
+    const due = Math.max(5000, (this.lastCache || 0) + wait - Date.now());
+    this.cacheTimer = setTimeout(() => { this.lastCache = Date.now(); this.pushCache(); }, due);
   }
 
   // A short code for a phone that opens the relay page by itself (for example from the home screen).
@@ -137,7 +182,8 @@ class Remote {
   }
 
   stopRelay() {
-    if (this.link) { const l = this.link; this.link = null; l.stop(); }
+    clearTimeout(this.cacheTimer);
+    if (this.link) { const l = this.link; this.link = null; try { this.pushCache(l); } catch {} l.stop(); }
   }
 
   setRelay({ on, url }) {
