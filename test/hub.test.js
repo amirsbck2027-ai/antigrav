@@ -443,7 +443,7 @@ function run(threadId, agentId, text, extra = {}) {
     const t0 = Date.now();
     while (!fn()) { if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`); await new Promise((r) => setTimeout(r, 20)); }
   };
-  await until(() => rem.status().relay.state === 'on', 20000, 'computer joins the relay');
+  await until(() => rem.status().relay.state === 'on', 45000, 'computer joins the relay'); // Windows CI can be slow to make its first local connection
   const st = rem.status();
   assert.strictEqual(st.urls[0].kind, 'relay');
   const pairUrl = new URL(st.urls[0].pair);
