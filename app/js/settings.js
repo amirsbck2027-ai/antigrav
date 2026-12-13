@@ -1,4 +1,4 @@
-/* global themeHtml, wireTheme, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, saveSettings, hive, seg, segInd, wireSeg, modal, closeModal, confirmBox, setTitle, logo, prov, agent, windows, untilTxt, fmtN, ago, driftMark, debounce, MOD, renderFoot */
+/* global updCardHtml, wireUpdCard, themeHtml, wireTheme, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, saveSettings, hive, seg, segInd, wireSeg, modal, closeModal, confirmBox, setTitle, logo, prov, agent, windows, untilTxt, fmtN, ago, driftMark, debounce, MOD, renderFoot */
 // Settings, split into pages: General, Appearance, Accounts, Usage, Skills, GitHub,
 // Phone and Colab, Brain, About.
 
@@ -419,17 +419,16 @@ function wirePhone(root) {
 
 // ---------- about ----------
 function aboutHtml(st) {
-  const u = S.update || {};
-  const line = u.state === 'ready' ? `Drift ${esc(u.version)} is ready to install.` : u.state === 'downloading' ? `Downloading ${esc(u.version)}… ${u.percent ? `${Math.round(u.percent)}%` : ''}` : u.state === 'checking' ? 'Checking…' : u.state === 'error' ? `<span class="bad">${esc(u.message || 'Update check failed.')}</span>` : u.state === 'current' ? 'You have the newest version.' : 'Checks on start and every few hours.';
-  return `<div class="about-hero">${driftMark(72)}<div><h2>Drift</h2><p class="faint">Version ${esc(S.version)} · ${esc(S.platform)}</p></div></div>` + card('', [
-    row('Updates', line, u.state === 'ready' ? `<button class="btn sm primary" id="updGo">${icon('download', 14)}Restart and update</button>` : `<button class="btn sm" id="updCheck">${icon('refresh', 14)}Check</button>`),
-    row('Update by itself', 'Downloads new versions in the background.', sw('autoUpdate', st.autoUpdate !== false)),
-    row('Data folder', 'Chats, settings and account profiles.', `<button class="btn sm ghost" id="openData">${icon('folder', 14)}Open</button>`),
-  ].join('')) + card('Shortcuts', `<div class="keys">${[[`${MOD} N`, 'New chat'], [`${MOD} K`, 'Search'], [`${MOD} B`, 'Sidebar'], [`${MOD} ,`, 'Settings'], ['/', 'Commands in the composer'], ['Esc', 'Close menus']].map(([k, l]) => `<div><kbd class="kbd">${k}</kbd><span>${l}</span></div>`).join('')}</div>`);
+  return `<div class="about-hero">${driftMark(72)}<div><h2>Drift</h2><p class="faint">Version ${esc(S.version)} · ${esc(S.platform)} · <button class="link" id="updNotes">What is new</button></p></div></div>`
+    + updCardHtml()
+    + card('', [
+      row('Download updates by itself', 'New versions download in the background. You choose when to restart.', sw('autoUpdate', st.autoUpdate !== false)),
+      row('Data folder', 'Chats, settings and account profiles.', `<button class="btn sm ghost" id="openData">${icon('folder', 14)}Open</button>`),
+    ].join(''))
+    + card('Shortcuts', `<div class="keys">${[[`${MOD} N`, 'New chat'], [`${MOD} K`, 'Search'], [`${MOD} ⇧ M`, 'Switch model'], [`${MOD} B`, 'Sidebar'], [`${MOD} M`, 'Speak'], [`${MOD} ,`, 'Settings'], ['/', 'Commands in the composer'], ['Esc', 'Close menus']].map(([k, l]) => `<div><kbd class="kbd">${k}</kbd><span>${l}</span></div>`).join('')}</div>`);
 }
 function wireAbout() {
+  wireUpdCard();
   const b = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
-  b('#updCheck', async (e) => { e.currentTarget.disabled = true; const r = await call('update:check').catch(fail); if (r && r.dev) toast('Updates run in the Windows app.'); renderSettings(); });
-  b('#updGo', () => call('update:install').catch(fail));
   b('#openData', async () => { const s = await call('state:get').catch(() => null); if (s && s.dataDir) hive.openPath(s.dataDir); else toast('Data folder: see DRIFT_DATA or your config folder.'); });
 }

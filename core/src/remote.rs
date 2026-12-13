@@ -862,10 +862,12 @@ impl Remote {
     }
 
     pub fn agents(&self) -> Value {
-        let v = Hub::agent_status(&self.hub.st.lock());
+        let st = self.hub.st.lock();
+        let v = Hub::agent_status(&st);
         Value::Array(v.as_array().into_iter().flatten().map(|a| json!({
             "id": a["id"], "name": a["name"], "provider": a["provider"], "color": a["color"], "state": a["state"],
             "lastLine": clip(a["lastLine"].as_str().unwrap_or(""), 120), "threadId": a["threadId"],
+            "models": st.config.agent(a["id"].as_str().unwrap_or("")).map(phone_models).unwrap_or(Value::Null),
         })).collect())
     }
 
@@ -951,7 +953,8 @@ impl Remote {
                     team::start(hub, team::TeamStart { thread_id: tid.clone(), agent_ids: ids, lead_id: s("leadId"), text: with, picks: json!({}) })?;
                 } else {
                     let agent = if s("agentId").is_empty() { t_agent.unwrap_or_default() } else { s("agentId") };
-                    hub.send(crate::hub::SendArgs { thread_id: tid.clone(), agent_id: agent, text, attachments: photos, model: String::new(), effort: s("effort"), approval: String::new(), skill: None })?;
+                    let model: String = s("model").chars().take(80).collect();
+                    hub.send(crate::hub::SendArgs { thread_id: tid.clone(), agent_id: agent, text, attachments: photos, model, effort: s("effort"), approval: String::new(), skill: None })?;
                 }
                 Ok(json!({ "ok": true, "threadId": tid }))
             }
@@ -1162,4 +1165,17 @@ where
     let _ = tx.try_send(first);
     tokio::spawn(f(tx));
     futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|s| (Ok(s), rx)) })
+}
+
+/// The models a phone may pick for one account: { list: [{ id, name, desc, efforts, def }], efforts }.
+fn phone_models(a: &crate::config::Agent) -> Value {
+    let p = crate::providers::info(&a.provider);
+    if a.provider == "antigravity" || a.provider == "custom" {
+        let list: Vec<Value> = p.models.iter().map(|m| json!({ "id": m, "name": m, "desc": "", "efforts": [] })).collect();
+        return json!({ "list": list, "efforts": [] });
+    }
+    let cat = crate::efforts::catalog(a, &crate::hub::profile_dir(&a.id));
+    let list: Vec<Value> = cat["models"].as_array().into_iter().flatten().take(10).map(|m| json!({ "id": m["id"], "name": m["name"], "desc": m["desc"], "efforts": m["efforts"], "def": m["def"] })).collect();
+    let list = if list.is_empty() { p.models.iter().map(|m| json!({ "id": m, "name": m, "desc": "", "efforts": p.efforts })).collect() } else { list };
+    json!({ "list": list, "efforts": cat["efforts"] })
 }

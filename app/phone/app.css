@@ -471,3 +471,11 @@ html.android .toast.bad { color: #8c1d18; }
 html.android .notice { background: #e2e2e9; color: #2f3036; border: 0; border-radius: 8px; }
 html.android .notice b { background: none; color: #0842a0; padding: 5px 4px; }
 html.android .notice .ic { color: #146c2e; }
+
+/* model and thinking picks in the account sheet */
+.sh-sub { margin: 18px 4px 0; font-size: 13px; font-weight: 600; color: var(--dim); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.chipb { height: 34px; padding: 0 14px; border-radius: 17px; border: 1px solid var(--line2); color: var(--dim); font-size: 14px; }
+.chipb.on { background: #fff; border-color: #fff; color: #000; font-weight: 600; }
+html.ios .chipb { border: 0; background: var(--fill); color: var(--text); }
+html.ios .chipb.on { background: var(--tint); color: #fff; }

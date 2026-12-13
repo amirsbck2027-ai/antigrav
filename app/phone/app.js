@@ -32,6 +32,7 @@
   })();
   const S = {
     agents: [], threads: [], thread: null, view: 'home', mode: 'solo', pick: localStorage.getItem('pick') || '',
+    model: JSON.parse(localStorage.getItem('pickModel') || '{}'), effort: JSON.parse(localStorage.getItem('pickEffort') || '{}'),
     team: JSON.parse(localStorage.getItem('team') || 'null'), host: '', online: false, sending: false,
     hostOnline: undefined, cache: null, queued: 0, pendingList: JSON.parse(localStorage.getItem('pending') || '[]'),
     q: '', pics: [], wasRunning: {},
@@ -773,7 +774,7 @@
         <button data-m="team" class="${team ? 'on' : ''}">Team</button></div>
       <button class="pickb" id="pickBtn">${team
         ? `${icon('team', 15)}<span>${sel.ids.length} accounts</span>`
-        : agent(S.pick) ? `${logo(agent(S.pick).provider, 'xs')}<span>${esc(agent(S.pick).name)}</span>` : '<span>Pick account</span>'}${icon('down', 13)}</button>`;
+        : agent(S.pick) ? `${logo(agent(S.pick).provider, 'xs')}<span>${esc(pickLabel(agent(S.pick)))}</span>` : '<span>Pick account</span>'}${icon('down', 13)}</button>`;
     $$('[data-m]', who).forEach((b) => (b.onclick = () => {
       if (b.dataset.m === 'team' && S.agents.length < 2) return toast('Team needs two accounts.', true);
       vib(); S.mode = b.dataset.m; composerState();
@@ -841,6 +842,38 @@
     };
   }
 
+  // Model and thinking time per account, like the desktop: saved on this phone.
+  const EFF = { none: 'Off', minimal: 'Minimal', low: 'Light', medium: 'Standard', high: 'Extended', xhigh: 'Heavy', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
+  const savePicks = () => { localStorage.setItem('pickModel', JSON.stringify(S.model)); localStorage.setItem('pickEffort', JSON.stringify(S.effort)); };
+  const pickModels = (a) => (a && a.models && a.models.list) || [];
+  function pickEfforts(a) {
+    if (!a || !a.models) return [];
+    const m = pickModels(a).find((x) => x.id === S.model[a.id]);
+    return (m ? m.efforts : a.models.efforts) || [];
+  }
+  function fixEffort() {
+    const a = agent(S.pick);
+    const e = a && S.effort[a.id];
+    if (e && !pickEfforts(a).includes(e)) { delete S.effort[a.id]; savePicks(); return ''; }
+    return e || '';
+  }
+  function pickLabel(a) {
+    const m = pickModels(a).find((x) => x.id === S.model[a.id]);
+    const e = S.effort[a.id];
+    return [a.name, m ? m.name : '', e ? EFF[e] || e : ''].filter(Boolean).join(' · ');
+  }
+  function modelSec() {
+    const a = agent(S.pick);
+    const list = pickModels(a);
+    if (!a || !list.length) return '';
+    const cur = S.model[a.id] || '';
+    const row = (id, name, desc) => `<button class="row ${cur === id ? 'on' : ''}" data-model="${esc(id)}"><span class="r-t"><b>${esc(name)}</b>${desc ? `<small>${esc(desc)}</small>` : ''}</span><span class="tick">${icon('check', 14)}</span></button>`;
+    const effs = pickEfforts(a);
+    const e = fixEffort();
+    return `<h4 class="sh-sub">Model</h4><div class="rows">${row('', 'Auto', 'Let the CLI choose')}${list.map((m) => row(m.id, m.name, m.desc)).join('')}</div>
+      ${effs.length ? `<h4 class="sh-sub">Thinking time</h4><div class="chips">${['', ...effs].map((x) => `<button class="chipb ${e === x ? 'on' : ''}" data-effort="${x}">${x ? esc(EFF[x] || x) : 'Auto'}</button>`).join('')}</div>` : ''}`;
+  }
+
   // Bottom sheet: pick the account (solo) or the members and lead (team).
   function sheet() {
     const team = S.mode === 'team';
@@ -854,20 +887,25 @@
     }).join('');
     wrap.innerHTML = `<div class="sheet"><i class="grab"></i><h3>${team ? 'Team members' : 'Who answers'}</h3>
       ${team ? '<p class="hint">Tap to add or remove. The crown picks the lead who plans and reviews.</p>' : ''}
-      <div class="rows">${rows()}</div><button class="done" id="sheetDone">Done</button></div>`;
+      <div class="rows">${rows()}</div>${team ? '' : '<div id="mSec"></div>'}<button class="done" id="sheetDone">Done</button></div>`;
     document.body.appendChild(wrap);
     requestAnimationFrame(() => wrap.classList.add('in'));
     const close = () => { wrap.classList.remove('in'); setTimeout(() => wrap.remove(), 320); composerState(); };
     const save = () => { S.team = { ids: sel.ids, lead: sel.lead }; localStorage.setItem('team', JSON.stringify(S.team)); };
-    const redraw = () => { $('.rows', wrap).innerHTML = rows(); };
+    const redraw = () => { $('.rows', wrap).innerHTML = rows(); if (!team) $('#mSec', wrap).innerHTML = modelSec(); };
+    if (!team) $('#mSec', wrap).innerHTML = modelSec();
     wrap.onclick = (e) => {
       if (e.target === wrap || e.target.id === 'sheetDone') return close();
+      const mr = e.target.closest('[data-model]');
+      if (mr) { vib(); if (mr.dataset.model) S.model[S.pick] = mr.dataset.model; else delete S.model[S.pick]; fixEffort(); savePicks(); return redraw(); }
+      const er = e.target.closest('[data-effort]');
+      if (er) { vib(); if (er.dataset.effort) S.effort[S.pick] = er.dataset.effort; else delete S.effort[S.pick]; savePicks(); return redraw(); }
       const lead = e.target.closest('[data-lead]');
       if (lead) { vib(); sel.lead = lead.dataset.lead; if (!sel.ids.includes(sel.lead)) sel.ids.push(sel.lead); save(); return redraw(); }
       const r = e.target.closest('.row');
       if (!r) return;
       vib();
-      if (!team) { S.pick = r.dataset.id; localStorage.setItem('pick', S.pick); return close(); }
+      if (!team) { S.pick = r.dataset.id; localStorage.setItem('pick', S.pick); return redraw(); }
       const id = r.dataset.id;
       if (sel.ids.includes(id)) { if (sel.ids.length <= 2) return toast('A team needs two accounts.', true); sel.ids = sel.ids.filter((x) => x !== id); if (sel.lead === id) sel.lead = sel.ids[0]; } else sel.ids.push(id);
       save(); redraw();
@@ -883,7 +921,7 @@
     S.sending = true;
     const team = S.mode === 'team';
     const sel = teamSel();
-    const body = team ? { threadId: S.thread.id, text, mode: 'team', agentIds: sel.ids, leadId: sel.lead } : { threadId: S.thread.id, text, mode: 'solo', agentId: S.pick };
+    const body = team ? { threadId: S.thread.id, text, mode: 'team', agentIds: sel.ids, leadId: sel.lead } : { threadId: S.thread.id, text, mode: 'solo', agentId: S.pick, model: S.model[S.pick] || '', effort: fixEffort() };
     if (S.pics.length) body.images = S.pics.slice();
     try {
       const r = await api('send', body);

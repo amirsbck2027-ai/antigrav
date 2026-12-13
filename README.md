@@ -8,6 +8,7 @@ Drift is a Rust app (Tauri 2). The window is a small web UI; everything else (ru
 
 ## What it does
 
+- **Model picker.** The model sits at the top left, like ChatGPT: switch account and model in one list, older models fold under *More models*. Thinking time is one chip in the composer (Light, Standard, Extended, Heavy, Max…), showing only the levels the chosen model takes. Picks stick per account. `Ctrl Shift M` opens it. Every reply has *Try again*, with another model or more thinking. The phone has the same picks.
 - **Many plans, one chat.** Add as many accounts as you have. Each keeps its own login folder, so two Claude plans never mix. Live 5-hour and weekly limits sit under the composer and in Settings → Accounts.
 - **Team mode.** Pick several accounts. The lead plans, splits the work by strengths and remaining quota, members build in parallel, and the lead checks the result. The chat shows one plain task list; tap a task to see that member's reply.
 - **Phone viewer.** When a dev server starts in a chat (`npx expo start --web`, `npm run dev`, …), its page opens beside the chat inside a real-size phone: iPhone 17 Pro, 17 Pro Max, Air, 17, 16e, SE, Pixel 9, Galaxy S24, iPad mini or desktop. The status bar and home indicator take the same space they do on the real phone. Rotate, reload, resize the panel. The camera button puts a screenshot of the screen into your next message. No Expo Go needed for the web build; Expo links still get a QR code.
@@ -34,7 +35,7 @@ Drift is a Rust app (Tauri 2). The window is a small web UI; everything else (ru
 
 ## Install
 
-Download `Drift_x.y.z_x64-setup.exe` from [Releases](https://github.com/amirsbck2027-ai/antigrav/releases) and run it. Drift updates itself from new releases.
+Download `Drift_x.y.z_x64-setup.exe` from [Releases](https://github.com/amirsbck2027-ai/antigrav/releases) and run it. Drift checks for new releases on start and every half hour, shows the release notes, downloads in the background (or when you say so), and restarts into the new version when you click *Restart*. You can skip a version. After an update, a *What's new* note shows once.
 
 You need the command-line tools of the plans you use, for example:
 

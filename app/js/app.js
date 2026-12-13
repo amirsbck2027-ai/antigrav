@@ -1,4 +1,4 @@
-/* global hive, icon, driftMark, Logos, md, Fx, applyTheme, THEMES, PAGES, C, P, openPanel, closePanel, memoryBox, cloneDialog, voiceToggle, projStep, drawBody, termRun, composerAgentsChanged, saveC, chatMore */
+/* global mpRender, mpClose, modelPicker, barsHtml, updChanged, updSide, wireUpdSide, whatsNew, whatsNewOnBoot, hive, icon, driftMark, Logos, md, Fx, applyTheme, THEMES, PAGES, C, P, openPanel, closePanel, memoryBox, cloneDialog, voiceToggle, projStep, drawBody, termRun, composerAgentsChanged, saveC, chatMore */
 // Drift window: state, routing, sidebar, menus, dialogs and toasts.
 // Views live in home.js, chat.js, preview.js, settings.js, github.js and brain.js.
 
@@ -78,13 +78,13 @@ function menuAway(e) { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }
 function openMenu(anchor, items, opts = {}) {
   closeMenu();
   const m = document.createElement('div');
-  m.className = 'menu';
+  m.className = `menu ${opts.cls || ''}`;
   m.innerHTML = items.map((it, i) => {
     if (it === 'sep') return '<div class="menu-sep"></div>';
     if (it.head) return `<div class="menu-label">${esc(it.head)}</div>`;
     if (it.html) return it.html;
     return `<button class="menu-item ${it.danger ? 'danger' : ''} ${it.on ? 'on' : ''}" data-i="${i}" ${it.disabled ? 'disabled' : ''}>
-      ${it.logo ? logo(it.logo, 'xs') : it.icon ? icon(it.icon, 15) : ''}<span class="grow">${esc(it.label)}${it.sub ? `<span class="menu-sub">${esc(it.sub)}</span>` : ''}</span>
+      ${it.logo ? logo(it.logo, 'xs') : it.icon ? icon(it.icon, 15) : it.bars != null ? barsHtml(it.bars) : ''}<span class="grow">${esc(it.label)}${it.sub ? `<span class="menu-sub">${esc(it.sub)}</span>` : ''}</span>
       ${it.right ? `<small>${esc(it.right)}</small>` : ''}${it.on ? `<span class="tick">${icon('check', 14)}</span>` : ''}</button>`;
   }).join('');
   document.body.appendChild(m);
@@ -304,6 +304,8 @@ async function go(view, arg) {
   renderNav();
   renderThreads();
   renderFoot();
+  mpClose();
+  mpRender();
   const main = $('#main');
   main.classList.remove('view-enter');
   void main.offsetWidth;
@@ -373,7 +375,8 @@ function paletteItems(q) {
   for (const [id, label, ic] of PAGES) add(id === 'general' ? 'Settings' : `Settings: ${label}`, ic, () => go(`settings:${id}`), id === 'general' ? `${MOD} ,` : '', 'Pages');
   for (const a of S.agents) add(`Use ${a.name}`, null, () => { C.agentId = a.id; C.mode = 'solo'; saveC(); if (t) { t.agentId = a.id; call('thread:update', { id: t.id, patch: { agentId: a.id } }).catch(() => {}); } composerAgentsChanged(); }, '', 'Accounts', `${a.provider} account switch`), (A[A.length - 1].logo = a.provider);
   for (const th of [...THEMES, ...(setting('themes') || [])]) add(`Theme: ${th.name}`, 'palette', () => saveSettings({ theme: th.theme }), '', 'Look', 'colour color');
-  add('Check for updates', 'download', () => call('update:check').then((u) => toast(u && u.dev ? 'Updates come with the Windows build.' : 'Checking…')).catch(fail), '', 'Actions');
+  add('Check for updates', 'download', () => go('settings:about').then(() => call('update:check')).catch(fail), '', 'Actions');
+  add('What is new in Drift', 'spark', () => whatsNew(S.version, true), '', 'Actions');
   const chats = S.threads.filter((x) => !x.empty).map((x) => ({ label: x.title || 'New chat', icon: x.team ? 'team' : 'compose', sub: `${wsName(x.workspace)} · ${ago(x.updated)}`, fn: () => openThread(x.id), group: 'Chats', keys: x.workspace || '' }));
   if (q.startsWith('>')) {
     const cmd = q.slice(1).trim();
@@ -464,7 +467,7 @@ function wirePush() {
   hive.on('push:termOut', (e) => termOut(e));
   hive.on('push:termExit', (e) => termExit(e));
   hive.on('push:termNew', (e) => termNew(e));
-  hive.on('push:update', (u) => { S.update = u; if (S.view === 'settings' && S.page === 'about') renderSettings(); if (u && u.state === 'ready') toast(`Drift ${u.version} is ready.`, { icon: 'download', action: 'Restart', onAction: () => call('update:install').catch(fail), ms: 9000 }); });
+  hive.on('push:update', (u) => updChanged(u || {}));
   hive.on('push:github', (g) => { S.github = g; if (S.view === 'settings' && S.page === 'github') renderSettings(); if (S.view === 'chat' && P.open && P.tab === 'github') drawBody(); });
   hive.on('push:remote', (r) => { S.remote = r; if (S.view === 'settings' && S.page === 'phone') settingsRemoteChanged(); });
   hive.on('push:colab', (c) => { S.colab = c; if (S.view === 'settings' && S.page === 'phone') settingsRemoteChanged(); });
@@ -490,6 +493,7 @@ function wireGlobal() {
   $('#sideClose').onclick = () => sideOpen(false);
   $('#sideOpen').onclick = () => sideOpen(true);
   $('#nav').onclick = (e) => { const b = e.target.closest('[data-nav]'); if (b) go(b.dataset.nav); };
+  $('#mpSlot').onclick = (e) => { const b = e.target.closest('#mpBtn'); if (b) return modelPicker(b); const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go); };
   $('#threads').onclick = (e) => {
     if (e.target.closest('#grpBtn')) return saveSettings({ sideGroup: setting('sideGroup') === 'project' ? 'date' : 'project' }).then(renderThreads);
     const tn = e.target.closest('[data-tnew]');
@@ -510,6 +514,7 @@ function wireGlobal() {
     const mod = IS_MAC ? e.metaKey : e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); }
     else if (mod && (e.key.toLowerCase() === 'k' || (e.shiftKey && e.key.toLowerCase() === 'p'))) { e.preventDefault(); openSearch(); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'm') { e.preventDefault(); const b = $('#mpBtn'); if (b) modelPicker(b); }
     else if (mod && e.key.toLowerCase() === 'm' && $('#draft')) { e.preventDefault(); voiceToggle(); }
     else if (mod && e.key === '`' && S.view === 'chat') { e.preventDefault(); openPanel('term', true); }
     else if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); const narrow = innerWidth <= 900; sideOpen(narrow ? !$('#app').classList.contains('side-drawer') : $('#app').classList.contains('side-closed')); }
@@ -535,6 +540,9 @@ async function boot() {
   renderSide();
   syncTitleBtn();
   wirePush();
+  wireUpdSide();
+  updSide();
   go('home');
+  whatsNewOnBoot();
   requestAnimationFrame(() => hive.win.show());
 }

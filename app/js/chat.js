@@ -1,4 +1,4 @@
-/* global S, MOD, memChip, memoryBox, projStep, forecast, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
+/* global effortChipHtml, effortMenu, mpRender, ensureModels, modelInfo, prettyModel, effortName, EFFORT, S, MOD, memChip, memoryBox, projStep, forecast, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
 // Chat: the message list, the team run card and the composer.
 // Messages are patched in place by id, so streaming never re-draws the page.
 
@@ -65,20 +65,11 @@ function ctxHtml() {
   return h;
 }
 
+// The composer keeps only the thinking chip; model and team live in the title bar (picker.js).
 function pickHtml() {
   if (!S.agents.length) return `<button class="pick" data-go="settings:accounts">${icon('plus', 15)}<b>Add account</b></button>`;
-  if (C.mode === 'team') {
-    const ids = teamList();
-    const lead = S.agents.find((a) => a.id === C.leadId && ids.includes(a.id)) || agent(ids[0]);
-    return `<button class="pick" id="pickTeam"><span style="display:flex">${ids.slice(0, 4).map((id, i) => `<span style="margin-left:${i ? -7 : 0}px">${logo((agent(id) || {}).provider, 'xs')}</span>`).join('')}</span><b>${ids.length} accounts</b><small class="hide-sm">lead ${esc(lead ? lead.name : '')}</small>${icon('down', 12, 'chev')}</button>`;
-  }
-  const a = curAgent();
-  const model = C.model[a.id] || a.model || '';
-  const eff = C.effort[a.id] || '';
-  return `<button class="pick" id="pickAgent">${logo(a.provider, 'xs')}<b>${esc(a.name)}</b>${icon('down', 12, 'chev')}</button>
-    <button class="pick" id="pickModel" title="Model and effort"><small style="display:inline">${esc(shortModel(model) || 'Default model')}${eff ? ` · ${esc(eff)}` : ''}</small>${icon('down', 12, 'chev')}</button>`;
+  return effortChipHtml();
 }
-const shortModel = (m) => String(m || '').replace(/^claude-/, '').replace(/-\d{8}$/, '');
 
 function underHtml() {
   if (setting('composerUsage') === false || !S.agents.length) return '';
@@ -102,6 +93,7 @@ function fcTxt(w, room) {
 }
 
 function composerAgentsChanged() {
+  mpRender();
   const p = $('#cPick');
   if (!p) return;
   const h = pickHtml();
@@ -200,9 +192,7 @@ function wireComposer(ctx = {}) {
     if (t.closest('#cAttach')) { const f = await hive.pickFiles(); if (f.length) { C.atts.push(...f); drawAtts(); syncBusy(); } return; }
     const rm = t.closest('[data-rm]');
     if (rm) { C.atts.splice(+rm.dataset.rm, 1); drawAtts(); syncBusy(); return; }
-    if (t.closest('#pickAgent')) return agentMenu(t.closest('#pickAgent'));
-    if (t.closest('#pickModel')) return modelMenu(t.closest('#pickModel'));
-    if (t.closest('#pickTeam')) return teamMenu(t.closest('#pickTeam'));
+    if (t.closest('#pickEffort')) return effortMenu(t.closest('#pickEffort'));
     if (t.closest('#skillBtn')) return skillMenu(t.closest('#skillBtn'));
     if (t.closest('#wsBtn')) return wsMenu(t.closest('#wsBtn'));
     if (t.closest('#memBtn')) return memoryBox(S.thread ? S.thread.workspace : C.ws || S.config.defaultWorkspace);
@@ -281,36 +271,7 @@ async function voiceToggle() {
 }
 
 // ---------- pickers ----------
-function agentMenu(btn) {
-  const cur = curAgent();
-  openMenu(btn, [
-    { head: 'Account' },
-    ...S.agents.map((a) => ({ label: a.name, sub: [prov(a.provider).label, a.state !== 'idle' ? a.state : ''].filter(Boolean).join(' · '), logo: a.provider, on: cur && a.id === cur.id, fn: () => {
-      C.agentId = a.id; saveC();
-      if (S.thread) { S.thread.agentId = a.id; call('thread:update', { id: S.thread.id, patch: { agentId: a.id } }).catch(() => {}); }
-      composerAgentsChanged();
-    } })),
-    'sep',
-    { label: 'Manage accounts', icon: 'settings', fn: () => go('settings:accounts') },
-  ], { up: true });
-}
-async function modelMenu(btn) {
-  const a = curAgent();
-  if (!a) return;
-  if (!C.models[a.id]) C.models[a.id] = await call('models:list', a.id).catch(() => ({ models: [] }));
-  const ml = C.models[a.id];
-  const cur = C.model[a.id] || a.model || '';
-  const curE = C.effort[a.id] || '';
-  const efforts = ml.efforts || prov(a.provider).efforts || [];
-  openMenu(btn, [
-    { head: 'Model' },
-    { label: 'Default', sub: a.model ? `Account setting: ${a.model}` : 'What the CLI picks', on: !C.model[a.id], fn: () => { delete C.model[a.id]; composerAgentsChanged(); } },
-    ...(ml.models || []).slice(0, 14).map((m) => ({ label: shortModel(m), sub: ml.info && ml.info[m] && ml.info[m].desc ? ml.info[m].desc : '', on: cur === m && !!C.model[a.id], fn: () => { C.model[a.id] = m; composerAgentsChanged(); } })),
-    ...(efforts.length ? ['sep', { head: 'Effort' }, { label: 'Default', on: !curE, fn: () => { delete C.effort[a.id]; composerAgentsChanged(); } },
-      ...efforts.map((x) => ({ label: x[0].toUpperCase() + x.slice(1), on: curE === x, fn: () => { C.effort[a.id] = x; composerAgentsChanged(); } }))] : []),
-  ], { up: true });
-}
-function teamMenu(btn) {
+function teamMenu(btn, o = {}) {
   const draw = () => {
     const ids = teamList();
     return [
@@ -325,8 +286,9 @@ function teamMenu(btn) {
       ...ids.map(agent).filter(Boolean).map((a) => ({ label: a.name, logo: a.provider, on: (C.leadId || ids[0]) === a.id, keep: true, fn: () => { C.leadId = a.id; saveC(); composerAgentsChanged(); reopen(); } })),
     ];
   };
-  const reopen = () => { const b = $('#pickTeam'); if (b) openMenu(b, draw(), { up: true }); };
-  openMenu(btn, draw(), { up: true });
+  const opts = o.down ? {} : { up: true };
+  const reopen = () => { const b = $('#mpBtn') || btn; if (b && b.isConnected) openMenu(b, draw(), opts); };
+  openMenu(btn, draw(), opts);
 }
 function skillMenu(btn) {
   const list = C.skillList || [];
@@ -488,6 +450,7 @@ function renderChat(t) {
   const main = $('#main');
   main.innerHTML = `<div class="chat"><div class="chat-main">
       <div class="msgs" id="msgs"><div class="msgs-in" id="msgsIn"></div></div>
+      <button class="to-bottom" id="toBottom" title="Jump to the latest">${icon('down', 16)}</button>
       <div class="dock" id="dock">${composerHtml()}</div>
     </div><div id="panelSlot"></div></div>`;
   V.els.clear();
@@ -502,7 +465,11 @@ function renderChat(t) {
   if (!t.messages.length) inner.innerHTML = '';
   const box = $('#msgs');
   box.scrollTop = box.scrollHeight;
-  box.onscroll = () => { V.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80; };
+  const tb = $('#toBottom');
+  box.onscroll = () => { V.stick = box.scrollHeight - box.scrollTop - box.clientHeight < 80; tb.classList.toggle('show', box.scrollHeight - box.scrollTop - box.clientHeight > 320); };
+  const dk = $('#dock');
+  new ResizeObserver(() => { const cm = dk.parentElement; if (cm) cm.style.setProperty('--dock-h', `${dk.offsetHeight}px`); }).observe(dk);
+  tb.onclick = () => { box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' }); V.stick = true; };
   // Keep the bottom in view while content above grows (pictures, code blocks).
   new ResizeObserver(() => { if (V.stick) box.scrollTop = box.scrollHeight; }).observe(inner);
   box.addEventListener('click', msgClick);
@@ -595,14 +562,16 @@ function paint(el, m, first) {
   if (first || !el._frame) {
     el._frame = true;
     el.innerHTML = `${logo(m.provider, 'md')}<div class="m-main" style="min-width:0">
-      <div class="m-head"><b>${esc(m.agentName || 'AI')}</b><span class="meta"></span><span class="acts"><button class="icon-btn sm" data-remember title="Save a note to project memory">${icon('bookmark', 14)}</button><button class="icon-btn sm" data-copy title="Copy">${icon('copy', 14)}</button></span></div>
+      <div class="m-head"><b>${esc(m.agentName || 'AI')}</b><span class="meta"></span><span class="acts"><button class="icon-btn sm" data-retry title="Try again">${icon('refresh', 14)}</button><button class="icon-btn sm" data-remember title="Save a note to project memory">${icon('bookmark', 14)}</button><button class="icon-btn sm" data-copy title="Copy">${icon('copy', 14)}</button></span></div>
       <div class="think"></div><div class="acts-line"></div><div class="steps"></div><div class="m-body md"></div><div class="m-errbox"></div><div class="m-foot"></div></div>`;
     el._p = { meta: $('.meta', el), think: $('.think', el), line: $('.acts-line', el), steps: $('.steps', el), body: $('.m-body', el), err: $('.m-errbox', el), foot: $('.m-foot', el) };
   }
   const p = el._p;
   const running = m.status === 'running';
+  el.classList.toggle('running', running);
+  el.classList.toggle('in-team', !!(m.team && m.team.teamId));
   const tm = m.team && m.team.taskTitle ? `#${esc(m.team.taskId || '')} ${esc(m.team.taskTitle)}` : m.team && m.team.phase === 'plan' ? 'planning' : m.team && m.team.phase === 'review' ? 'review' : '';
-  set(p.meta, 'h', [tm, m.model ? shortModel(m.model) : '', m.effort || '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
+  set(p.meta, 'h', [tm, m.model ? (modelInfo(agent(m.agentId), m.model) || { name: prettyModel(m.model) }).name : '', m.effort ? effortName(m.effort) : '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
   const th = running && m.thinking && !m.text ? esc(m.thinking.slice(-400)) : '';
   set(p.think, 'h', th);
   p.think.style.display = th ? '' : 'none';
@@ -662,7 +631,8 @@ function stepHtml(s) {
 function userHtml(m) {
   const atts = (m.attachments || []).map((f) => `<span class="att">${icon(/\.(png|jpe?g|gif|webp)$/i.test(f) ? 'image' : 'file', 13)}<span>${esc(wsName(f))}</span></span>`).join('');
   const to = m.team === true ? `${icon('team', 12)}to team` : m.toName ? `to ${esc(m.toName)}` : '';
-  return `${to ? `<div class="to">${to}</div>` : ''}<div class="bubble">${esc(m.command ? `/${m.command} ${m.text}` : m.text)}</div>${atts ? `<div class="att-row">${atts}</div>` : ''}`;
+  return `${to ? `<div class="to">${to}</div>` : ''}<div class="bubble">${esc(m.command ? `/${m.command} ${m.text}` : m.text)}</div>${atts ? `<div class="att-row">${atts}</div>` : ''}
+    <div class="u-acts"><button class="icon-btn sm" data-uedit title="Edit in the message box">${icon('edit', 14)}</button><button class="icon-btn sm" data-ucopy title="Copy">${icon('copy', 14)}</button></div>`;
 }
 
 // ---------- the team run: a plain plan list ----------
@@ -714,6 +684,12 @@ async function msgClick(e) {
     if (v) call('memory:add', { cwd: S.thread.workspace, line: v }).then(() => { toast('Saved to memory.', { icon: 'bookmark' }); memChip(S.thread.workspace); }).catch(fail);
     return;
   }
+  const rt = t.closest('[data-retry]');
+  if (rt) return retryMenu(rt, rt.closest('.m')._m);
+  const ue = t.closest('[data-uedit]');
+  if (ue) { const m = ue.closest('.m')._m; setDraft(m.command ? `/${m.command} ${m.text}` : m.text); C.atts = (m.attachments || []).slice(); drawAtts(); syncBusy(); return; }
+  const uc = t.closest('[data-ucopy]');
+  if (uc) { const m = uc.closest('.m')._m; hive.copy(m.text || '').then(() => toast('Copied.')); return; }
   const cp = t.closest('[data-copy]');
   if (cp) { const m = cp.closest('.m')._m; hive.copy(m.text || '').then(() => toast('Copied.')); return; }
   const cc = t.closest('[data-codecopy]');
@@ -731,6 +707,33 @@ async function msgClick(e) {
     if (r && r.path && !r.missing) hive.openPath(r.path); else toast('That file is not there.', { err: true });
   }
 }
+// Try again: the user message before this reply, sent again, as is or with another model or
+// more thinking. ChatGPT's "Try again with…" for every account.
+async function retryMenu(btn, m) {
+  const t = S.thread;
+  if (!t || !m) return;
+  const i = t.messages.findIndex((x) => x.id === m.id);
+  const u = [...t.messages.slice(0, i)].reverse().find((x) => x.role === 'user');
+  if (!u) return toast('Nothing to send again.', { err: true });
+  const a = agent(m.agentId) || curAgent();
+  if (!a) return;
+  const ml = (await ensureModels(a)) || { models: [] };
+  const again = (model, effort) => {
+    if (busyHere()) return toast('Wait for the current reply, or stop it first.', { err: true });
+    call('chat:send', { threadId: t.id, agentId: a.id, text: u.command ? `/${u.command} ${u.text}` : u.text, attachments: u.attachments || [], model: model || '', effort: effort || '', skill: null }).catch(fail);
+    V.stick = true;
+  };
+  const effs = (mm) => { const x = ml.models.find((z) => z.id === mm); return x && x.efforts ? x.efforts : ml.efforts || []; };
+  const usedM = m.model || C.model[a.id] || '';
+  const levels = effs(usedM);
+  const up = levels[Math.min(levels.length - 1, Math.max(0, levels.indexOf(m.effort || 'medium')) + 1)];
+  openMenu(btn, [
+    { label: 'Try again', icon: 'refresh', sub: [m.model ? (modelInfo(a, m.model) || { name: prettyModel(m.model) }).name : '', m.effort ? effortName(m.effort) : ''].filter(Boolean).join(' · ') || 'Same settings', fn: () => again(m.model, m.effort) },
+    ...(up && up !== m.effort ? [{ label: 'Think longer', bars: EFFORT[up] ? EFFORT[up][2] : 3, sub: effortName(up), fn: () => again(m.model, up) }] : []),
+    ...(ml.models.length ? ['sep', { head: `Try again with · ${a.name}` }, ...ml.models.filter((x) => !/previous|legacy/i.test(x.desc || '')).slice(0, 6).map((x) => ({ label: x.name, sub: x.desc, on: x.id === m.model, fn: () => again(x.id, effs(x.id).includes(m.effort) ? m.effort : '') }))] : []),
+  ], { alignRight: true });
+}
+
 // A dev server an AI suggested: run it in this chat's terminal; its link opens the preview.
 function startRun(cmd) {
   openPanel('term');

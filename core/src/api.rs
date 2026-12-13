@@ -32,6 +32,7 @@ pub struct App {
     models: Mutex<HashMap<String, (i64, Value)>>,
     update: Mutex<Value>,
     update_file: Mutex<Option<PathBuf>>,
+    update_rel: Mutex<Option<update::Release>>,
     colab_last: Mutex<i64>,
 }
 
@@ -74,6 +75,7 @@ impl App {
             models: Mutex::new(HashMap::new()),
             update: Mutex::new(json!({ "state": "idle" })),
             update_file: Mutex::new(None),
+            update_rel: Mutex::new(None),
             colab_last: Mutex::new(0),
         });
         let _ = cell.set(Arc::downgrade(&app));
@@ -109,7 +111,7 @@ impl App {
                 if n % 20 == 5 {
                     me.refresh_github(true).await;
                 }
-                if n % 60 == 10 && me.hub.st.lock().config.s_bool("autoUpdate") {
+                if n % 60 == 10 {
                     let _ = me.check_update(false).await;
                 }
             }
@@ -119,9 +121,7 @@ impl App {
             tokio::time::sleep(Duration::from_millis(2500)).await;
             me.refresh_github(true).await;
             tokio::time::sleep(Duration::from_secs(8)).await;
-            if me.hub.st.lock().config.s_bool("autoUpdate") {
-                let _ = me.check_update(false).await;
-            }
+            let _ = me.check_update(false).await;
         });
     }
 
@@ -205,42 +205,79 @@ impl App {
     }
 
     // ---------- updates ----------
+    /// Looks for a newer release. Always tells the window; downloads by itself only when
+    /// "autoUpdate" is on (or the user asked), and only on Windows, where there is an installer.
     async fn check_update(self: &Arc<Self>, manual: bool) -> R {
         let cur = as_str(&self.update.lock()["state"]);
         if cur == "ready" || cur == "downloading" {
-            return Ok(json!({ "ok": true }));
+            return Ok(self.update.lock().clone());
         }
-        if !IS_WIN {
+        if self.version.ends_with("-dev") && !manual {
             return Ok(json!({ "dev": true }));
         }
-        self.set_update(json!({ "state": "checking" }));
+        if manual {
+            self.set_update(json!({ "state": "checking" }));
+        }
         match update::check(&self.version).await {
             Err(e) => {
-                self.set_update(json!({ "state": "error", "message": e }));
-                if manual { Err(format!("Could not check for updates. {e}")) } else { Ok(json!({ "ok": false })) }
+                if manual {
+                    self.set_update(json!({ "state": "error", "message": e, "checkedAt": now_ms() }));
+                    Err(format!("Could not check for updates. {e}"))
+                } else {
+                    Ok(json!({ "ok": false }))
+                }
             }
             Ok(None) => {
-                self.set_update(json!({ "state": "current" }));
-                Ok(json!({ "ok": true }))
+                *self.update_rel.lock() = None;
+                self.set_update(json!({ "state": "current", "checkedAt": now_ms() }));
+                Ok(self.update.lock().clone())
             }
-            Ok(Some((ver, url, size))) => {
-                self.set_update(json!({ "state": "downloading", "version": ver, "percent": 0 }));
-                let me = self.clone();
-                let v2 = ver.clone();
-                tokio::spawn(async move {
-                    let me2 = me.clone();
-                    let v3 = v2.clone();
-                    match update::download(&url, &v2, size, move |p| me2.set_update(json!({ "state": "downloading", "version": v3, "percent": p }))).await {
-                        Ok(f) => {
-                            *me.update_file.lock() = Some(f);
-                            me.set_update(json!({ "state": "ready", "version": v2 }));
-                        }
-                        Err(e) => me.set_update(json!({ "state": "error", "message": e })),
-                    }
-                });
-                Ok(json!({ "ok": true }))
+            Ok(Some(rel)) => {
+                let (auto, skipped) = {
+                    let st = self.hub.st.lock();
+                    (st.config.s_bool("autoUpdate"), st.config.settings.get("skipVersion").and_then(|v| v.as_str()).map(|v| v == rel.version).unwrap_or(false))
+                };
+                *self.update_rel.lock() = Some(rel.clone());
+                if skipped && !manual {
+                    let mut v = rel.json("current");
+                    v["skipped"] = json!(rel.version);
+                    self.set_update(v);
+                } else if !rel.url.is_empty() && (auto || manual) {
+                    self.start_download(rel);
+                } else {
+                    self.set_update(rel.json("available"));
+                }
+                Ok(self.update.lock().clone())
             }
         }
+    }
+    fn start_download(self: &Arc<Self>, rel: update::Release) {
+        let mut v = rel.json("downloading");
+        v["percent"] = json!(0);
+        self.set_update(v);
+        let me = self.clone();
+        tokio::spawn(async move {
+            let me2 = me.clone();
+            let r2 = rel.clone();
+            let res = update::download(&rel.url, &rel.version, rel.size, move |p, bps| {
+                let mut v = r2.json("downloading");
+                v["percent"] = json!(p);
+                v["speed"] = json!(bps);
+                me2.set_update(v);
+            })
+            .await;
+            match res {
+                Ok(f) => {
+                    *me.update_file.lock() = Some(f);
+                    me.set_update(rel.json("ready"));
+                }
+                Err(e) => {
+                    let mut v = rel.json("error");
+                    v["message"] = json!(e);
+                    me.set_update(v);
+                }
+            }
+        });
     }
     fn set_update(&self, v: Value) {
         *self.update.lock() = v.clone();
@@ -341,6 +378,33 @@ impl App {
                 }))
             }
             "update:check" => self.check_update(true).await,
+            "update:download" => {
+                let rel = self.update_rel.lock().clone().ok_or("Check for updates first.")?;
+                if rel.url.is_empty() {
+                    return Ok(json!({ "page": rel.page }));
+                }
+                self.start_download(rel);
+                Ok(self.update.lock().clone())
+            }
+            "update:skip" => {
+                let v = self.update.lock()["version"].as_str().unwrap_or("").to_string();
+                if v.is_empty() {
+                    return Err("There is no update to skip.".into());
+                }
+                {
+                    let mut st = hub.st.lock();
+                    st.config.settings.insert("skipVersion".into(), json!(v));
+                    st.config.save();
+                }
+                if as_str(&self.update.lock()["state"]) != "ready" {
+                    let mut u = self.update.lock().clone();
+                    u["state"] = json!("current");
+                    u["skipped"] = json!(v);
+                    self.set_update(u);
+                }
+                Ok(self.update.lock().clone())
+            }
+            "update:notes" => update::notes(&Some(as_str(&a)).filter(|x| !x.is_empty()).unwrap_or_else(|| self.version.clone())).await,
             "update:install" => {
                 let f = self.update_file.lock().clone().ok_or("No update is ready yet.")?;
                 self.shutdown();
@@ -796,17 +860,19 @@ impl App {
         }
     }
 
+    /// The models one account can use, each as { id, name, desc, efforts, def, pool? }, plus the
+    /// account's effort levels. Every provider answers in the same shape.
     async fn models_list(&self, id: &str) -> R {
-        let Some(ag) = self.hub.st.lock().config.agent(id).cloned() else { return Ok(json!({ "models": [] })) };
+        let Some(ag) = self.hub.st.lock().config.agent(id).cloned() else { return Ok(json!({ "models": [], "efforts": [] })) };
         let p = prov::info(&ag.provider);
+        let plain = |ids: Vec<String>, efforts: &[&str]| -> Vec<Value> { ids.into_iter().map(|m| json!({ "id": m, "name": m, "desc": "", "efforts": efforts, "def": "" })).collect() };
         if ag.provider != "antigravity" {
             let cat = efforts::catalog(&ag, &profile_dir(&ag.id));
             let models = cat["models"].as_array().cloned().unwrap_or_default();
             if models.is_empty() {
-                return Ok(json!({ "models": p.models, "efforts": p.efforts }));
+                return Ok(json!({ "models": plain(p.models.iter().map(|x| x.to_string()).collect(), &p.efforts), "efforts": p.efforts, "live": false }));
             }
-            let info: serde_json::Map<String, Value> = models.iter().map(|m| (as_str(&m["id"]), m.clone())).collect();
-            return Ok(json!({ "models": models.iter().map(|m| m["id"].clone()).collect::<Vec<_>>(), "info": info, "efforts": cat["efforts"], "live": cat["live"] }));
+            return Ok(json!({ "models": models, "efforts": cat["efforts"], "live": cat["live"] }));
         }
         if let Some((t, r)) = self.models.lock().get(id) {
             if now_ms() - t < 600_000 {
@@ -816,9 +882,18 @@ impl App {
         let env = prov::profile_env(&ag, &profile_dir(&ag.id));
         let list = agy_models(&prov::resolve_cli(&ag), &env).await;
         let live = !list.is_empty();
-        let models: Vec<String> = if live { list } else { p.models.iter().map(|x| x.to_string()).collect() };
-        let pools: serde_json::Map<String, Value> = models.iter().map(|m| (m.clone(), json!(Some(pool_of(m)).filter(|x| !x.is_empty()).unwrap_or("gemini")))).collect();
-        let r = json!({ "models": models, "live": live, "pools": pools });
+        let ids: Vec<String> = if live { list } else { p.models.iter().map(|x| x.to_string()).collect() };
+        let models: Vec<Value> = plain(ids, &[])
+            .into_iter()
+            .map(|mut m| {
+                let pool = pool_of(m["id"].as_str().unwrap_or(""));
+                let pool = if pool.is_empty() { "gemini" } else { pool };
+                m["pool"] = json!(pool);
+                m["desc"] = json!(if pool == "gemini" { "Uses the Gemini quota" } else { "Uses the Claude and GPT quota" });
+                m
+            })
+            .collect();
+        let r = json!({ "models": models, "efforts": [], "live": live });
         self.models.lock().insert(id.into(), (now_ms(), r.clone()));
         Ok(r)
     }
