@@ -710,6 +710,7 @@ app.whenReady().then(() => {
   hub.on('finished', (id) => { clearTimeout(after[id]); after[id] = setTimeout(() => refreshPlans([id]), 4000); });
   remote = new Remote({
     hub, getConfig: () => config, saveConfig, onChange: () => send('push:remote', remote.status()),
+    photoDir: path.join(dataDir(), 'attachments'),
     // The phone's Start button: runs a command an AI suggested in a new terminal of that chat.
     runCommand: (thread, command) => {
       const id = `${thread.id}-p${Date.now().toString(36)}`;

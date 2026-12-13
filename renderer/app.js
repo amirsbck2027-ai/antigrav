@@ -572,7 +572,7 @@ function agentMenu(anchor, id) {
   openMenu(anchor, [
     { lead: icon('refresh'), html: 'Refresh plan limits', sub: 'Reads them from the provider now', run: async () => { await call('usage:refresh', id); toast('Plan limits updated.'); } },
     { lead: icon('gauge'), html: 'Open official usage', sub: 'Opens the CLI for this account', run: async () => consoleResult(await call('agent:usageConsole', id)) },
-    { lead: icon('sparkle'), html: 'Skills and tools', sub: 'What this account can use', run: () => showAbilities(id) },
+    { lead: icon('code'), html: 'Skills and tools', sub: 'What this account can use', run: () => showAbilities(id) },
     { lead: icon('login'), html: 'Sign in again', run: async () => consoleResult(await call('agent:login', id)) },
     ...(a.state === 'limited' ? [{ lead: icon('refresh'), html: 'Clear limit flag', run: () => call('agent:clearLimit', id) }] : []),
     'sep',
@@ -589,6 +589,8 @@ function consoleResult(r) {
 }
 
 // ---------- chat ----------
+const MSG_WINDOW = 30;
+S.allMsgs = {};
 async function openThread(id) {
   S.view = 'chat';
   S.threadId = id;
@@ -606,7 +608,7 @@ async function openThread(id) {
 const VERBS = { Write: 'Created', Edit: 'Edited', MultiEdit: 'Edited', Read: 'Read', Grep: 'Searched', Glob: 'Listed', WebSearch: 'Searched the web', WebFetch: 'Fetched', Task: 'Delegated', Agent: 'Delegated', TodoWrite: 'Updated plan', Plan: 'Updated plan', NotebookEdit: 'Edited notebook', LS: 'Listed',
   read_file: 'Read', view_file: 'Read', write_file: 'Created', write_to_file: 'Created', replace: 'Edited', replace_file_content: 'Edited', edit_file: 'Edited', list_directory: 'Listed', list_dir: 'Listed', glob: 'Listed', search_file_content: 'Searched', grep_search: 'Searched', codebase_search: 'Searched', find_by_name: 'Searched', web_fetch: 'Fetched', read_url_content: 'Fetched', google_web_search: 'Searched the web', search_web: 'Searched the web' };
 
-const VERB_ICON = { Ran: 'terminal', Created: 'note', Edited: 'edit', 'Edited notebook': 'edit', Read: 'book', Searched: 'search', 'Searched the web': 'globe', Fetched: 'globe', Listed: 'folder', Delegated: 'team', 'Updated plan': 'check', Thought: 'sparkle' };
+const VERB_ICON = { Ran: 'terminal', Created: 'note', Edited: 'edit', 'Edited notebook': 'edit', Read: 'book', Searched: 'search', 'Searched the web': 'globe', Fetched: 'globe', Listed: 'folder', Delegated: 'team', 'Updated plan': 'check', Thought: 'note' };
 function stepHtml(s, live) {
   const running = live && s.output == null;
   const verb = s.type === 'command' ? 'Ran' : VERBS[s.name] || s.name;
@@ -614,6 +616,26 @@ function stepHtml(s, live) {
   const st = running ? '<span class="st"><span class="mini-spin"></span></span>' : s.isError ? '<span class="st bad-t">failed</span>' : `<span class="st ok-t">${icon('check', 12)}</span>`;
   return `<details class="step ${s.isError ? 'err' : ''} ${running ? 'live' : ''}" ${setting('steps') === 'verbose' && !running ? 'open' : ''}><summary><span class="s-ic">${icon(VERB_ICON[verb] || 'code', 13)}</span><span class="verb">${esc(verb)}</span><span class="obj">${esc(obj)}</span>${st}<span class="chev">${icon('right', 12)}</span></summary>
     ${running ? '' : `<pre>${esc(s.output || 'No output')}</pre>`}</details>`;
+}
+
+// Steps of one answer in a single card: a count on top, the last few rows, the rest folded.
+function stepsCard(m, running) {
+  const st = m.steps || [];
+  if (!st.length) return '';
+  const files = new Set();
+  let cmds = 0;
+  for (const s of st) {
+    if (s.type === 'command') cmds++;
+    else if (/^(Created|Edited)/.test(VERBS[s.name] || '')) files.add(s.detail || s.name);
+  }
+  const head = [files.size ? `${files.size} file${files.size > 1 ? 's' : ''}` : '', cmds ? `${cmds} command${cmds > 1 ? 's' : ''}` : '']
+    .filter(Boolean).join(' · ') || `${st.length} step${st.length > 1 ? 's' : ''}`;
+  const keep = 4;
+  const hidden = st.length > keep + 1 ? st.slice(0, st.length - keep) : [];
+  const shown = hidden.length ? st.slice(-keep) : st;
+  return `<div class="steps card-steps"><div class="stp-head">${icon('terminal', 13)}<b>${head}</b>${running ? '<span class="mini-spin"></span>' : ''}</div>
+    ${hidden.length ? `<details class="stp-fold"><summary>${icon('right', 12)}Show ${hidden.length} earlier step${hidden.length > 1 ? 's' : ''}</summary>${hidden.map((s) => stepHtml(s, false)).join('')}</details>` : ''}
+    ${shown.map((s) => stepHtml(s, running)).join('')}</div>`;
 }
 
 const KIND = { DECISION: 'Decision', TASK: 'Task', DONE: 'Completed', NOTE: 'Note', FACT: 'Fact', PAGE: 'Page' };
@@ -671,34 +693,13 @@ function teamHtml(m) {
         <span class="tt">${t.fix ? '<span class="tk-b fix">Fix</span>' : t.check ? '<span class="tk-b chk">Check</span>' : ''}${esc(t.title)}${t.after && t.after.length ? `<span class="after">after #${t.after.map(esc).join(', #')}</span>` : ''}${t.rerouted ? `<span class="after">taken over from ${esc(t.rerouted)}</span>` : ''}</span>
         <span class="tw">${avatar(a, 'xs')}${esc(t.agentName)}</span><span class="te">${el}</span></div>`;
     }).join('');
-  // Orchestration lanes: the lead on the left hands work to each member on the right.
-  const leadBusy = m.status === 'planning' || m.status === 'reviewing';
-  const lanes = (m.members || []).filter((x) => x.id !== m.leadId || tasks.some((t) => t.agentId === x.id)).map((x, i) => {
-    const mine = tasks.filter((t) => t.agentId === x.id);
-    const now = mine.find((t) => t.status === 'running');
-    const done = mine.filter((t) => t.status === 'done').length;
-    const failed = mine.some((t) => t.status === 'error');
-    const st = now ? 'working' : !mine.length ? (m.status === 'planning' ? 'waiting' : 'idle') : done === mine.length ? 'done' : failed ? 'error' : live ? 'queued' : 'idle';
-    const next = mine.find((t) => t.status === 'pending');
-    const line = now ? now.title : !mine.length ? (m.status === 'planning' ? 'Waiting for the plan' : 'No task') : next && live ? `Up next: ${next.title}` : `${done} of ${mine.length} done`;
-    return `<div class="lane ${st}" style="--i:${i};--ac:${x.color || colorOf(x.id)}"><span class="ln-wire"><i></i></span>
-      <span class="ln-av">${avatar(x, 'sm')}<i class="ln-ring"></i></span><span class="ln-t"><b>${esc(x.name)}</b><small class="${now ? 'shimmer' : ''}">${esc(line)}</small></span>
-      ${mine.length ? `<span class="ln-n">${mine.map((t) => `<i class="${t.status}"></i>`).join('')}</span>` : ''}</div>`;
-  }).join('');
-  const lead = (m.members || []).find((x) => x.id === m.leadId) || { name: m.leadName };
-  const flow = `<div class="tc-flow ${live ? 'live' : ''}">
-      <div class="tf-lead ${leadBusy ? 'busy' : ''}" style="--ac:${lead.color || colorOf(m.leadId)}"><span class="ln-av">${avatar(lead, 'md')}<i class="ln-ring"></i><span class="crown">${icon('crown', 11)}</span></span>
-        <span class="ln-t"><b>${esc(m.leadName)}</b><small class="${leadBusy ? 'shimmer' : ''}">${m.status === 'planning' ? 'Planning' : m.status === 'reviewing' ? (m.round ? `Checking fix round ${m.round}` : 'Checking the work') : live ? 'Orchestrating' : 'Lead'}</small></span></div>
-      <div class="tf-bus"><i></i></div>
-      <div class="tf-lanes">${lanes}</div></div>`;
-  const evs = (m.events || []).slice(-3);
+  const evs = (m.events || []).slice(-2);
   return `<div class="team-card ${m.status}" data-mid="${m.id}">
     <div class="tc-head"><span class="tc-orb">${icon('team', 16)}</span><div class="tc-tt"><div class="t">Team run${m.round ? ` <span class="tk-b fix">${m.round} fix round${m.round > 1 ? 's' : ''}</span>` : ''}</div>
       <div class="s">${live ? '<span class="shimmer">' : '<span>'}${esc(sub)}</span>${live ? ` · <span data-since="${m.t}">${ago(m.t)}</span>` : m.ended ? ` · ${dur(m.ended - m.t)}` : ''}</div></div></div>
     <div class="tc-bar ${live ? 'live' : ''}"><span style="width:${pct}%"></span></div>
-    ${flow}
     <div class="tc-tasks">${rows}</div>
-    ${evs.length ? `<div class="tc-evs">${evs.map((e) => `<div class="ev">${icon('sparkle', 11)}<span>${esc(e.text)}</span></div>`).join('')}</div>` : ''}
+    ${evs.length ? `<div class="tc-evs">${evs.map((e) => `<div class="ev"><span>${esc(e.text)}</span></div>`).join('')}</div>` : ''}
     ${m.error ? `<div class="tc-err">${icon('alert', 14)}${esc(m.error)}</div>` : ''}
     ${m.note && !live ? `<div class="tc-foot"><button class="btn sm ghost" data-note="${esc(m.note)}">${icon('note', 14)}Open team note</button></div>` : ''}
   </div>`;
@@ -719,8 +720,8 @@ function msgHtml(m) {
     ${m.handover ? `<div class="handover">Handed over from ${esc(m.handover)}</div>` : ''}
     ${teamTag(m)}
     <div class="a-head"><span class="a-av">${avatar(m, 'sm')}</span><span class="n">${esc(m.agentName)}</span><span class="m">${esc(provLabel(m.provider))}${m.model ? ' · ' + esc(m.model) : ''}</span><span class="a-time">${m.t ? clock(m.t) : ''}</span></div>
-    ${m.thinking ? `<div class="steps think"><details class="step"><summary><span class="s-ic">${icon('sparkle', 13)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span><span class="chev">${icon('right', 12)}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
-    ${m.steps.length ? `<div class="steps">${m.steps.map((s) => stepHtml(s, running)).join('')}</div>` : ''}
+    ${m.thinking ? `<div class="steps think"><details class="step"><summary><span class="s-ic">${icon('note', 13)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span><span class="chev">${icon('right', 12)}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
+    ${stepsCard(m, running)}
     ${bodyHtml(m)}
     ${filesHtml(m)}
     ${running ? `<div class="working-line"><span class="dots"><i></i><i></i><i></i></span><span class="shimmer">${m.text ? 'Writing' : m.note ? esc(m.note.charAt(0).toUpperCase() + m.note.slice(1)) : m.steps.length ? 'Working' : 'Reading the brain'}</span><span class="secs" data-since="${m.t}">${ago(m.t)}</span></div>` : ''}
@@ -912,7 +913,7 @@ const userName = () => (setting('userName') || (S.sys && S.sys.user) || 'there')
 function pillHtml(t) {
   if (isTeam(t)) return `<span class="mp-ic">${icon('team', 13)}</span>${teamBtnHtml(t)}`;
   const a = agentById(S.pick);
-  if (!a) return `<span class="mp-ic">${icon('sparkle', 13)}</span><span class="mp-n">Choose a model</span>${icon('down', 14)}`;
+  if (!a) return `<span class="mp-ic">${icon('cpu', 13)}</span><span class="mp-n">Choose a model</span>${icon('down', 14)}`;
   const c = cfgAgent(a.id) || {};
   const m = modelSel();
   const mid = m.model || c.model;
@@ -1277,9 +1278,22 @@ function renderChat() {
     main().onchange = (e) => { if (e.target.id === 'sProj') { S.st.project = e.target.value; loadStats(); } };
     loadStats();
   } else {
-    main().innerHTML = `<div class="chat-split"><div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
+    const cut = !S.allMsgs[t.id] && t.messages.length > MSG_WINDOW ? t.messages.length - MSG_WINDOW : 0;
+    const earlier = cut ? `<button class="earlier" data-earlier>${icon('up', 13)}Show ${cut} earlier message${cut > 1 ? 's' : ''}</button>` : '';
+    main().innerHTML = `<div class="chat-split"><div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${earlier}${t.messages.slice(cut).map(msgHtml).join('')}</div></div></div>
       <div class="composer-area"><div class="col"><div id="expoSlot">${expoHtml(t)}</div>${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
     main().onclick = (e) => {
+      if (e.target.closest('[data-earlier]')) {
+        const sc = $('#scroll');
+        const from = sc ? sc.scrollHeight - sc.scrollTop : 0;
+        S.allMsgs[t.id] = true;
+        S.keepScroll = true;
+        renderChat();
+        S.keepScroll = false;
+        const s2 = $('#scroll');
+        if (s2) s2.scrollTop = s2.scrollHeight - from;
+        return;
+      }
       const rn = e.target.closest('[data-run]');
       if (rn) { runSuggested(rn.dataset.run); return; }
       const cp = e.target.closest('[data-copy]');
@@ -1332,7 +1346,7 @@ function renderChat() {
   refreshUsageLine();
   drawPanel();
   hydrateMedia();
-  scrollBottom();
+  if (!S.keepScroll) scrollBottom();
 }
 
 async function copyText(text, btn) {
@@ -1360,7 +1374,7 @@ async function caps(id, ws) {
   S.caps[k] = { t: Date.now(), items: r.items || [] };
   return S.caps[k].items;
 }
-const SL_ICON = { skill: 'sparkle', command: 'slash', workflow: 'map', agent: 'accounts' };
+const SL_ICON = { skill: 'code', command: 'slash', workflow: 'map', agent: 'accounts' };
 async function updateSlash() {
   const d = $('#draft');
   const pop = $('#slashPop');
@@ -1726,7 +1740,7 @@ function gitMenu(btn) {
     ...(gh2 ? [
       { lead: icon('github'), html: 'Open on GitHub', sub: esc(gh2), run: () => call('shell:openExternal', `https://github.com/${gh2}/tree/${encodeURIComponent(g.branch)}`) },
       { lead: icon('external'), html: 'Open a pull request', sub: `${esc(g.branch)} → default branch`, run: () => call('shell:openExternal', `https://github.com/${gh2}/compare/${encodeURIComponent(g.branch)}?expand=1`) },
-      { lead: icon('sparkle'), html: 'Ask the agent to push and open a PR', run: () => { const d = $('#draft'); d.value = `Commit the current changes on a new branch if needed, push it to GitHub and open a pull request with gh. Give me the link.`; autoGrow(d); syncSend(); d.focus(); } },
+      { lead: icon('pr'), html: 'Ask the agent to push and open a PR', run: () => { const d = $('#draft'); d.value = `Commit the current changes on a new branch if needed, push it to GitHub and open a pull request with gh. Give me the link.`; autoGrow(d); syncSend(); d.focus(); } },
     ] : [{ html: 'No GitHub remote', sub: esc(g.remote || 'origin is not set'), info: true, run() {} }]),
     { lead: icon('refresh'), html: 'Refresh', run: refresh },
   ], { above: true });
@@ -2069,7 +2083,10 @@ function patchMsg(threadId, msg) {
   const before = $$('details.step', el).length;
   const prevSt = Object.fromEntries($$('.tc-task[data-tid]', el).map((x) => [x.dataset.tid, x.dataset.st]));
   const hadTasks = Object.keys(prevSt).length > 0;
-  const nel = morph(el, htmlNode(msgHtml(msg)));
+  const html = msgHtml(msg);
+  if (el._h === html) return;
+  const nel = morph(el, htmlNode(html));
+  nel._h = html;
   if (msg.role === 'team') {
     for (const x of $$('.tc-task[data-tid]', nel)) {
       if (!hadTasks || prevSt[x.dataset.tid] === x.dataset.st) continue;
@@ -2450,7 +2467,7 @@ function drawLogTab(b) {
 }
 
 // ---------- skills and tools ----------
-const ABIL_KIND = [['skill', 'Skills', 'sparkle'], ['command', 'Slash commands', 'slash'], ['workflow', 'Workflows', 'map'], ['agent', 'Subagents', 'accounts'], ['plugin', 'Plugins', 'plug'], ['mcp', 'MCP servers', 'plug'], ['memory', 'Memory files', 'book']];
+const ABIL_KIND = [['skill', 'Skills', 'code'], ['command', 'Slash commands', 'slash'], ['workflow', 'Workflows', 'map'], ['agent', 'Subagents', 'accounts'], ['plugin', 'Plugins', 'plug'], ['mcp', 'MCP servers', 'plug'], ['memory', 'Memory files', 'book']];
 async function showAbilities(id) {
   const a = cfgAgent(id);
   if (!a) return;
@@ -2511,7 +2528,7 @@ function renderAccounts() {
         <td>${statusHtml(a.state)}</td>
         <td><div class="row-actions">
           <button class="btn sm ghost" data-check="${a.id}">Test</button>
-          ${a.provider !== 'custom' && !isWeb(a) ? `<button class="btn sm ghost" data-abil="${a.id}" title="Skills, commands, MCP servers">${icon('sparkle', 13)}Skills</button>` : ''}
+          ${a.provider !== 'custom' && !isWeb(a) ? `<button class="btn sm ghost" data-abil="${a.id}" title="Skills, commands, MCP servers">${icon('code', 13)}Skills</button>` : ''}
           ${isWeb(a) ? `<button class="btn sm" data-websign="${a.id}">${icon('login', 14)}Sign in</button>` : a.provider !== 'custom' ? `<button class="btn sm" data-login="${a.id}">${icon('login', 14)}Sign in</button>` : ''}
           <button class="icon-btn" data-edit="${a.id}" title="Edit">${icon('edit', 14)}</button>
           <button class="icon-btn" data-del="${a.id}" title="Remove">${icon('trash', 14)}</button></div></td></tr>`;
@@ -2874,7 +2891,7 @@ function colabLoginsMenu(anchor) {
   openMenu(anchor, [
     { label: 'Pick an account. Its Colab secret name is under it.' },
     ...list.map(({ a, secret }) => ({
-      lead: icon(a.provider === 'codex' ? 'copy' : a.provider === 'claude' ? 'terminal' : 'sparkle'),
+      lead: icon(a.provider === 'codex' ? 'copy' : a.provider === 'claude' ? 'terminal' : 'globe'),
       html: esc(a.name) + (a.accountLabel ? ` <span class="muted">${esc(a.accountLabel)}</span>` : ''),
       sub: a.provider === 'codex' ? `Copy login as ${secret}` : a.provider === 'claude' ? `Get a token as ${secret}` : `Google AI Studio key as ${secret}`,
       info: a.provider !== 'codex' && a.provider !== 'claude',
@@ -3102,12 +3119,22 @@ hive.on('push:agents', (agents) => {
   if (S.view === 'chat') refreshComposer();
   if (S.view === 'accounts' && !$('#modalBack').classList.contains('show')) renderAccounts();
 });
+// Messages can update many times a second while an account works. Paint each one at most
+// once per frame, with its latest state, so long replies stay smooth.
+const msgQ = new Map();
+let msgRaf = 0;
+function flushMsgs() {
+  msgRaf = 0;
+  const list = [...msgQ.values()];
+  msgQ.clear();
+  for (const { threadId, msg } of list) patchMsg(threadId, msg);
+}
 hive.on('push:msg', ({ threadId, msg }) => {
   const was = lastStatus[msg.id];
   maybeNotify(threadId, msg);
-  patchMsg(threadId, msg);
+  msgQ.set(msg.id, { threadId, msg });
+  if (!msgRaf) msgRaf = requestAnimationFrame(flushMsgs);
   if (was === 'running' && msg.status === 'done' && threadId === S.threadId) {
-    Prism.heart('iris');
     const ws = S.thread && S.thread.workspace;
     if (ws) { S.git[ws] = null; fetchGit(ws); }
   }
@@ -3127,7 +3154,7 @@ function appendNewMsgs(old, t) {
   const box = $('.chat .msgs');
   if (!old || !box || !old.messages.length || t.messages.length < old.messages.length) return false;
   if (old.messages.some((m, i) => t.messages[i].id !== m.id)) return false;
-  if (!old.messages.every((m) => box.querySelector(`[data-mid="${m.id}"]`))) return false;
+  if (!box.querySelector(`[data-mid="${old.messages[old.messages.length - 1].id}"]`)) return false;
   const sc = $('#scroll');
   const near = sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
   for (const m of t.messages.slice(old.messages.length)) {
@@ -3138,7 +3165,9 @@ function appendNewMsgs(old, t) {
   }
   for (const m of t.messages.slice(0, old.messages.length)) {
     const el = box.querySelector(`[data-mid="${m.id}"]`);
-    if (el && JSON.stringify(m) !== JSON.stringify(old.messages.find((x) => x.id === m.id))) morph(el, htmlNode(msgHtml(m)));
+    if (!el) continue;
+    const h = msgHtml(m);
+    if (el._h !== h) { morph(el, htmlNode(h)); el._h = h; }
   }
   const ct = $('#ctitle');
   if (ct && ct.textContent !== t.title) ct.textContent = t.title;
@@ -3146,9 +3175,14 @@ function appendNewMsgs(old, t) {
   if (near) scrollBottom();
   return true;
 }
+let openSig = '';
 hive.on('push:threads', (threads) => {
   S.threads = threads;
   renderSide();
+  const me = S.view === 'chat' && S.threadId && threads.find((x) => x.id === S.threadId);
+  const sig = me ? `${me.id}|${me.n}|${me.title}` : '';
+  if (me && me.n != null && sig === openSig) return;
+  openSig = sig;
   if (S.view === 'chat' && S.threadId) {
     call('thread:get', S.threadId).then((t) => {
       if (!t || S.threadId !== t.id) return;
@@ -3232,58 +3266,5 @@ window.addEventListener('resize', moveNavInd);
   setTimeout(() => th.classList.remove('intro'), 1400);
 })();
 
-// ---------- motion layer: ripples, card spotlight, number roll ----------
-(() => {
-  const motionOff = () => REDUCED || document.documentElement.dataset.motion === 'off';
-  const RIP = '.btn, .chip, .nav-item, .new-chat, .mpill, .menu-item, .seg button, .mode-seg button, .gh-tab, .theme-card, .c-plus';
-  document.addEventListener('pointerdown', (e) => {
-    if (motionOff() || e.button) return;
-    const el = e.target.closest(RIP);
-    if (!el || el.disabled) return;
-    const r = el.getBoundingClientRect();
-    const size = Math.max(r.width, r.height) * 2.2;
-    const s = document.createElement('span');
-    s.className = 'rip';
-    s.style.cssText = `width:${size}px;height:${size}px;left:${e.clientX - r.left}px;top:${e.clientY - r.top}px`;
-    if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
-    el.classList.add('rip-host');
-    el.appendChild(s);
-    setTimeout(() => s.remove(), 650);
-  }, { passive: true });
-  const SPOT = '.card, .stat, .set-card, .team-card, .gh-card';
-  let last = null;
-  document.addEventListener('pointermove', (e) => {
-    if (motionOff()) return;
-    const el = e.target.closest && e.target.closest(SPOT);
-    if (last && last !== el) last.classList.remove('spot');
-    last = el;
-    if (!el) return;
-    el.classList.add('spot');
-    const r = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${e.clientX - r.left}px`);
-    el.style.setProperty('--my', `${e.clientY - r.top}px`);
-  }, { passive: true });
-  // Overview numbers count up when they first show.
-  const roll = (el) => {
-    if (el._rolled || motionOff()) return;
-    el._rolled = true;
-    const to = +el.dataset.count;
-    if (!Number.isFinite(to) || to <= 0) return;
-    const fmt = el.dataset.fmt === 'tok' ? fmtTok : el.dataset.fmt === 'pct' ? (x) => `${Math.round(x)}%` : (x) => String(Math.round(x));
-    const t0 = performance.now();
-    const dur = 900;
-    el.classList.add('rolling');
-    const step = (t) => {
-      const k = Math.min(1, (t - t0) / dur);
-      el.textContent = fmt(to * (1 - Math.pow(1 - k, 3)));
-      if (k < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  };
-  new MutationObserver(() => { for (const el of document.querySelectorAll('[data-count]')) roll(el); }).observe(document.getElementById('main'), { childList: true, subtree: true });
-  // Sent: the arrow lifts off.
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('#sendBtn');
-    if (b && !motionOff()) { b.classList.remove('fly'); void b.offsetWidth; b.classList.add('fly'); }
-  }, true);
-})();
+// Motion stays in CSS: short fades and presses, nothing that follows the pointer.
+

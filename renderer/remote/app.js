@@ -9,6 +9,7 @@
     agents: [], threads: [], thread: null, view: 'home', mode: 'solo', pick: localStorage.getItem('pick') || '',
     team: JSON.parse(localStorage.getItem('team') || 'null'), host: '', online: false, sending: false,
     hostOnline: undefined, cache: null, queued: 0, pendingList: JSON.parse(localStorage.getItem('pending') || '[]'),
+    q: '', pics: [], wasRunning: {},
   };
   const esc = window.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const logo = (p, size = 'sm') => (window.Logos ? window.Logos.tile(p, size) : '');
@@ -24,6 +25,8 @@
     gear: '<g transform="scale(.6667)" stroke-width="2.25"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>',
     home: '<path d="M2.5 7.2 8 2.5l5.5 4.7v6.3h-3.7V10H6.2v3.5H2.5z"/>', more: '<circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/>',
     right: '<path d="m6 3.5 4.5 4.5L6 12.5"/>', refresh: '<path d="M13 4.5v3h-3"/><path d="M12.6 7.5A5 5 0 1 0 11.4 11.6"/>', unlink: '<path d="M6.5 9.5 9.5 6.5M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/>',
+    search: '<circle cx="7" cy="7" r="4.3"/><path d="m10.3 10.3 3.2 3.2"/>',
+    image: '<rect x="2" y="2.8" width="12" height="10.4" rx="2"/><circle cx="5.8" cy="6.4" r="1.2"/><path d="m2.5 12 3.6-3.4 2.6 2.4 2-1.8 2.8 2.6"/>',
     spark: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4 4l1.8 1.8M10.2 10.2 12 12M12 4l-1.8 1.8M5.8 10.2 4 12"/>',
   };
   const icon = (n, s = 16) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${I[n] || ''}</svg>`;
@@ -260,7 +263,7 @@
       if (S.view === 'home') render();
       else if (S.view === 'chat' && S.thread && S.thread.id) api(`thread/${S.thread.id}`).then((t) => { S.thread = t; renderChat(); }).catch(() => composerState());
       else composerState();
-    } else if (ev === 'threads') { S.threads = data; if (S.view === 'home') renderList(); }
+    } else if (ev === 'threads') { noteDone(data); S.threads = data; if (S.view === 'home') renderList(); }
     else if (ev === 'agents') { S.agents = data; renderAgents(); }
     else if (ev === 'expo') {
       if (!S.thread || S.thread.id !== data.threadId) return;
@@ -268,14 +271,48 @@
       paintExpo();
     }
     else if (ev === 'msg') {
-      const { threadId, msg } = data;
-      if (!S.thread || S.thread.id !== threadId) return;
+      msgQ.set(data.msg.id, data);
+      if (!msgRaf) msgRaf = requestAnimationFrame(flushMsgs);
+    }
+  }
+  const msgQ = new Map();
+  let msgRaf = 0;
+  function flushMsgs() {
+    msgRaf = 0;
+    const list = [...msgQ.values()];
+    msgQ.clear();
+    let any = false;
+    for (const { threadId, msg } of list) {
+      if (!S.thread || S.thread.id !== threadId) continue;
       const i = S.thread.messages.findIndex((m) => m.id === msg.id);
       if (i >= 0) S.thread.messages[i] = msg; else S.thread.messages.push(msg);
       paintMsg(msg, i < 0);
-      composerState();
+      any = true;
+    }
+    if (any) composerState();
+  }
+
+  // A short note when a chat finishes while you are somewhere else. Tap it to open the chat.
+  function noteDone(threads) {
+    const was = S.wasRunning;
+    S.wasRunning = {};
+    for (const t of threads) {
+      if (t.running) S.wasRunning[t.id] = true;
+      else if (was[t.id] && !(S.view === 'chat' && S.thread && S.thread.id === t.id)) notice(`${plainTitle(t.title)} is done`, () => openChat(t.id));
     }
   }
+  function notice(text, onTap) {
+    for (const old of $$('.notice')) old.remove();
+    const el = document.createElement('button');
+    el.className = 'notice';
+    el.innerHTML = `${icon('check', 15)}<span>${esc(text)}</span><b>Open</b>`;
+    el.onclick = () => { el.remove(); onTap(); };
+    document.body.appendChild(el);
+    vib([10, 60, 10]);
+    setTimeout(() => el.classList.add('out'), 5200);
+    setTimeout(() => el.remove(), 5600);
+  }
+
   let es;
   function connect() {
     if (RELAY) { relay.open().catch(() => {}); return; }
@@ -341,7 +378,8 @@
     const h = new Date().getHours();
     const greet = h >= 5 && h < 12 ? 'Good morning' : h >= 12 && h < 18 ? 'Good afternoon' : 'Good evening';
     const team = S.tab === 'team';
-    app.innerHTML = `<div class="home" id="home">
+    const again = !!$('.home', app);
+    app.innerHTML = `<div class="home ${again ? 'still' : ''}" id="home">
       <header class="hero">
         <div class="hero-top"><span class="brand"><img src="/icon.svg" alt="">Hivemind</span>
           <span class="hero-r"><span data-status>${statusHtml()}</span><button class="ib" id="gearBtn" aria-label="Settings">${icon('gear', 22)}</button></span></div>
@@ -351,6 +389,7 @@
       ${team ? '' : '<div class="sec-h"><span>Agents</span></div><section class="agents" id="agents"></section>'}
       <section id="pending"></section>
       <div class="sec-h"><span>${team ? 'Team chats' : 'Recent chats'}</span><span class="count" id="listCount"></span></div>
+      <label class="search">${icon('search', 16)}<input id="q" type="search" placeholder="Search chats" autocomplete="off" value="${esc(S.q)}"></label>
       <section class="list" id="list"></section>
       <nav class="dock"><div class="tabs">
           <button data-tab="home" class="${team ? '' : 'on'}" aria-label="All chats">${icon('home', 20)}</button>
@@ -359,6 +398,7 @@
     </div>`;
     $('#newBtn').onclick = () => { vib(); if (team && S.agents.length >= 2) S.mode = 'team'; openChat(null); };
     $('#gearBtn').onclick = () => { vib(); settingsSheet(); };
+    $('#q').oninput = (e) => { S.q = e.target.value; renderList(); };
     $$('[data-tab]').forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; vib(); S.tab = b.dataset.tab; render(); }));
     renderAgents();
     renderPending();
@@ -439,7 +479,9 @@
     const el = $('#list');
     if (!el) return;
     const team = S.tab === 'team';
-    const list = team ? S.threads.filter((t) => t.team) : S.threads;
+    const q = S.q.trim().toLowerCase();
+    const all = team ? S.threads.filter((t) => t.team) : S.threads;
+    const list = q ? all.filter((t) => plainTitle(t.title).toLowerCase().includes(q) || ((agent(t.agentId) || {}).name || '').toLowerCase().includes(q)) : all;
     const cnt = $('#listCount');
     if (cnt) cnt.textContent = list.length || '';
     el.innerHTML = list.map((t) => {
@@ -450,7 +492,8 @@
         <span class="th-ic">${t.team ? icon('team', 18) : a ? logo(a.provider, 'sm') : icon('chat', 17)}</span>
         <span class="th-t"><b>${esc(plainTitle(t.title))}</b><small>${t.running && !offline() ? 'Working…' : esc(sub)}</small></span>
         <span class="th-ago">${ago(t.updated)}</span>${icon('right', 14)}</button>`;
-    }).join('') || `<div class="empty-card"><b>${team ? 'No team chats yet' : 'No chats yet'}</b><small>Tap New chat to start one.</small></div>`;
+    }).join('') || (q ? `<div class="empty-card"><b>No chats match "${esc(S.q.trim())}"</b><small>Try another word.</small></div>`
+      : `<div class="empty-card"><b>${team ? 'No team chats yet' : 'No chats yet'}</b><small>Tap New chat to start one.</small></div>`);
     $$('.th', el).forEach((b) => (b.onclick = () => { vib(); openChat(b.dataset.id); }));
   }
 
@@ -539,14 +582,16 @@
   function renderChat() {
     const t = S.thread;
     const a = agent(S.pick);
-    app.innerHTML = `<div class="chat">
+    const again = !!$('.chat', app);
+    app.innerHTML = `<div class="chat ${again ? 'still' : ''}">
       <header class="top chat-top"><button class="ib round" id="backBtn" aria-label="Back">${icon('back', 20)}</button>
         <div class="ct"><b>${esc(t.title ? plainTitle(t.title) : 'New chat')}</b><small id="ctSub"></small></div><button class="ib round" id="menuBtn" aria-label="More">${icon('more', 20)}</button></header>
       <main class="msgs" id="msgs">${t.loading ? '<div class="skel"></div><div class="skel s2"></div><div class="skel s3"></div>' : ''}</main>
       <footer class="composer" id="composer">
         <div id="expoSlot"></div>
-        <div class="box"><textarea id="input" rows="1" placeholder="Message…"></textarea>
-          <div class="box-row"><div class="who" id="who"></div><button class="sendb" id="sendBtn" aria-label="Send">${icon('send', 18)}</button></div></div>
+        <div class="box"><div class="pics" id="pics"></div><textarea id="input" rows="1" placeholder="Message…"></textarea>
+          <div class="box-row"><button class="picb" id="picBtn" aria-label="Add photos">${icon('image', 18)}</button><input type="file" id="picIn" accept="image/*" multiple hidden>
+            <div class="who" id="who"></div><button class="sendb" id="sendBtn" aria-label="Send">${icon('send', 18)}</button></div></div>
       </footer></div>`;
     $('#backBtn').onclick = back;
     $('#menuBtn').onclick = () => { vib(); chatMenu(); };
@@ -583,7 +628,45 @@
     input.oninput = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; };
     input.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); send(); } };
     $('#sendBtn').onclick = () => (busy() ? stop() : send());
+    $('#picBtn').onclick = () => {
+      if (offline()) return toast('Photos go when your computer or Colab is on.', true);
+      if (S.pics.length >= 4) return toast('Up to 4 photos per message.', true);
+      vib(); $('#picIn').click();
+    };
+    $('#picIn').onchange = async (e) => {
+      const files = [...e.target.files].slice(0, 4 - S.pics.length);
+      e.target.value = '';
+      for (const f of files) { try { S.pics.push(await shrink(f)); } catch { toast('That photo could not be read.', true); } }
+      paintPics();
+    };
+    $('#pics').onclick = (e) => { const x = e.target.closest('[data-rm]'); if (x) { S.pics.splice(+x.dataset.rm, 1); paintPics(); } };
+    paintPics();
     composerState();
+  }
+
+  // Photos are made smaller on the phone (longest side 1600 px) so they send quickly.
+  function shrink(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * k);
+        c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+      img.src = url;
+    });
+  }
+  function paintPics() {
+    const el = $('#pics');
+    if (!el) return;
+    el.innerHTML = S.pics.map((p, i) => `<span class="pic"><img src="${p}" alt=""><button data-rm="${i}" aria-label="Remove">${icon('x', 12)}</button></span>`).join('');
+    el.hidden = !S.pics.length;
   }
 
   // Messages left on the relay for this chat, shown until the computer takes them.
@@ -724,17 +807,21 @@
 
   async function send() {
     const input = $('#input');
-    const text = input.value.trim();
+    const text = input.value.trim() || (S.pics.length ? 'Look at the attached photo.' : '');
     if (!text || S.sending) return;
+    if (S.pics.length && offline()) return toast('Photos go when your computer or Colab is on.', true);
     vib(12);
     S.sending = true;
     const team = S.mode === 'team';
     const sel = teamSel();
     const body = team ? { threadId: S.thread.id, text, mode: 'team', agentIds: sel.ids, leadId: sel.lead } : { threadId: S.thread.id, text, mode: 'solo', agentId: S.pick };
+    if (S.pics.length) body.images = S.pics.slice();
     try {
       const r = await api('send', body);
       input.value = '';
       input.style.height = 'auto';
+      S.pics = [];
+      paintPics();
       if (r && r.queued) {
         S.pendingList.push({ threadId: S.thread.id || null, title: S.thread.id ? S.thread.title : 'New chat', text, at: Date.now() });
         savePending();
@@ -808,7 +895,7 @@
   }
 
   function msgHtml(m) {
-    if (m.role === 'user') return `<div class="m u" data-id="${m.id}"><div class="bub">${esc(m.text || '')}</div>${m.toName ? `<small>To ${esc(m.toName)}</small>` : ''}</div>`;
+    if (m.role === 'user') return `<div class="m u" data-id="${m.id}"><div class="bub">${m.pics ? `<span class="bub-pics">${icon('image', 13)}${m.pics} photo${m.pics > 1 ? 's' : ''}</span>` : ''}${esc(m.text || '')}</div>${m.toName ? `<small>To ${esc(m.toName)}</small>` : ''}</div>`;
     if (m.role === 'team') return teamHtml(m);
     const a = agent(m.agentId);
     const run = m.status === 'running' && !offline();

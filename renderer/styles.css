@@ -2037,3 +2037,38 @@ td .who .n { white-space: nowrap; }
 [data-theme="prism"] .modal, [data-theme="prism"] .menu, [data-theme="prism"] .pal { border: 1px solid var(--line-2); }
 [data-theme="prism"] .set-nav button.on { background: var(--raised-2); box-shadow: none; }
 [data-theme="prism"] .set-nav button.on .i { color: var(--text); }
+
+/* ---- Cleaner chat: one steps card, quiet motion ---- */
+.card-steps .stp-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.card-steps .stp-head b { color: var(--text); font-weight: 600; }
+.card-steps .stp-head .mini-spin { margin-left: auto; }
+.card-steps details.step:first-of-type, .card-steps .stp-head + details.step { border-top: 0; }
+.stp-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; color: var(--faint); border-bottom: 1px solid var(--line); }
+.stp-fold > summary::-webkit-details-marker { display: none; }
+.stp-fold > summary:hover { color: var(--text); background: var(--hover); }
+.stp-fold > summary .i { transition: transform .18s ease; }
+.stp-fold[open] > summary .i { transform: rotate(90deg); }
+.stp-fold details.step:last-child { border-bottom: 1px solid var(--line); }
+.earlier { display: flex; align-items: center; gap: 6px; margin: 0 auto 18px; height: 30px; padding: 0 14px; border-radius: 99px; border: 1px solid var(--line-2); color: var(--muted); font-size: 12.5px; background: var(--raised); transition: color .12s, background-color .12s; }
+.earlier:hover { color: var(--text); background: var(--raised-2); }
+[data-theme="prism"] .steps { background: var(--raised); backdrop-filter: none; box-shadow: none; border-color: var(--line); }
+
+/* Quick, quiet motion: things fade in fast and settle; nothing glows, blurs or follows the pointer. */
+@keyframes calmIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes calmPop { from { opacity: 0; transform: scale(.98); } to { opacity: 1; transform: none; } }
+[data-theme="prism"] .msgs > .pop-in, [data-theme="prism"] .msgs > .u-wrap.pop-in, [data-theme="prism"] .pop-in { animation: calmIn .18s cubic-bezier(.2, .7, .2, 1) both; }
+[data-theme="prism"] .menu.show, [data-theme="prism"] .modal-back.show .modal, [data-theme="prism"] .pal-back.show .pal { animation: calmPop .14s cubic-bezier(.2, .7, .2, 1) both; }
+[data-theme="prism"] .rip, [data-theme="prism"] .aurora, [data-theme="prism"] .rc-scan, [data-theme="prism"] .c-edge, [data-theme="prism"] .composer::after { display: none !important; }
+[data-theme="prism"] .a-msg.running::before, [data-theme="prism"] .a-msg.running .a-av::after { animation: none; display: none; }
+[data-theme="prism"] .threads.intro .thread { animation: none; }
+[data-theme="prism"] .body.streaming > :last-child { animation: none; }
+[data-theme="prism"] .send.fly .i { animation: none; }
+[data-theme="prism"] .side::before, [data-theme="prism"] .side::after { animation: none; }
+[data-theme="prism"] .shimmer { background: none; -webkit-text-fill-color: currentColor; color: var(--muted); animation: calmPulse 1.6s ease-in-out infinite; }
+@keyframes calmPulse { 50% { opacity: .55; } }
+[data-theme="prism"] .tc-bar.live span, [data-theme="prism"] .tc-bar span { background: var(--text); box-shadow: none; }
+[data-theme="prism"] .tc-flow { display: none; }
+[data-theme="prism"] .btn, [data-theme="prism"] .icon-btn, [data-theme="prism"] .nav-item, [data-theme="prism"] .thread, [data-theme="prism"] .new-chat, [data-theme="prism"] .send { transition: background-color .12s ease, color .12s ease, border-color .12s ease, transform .1s ease; }
+[data-theme="prism"] .btn:active:not(:disabled), [data-theme="prism"] .icon-btn:active, [data-theme="prism"] .new-chat:active, [data-theme="prism"] .send:active { transform: scale(.96); }
+[data-theme="prism"] .main > .enter, [data-theme="prism"] .main > *:first-child.enter { animation: calmIn .16s ease both; }
+[data-theme="prism"] .spot::before, [data-theme="prism"] .spot::after { display: none; }

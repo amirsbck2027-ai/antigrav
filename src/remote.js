@@ -41,7 +41,7 @@ const FILES = {
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const COOKIE = 'hv_key';
-const MAX_BODY = 64 * 1024;
+const MAX_BODY = 9 * 1024 * 1024; // room for a few photos from the phone
 
 const newKey = () => crypto.randomBytes(24).toString('base64url');
 
@@ -74,6 +74,7 @@ function slimMsg(m) {
     team: m.team ? { phase: m.team.phase, taskId: m.team.taskId, taskTitle: m.team.taskTitle } : null,
     steps: (m.steps || []).slice(-5).map((s) => ({ kind: s.type, label: clip(s.type === 'command' ? s.command : [s.name, s.detail].filter(Boolean).join(' '), 90), done: s.output != null, err: !!s.isError })),
     thinking: m.status === 'running' ? clip(m.thinking, 300) : '',
+    pics: m.role === 'user' ? (m.attachments || []).filter((f) => /phone-photo-/.test(f)).length : 0,
   };
 }
 
@@ -106,8 +107,9 @@ class Remote {
   // kind 'cloud': this is Hivemind in Colab standing in while the computer is off.
   // onSnapshot(snap) sees the relay's last snapshot when the relay hands it over; onYield() runs when
   // the computer comes back and the cloud copy must step aside.
-  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield, runCommand }) {
+  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield, runCommand, photoDir }) {
     this.hub = hub;
+    this.photoDir = photoDir || path.join(os.homedir(), '.hivemind', 'phone-photos');
     this.runCommand = runCommand || null; // (thread, command) -> starts it in a terminal of that chat
     this.kind = kind === 'cloud' ? 'cloud' : 'pc';
     this.onSnapshot = onSnapshot || (() => {});
@@ -518,6 +520,23 @@ class Remote {
     }
   }
 
+  // Photos sent from the phone: up to 4 JPEG/PNG/WebP pictures, 4 MB each, saved as files the AI can open.
+  savePhotos(list) {
+    if (!Array.isArray(list) || !list.length) return [];
+    const out = [];
+    fs.mkdirSync(this.photoDir, { recursive: true });
+    for (const [i, d] of list.slice(0, 4).entries()) {
+      const m = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(d || ''));
+      if (!m) continue;
+      const buf = Buffer.from(m[2], 'base64');
+      if (!buf.length || buf.length > 4 * 1024 * 1024) continue;
+      const f = path.join(this.photoDir, `phone-photo-${Date.now()}-${i}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`);
+      fs.writeFileSync(f, buf);
+      out.push(f);
+    }
+    return out;
+  }
+
   action(p, b) {
     const hub = this.hub;
     if (p === '/api/send') {
@@ -528,11 +547,13 @@ class Remote {
         t = hub.newThread({ agentId: b.agentId });
         hub.emit('thread', t);
       }
+      const photos = this.savePhotos(b.images);
       if (b.mode === 'team') {
         const ids = Array.isArray(b.agentIds) ? b.agentIds.map(String) : [];
-        hub.team.start({ threadId: t.id, agentIds: ids, leadId: String(b.leadId || ''), text, picks: {} });
+        const withPics = photos.length ? `${text}\n\nPhotos from my phone:\n${photos.map((f) => `- ${f}`).join('\n')}` : text;
+        hub.team.start({ threadId: t.id, agentIds: ids, leadId: String(b.leadId || ''), text: withPics, picks: {} });
       } else {
-        hub.send({ threadId: t.id, agentId: String(b.agentId || t.agentId || ''), text, effort: typeof b.effort === 'string' ? b.effort : '' });
+        hub.send({ threadId: t.id, agentId: String(b.agentId || t.agentId || ''), text, attachments: photos, effort: typeof b.effort === 'string' ? b.effort : '' });
       }
       return { ok: true, threadId: t.id };
     }

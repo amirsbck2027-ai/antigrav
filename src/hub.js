@@ -180,6 +180,7 @@ class Hub extends EventEmitter {
       team: t.messages.some((m) => m.role === 'team'),
       running: t.messages.some((m) => m.status === 'running'),
       empty: !t.messages.length,
+      n: t.messages.length,
     }));
   }
 
