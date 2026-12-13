@@ -1988,3 +1988,52 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
   .gh-card { flex-wrap: wrap; }
 }
 td .who .n { white-space: nowrap; }
+
+/* ---- Plain black and white (matches the phone) ---- */
+[data-theme="prism"] {
+  --bg: #000000; --side: #000000; --raised: #121214; --raised-2: #1c1c1f; --hover: #141416;
+  --line: #222226; --line-2: #313136; --text: #f5f5f7; --muted: #98989f; --faint: #636368;
+  --code-bg: #0a0a0b; --term-bg: #000000; --ok: #30d158; --warn: #f5a524; --bad: #ff6961;
+  --shadow: 0 18px 50px rgba(0, 0, 0, .7); --edge: transparent; --glyph: #98989f; --effort: #d6d6da;
+}
+[data-theme="prism"][data-accent="mono"] { --accent: #ffffff; --accent-hi: #ffffff; --accent-ink: #000000; --accent-soft: rgba(255, 255, 255, .08); }
+[data-theme="prism"] .side { border-right: 1px solid var(--line); }
+[data-theme="prism"] .side-top .mark { filter: none; color: var(--text); }
+[data-theme="prism"] .mark svg path { animation: none; stroke-dasharray: none; }
+[data-theme="prism"] .wordmark { background: none; color: var(--text); -webkit-background-clip: border-box; background-clip: border-box; }
+[data-theme="prism"] .greet .mark, [data-theme="prism"] .welcome.team h1 .mark { color: var(--text); }
+[data-theme="prism"] .new-chat { background: var(--raised); border: 1px solid var(--line); box-shadow: none; border-radius: 99px; padding: 0 12px; }
+[data-theme="prism"] .new-chat:hover { background: var(--raised-2); }
+[data-theme="prism"] .new-chat .plus { background: #fff; color: #000; box-shadow: none; border-radius: 99px; }
+[data-theme="prism"] .btn { border-radius: 99px; box-shadow: none; }
+[data-theme="prism"] .btn.primary { background: #fff; border-color: #fff; color: #000; box-shadow: none; filter: none; }
+[data-theme="prism"] .btn.primary:hover { background: #e6e6e8; border-color: #e6e6e8; box-shadow: none; filter: none; }
+[data-theme="prism"] .btn.primary.danger { background: var(--bad); border-color: var(--bad); color: #000; }
+[data-theme="prism"] .send:not(.idle):not(.stop) { background: #fff; color: #000; box-shadow: none; }
+[data-theme="prism"] .send.idle { background: var(--raised-2); color: var(--faint); }
+[data-theme="prism"] .switch.on { background: #fff; }
+[data-theme="prism"] .switch.on i { background: #000; }
+[data-theme="prism"] .thread.on { background: var(--raised-2); box-shadow: none; }
+[data-theme="prism"] .thread.on::before { display: none; }
+[data-theme="prism"] .nav-item.on .i { color: var(--text); }
+[data-theme="prism"] .logo, [data-theme="prism"] .card-head .logo, [data-theme="prism"] .a-av .logo { background: var(--raised-2); border: 1px solid var(--line-2); box-shadow: none; border-radius: 99px; }
+[data-theme="prism"] .logo svg { filter: brightness(0) invert(1); }
+[data-theme="prism"] .logo.lg, [data-theme="prism"] .logo.xl, [data-theme="prism"] .logo.xs, [data-theme="prism"] .u-who .logo { border-radius: 99px; }
+[data-theme="prism"] .side { background: var(--side); }
+[data-theme="prism"] .nav-ind { background: var(--raised-2); box-shadow: none; }
+[data-theme="prism"] .nav-ind::before { display: none; }
+[data-theme="prism"] .page-head h1 { background: none; color: var(--text); -webkit-background-clip: border-box; background-clip: border-box; }
+[data-theme="prism"] .card.working { border-color: var(--line-2); box-shadow: none; }
+[data-theme="prism"] .card.working::before, [data-theme="prism"] .stat.live::after, [data-theme="prism"] .tc-bar.live::after { display: none; }
+[data-theme="prism"] .team-card::before { display: none; }
+[data-theme="prism"] .composer { border-radius: 18px; box-shadow: none; }
+[data-theme="prism"] .composer:focus-within, [data-theme="prism"] .composer.drop { border-color: var(--line-2); box-shadow: none; }
+[data-theme="prism"] input:focus, [data-theme="prism"] textarea:focus, [data-theme="prism"] select:focus { border-color: var(--line-2); box-shadow: none; }
+[data-theme="prism"] .orb::before { box-shadow: none; }
+[data-theme="prism"] .heat .l4 { box-shadow: none; }
+[data-theme="prism"] .theme-card.on { border-color: #fff; box-shadow: none; }
+[data-theme="prism"] .meter.plan .fill, [data-theme="prism"] .q-bar span { background: var(--text); }
+[data-theme="prism"] .card, [data-theme="prism"] .modal, [data-theme="prism"] .menu, [data-theme="prism"] .pal { box-shadow: none; }
+[data-theme="prism"] .modal, [data-theme="prism"] .menu, [data-theme="prism"] .pal { border: 1px solid var(--line-2); }
+[data-theme="prism"] .set-nav button.on { background: var(--raised-2); box-shadow: none; }
+[data-theme="prism"] .set-nav button.on .i { color: var(--text); }

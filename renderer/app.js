@@ -115,7 +115,7 @@ document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) 
 
 // ---------- theme ----------
 const THEMES = [
-  { id: 'prism', name: 'Black', desc: 'Plain black, blue accent', bg: '#070708', side: '#0b0b0d', accent: '#2f71e3' },
+  { id: 'prism', name: 'Black', desc: 'Plain black and white', bg: '#000000', side: '#000000', accent: '#ffffff' },
   { id: 'space', name: 'Antigravity', desc: 'Near black, cool blue', bg: '#0d0e11', side: '#090a0c', accent: '#8ab4f8' },
   { id: 'warm', name: 'Claude', desc: 'Warm grey, clay orange', bg: '#1f1e1c', side: '#181816', accent: '#d97757' },
 ];
@@ -2667,7 +2667,7 @@ function segCtl(key, opts, raw) {
   const v = setting(key);
   return `<div class="seg sm" data-set="${key}"><span class="seg-ind"></span>${opts.map(([val, label]) => `<button data-v='${JSON.stringify(val)}' class="${v === val ? 'on' : ''}">${raw ? label : esc(label)}</button>`).join('')}</div>`;
 }
-const ACCENTS = [['model', 'Follow model', 'conic-gradient(#e8774f, #8f7cf0, #2f71e3, #9bcf3c, #e8774f)'], ['cobalt', 'Cobalt', '#2f71e3'], ['iris', 'Iris', '#8f7cf0'], ['amber', 'Amber', '#f2a93b'], ['mono', 'Monochrome', '#d6d8dc']];
+const ACCENTS = [['mono', 'White', '#ffffff'], ['cobalt', 'Blue', '#2f71e3'], ['iris', 'Iris', '#8f7cf0'], ['amber', 'Amber', '#f2a93b'], ['model', 'Follow model', 'conic-gradient(#e8774f, #8f7cf0, #2f71e3, #9bcf3c, #e8774f)']];
 function toggleCtl(key) {
   return `<button class="switch ${setting(key) ? 'on' : ''}" data-tog="${key}" role="switch" aria-checked="${!!setting(key)}"><i></i></button>`;
 }
@@ -2986,7 +2986,7 @@ function applySettings() {
   const r = document.documentElement;
   r.dataset.density = st.density || 'comfortable';
   r.style.setProperty('--fs', (st.fontSize || 13.5) + 'px');
-  r.dataset.accent = st.accent || 'cobalt';
+  r.dataset.accent = st.accent || 'mono';
   r.dataset.radius = st.radius || 'balanced';
   r.dataset.horizon = st.horizon || 'balanced';
   r.dataset.contrast = st.contrast || 'default';

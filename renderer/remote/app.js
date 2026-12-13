@@ -21,6 +21,9 @@
     cloud: '<path d="M4.6 12.5h7a2.8 2.8 0 0 0 .3-5.6 4 4 0 0 0-7.7-.9A3.2 3.2 0 0 0 4.6 12.5z"/>',
     clock: '<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>', moon: '<path d="M13 9.6A5.5 5.5 0 0 1 6.4 3a5.5 5.5 0 1 0 6.6 6.6z"/>',
     term: '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="m4.8 6.5 1.8 1.5-1.8 1.5M8.5 10h2.8"/>', file: '<path d="M4 1.8h5l3 3v9.4H4z"/><path d="M9 1.8v3h3"/>',
+    gear: '<g transform="scale(.6667)" stroke-width="2.25"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></g>',
+    home: '<path d="M2.5 7.2 8 2.5l5.5 4.7v6.3h-3.7V10H6.2v3.5H2.5z"/>', more: '<circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/>',
+    right: '<path d="m6 3.5 4.5 4.5L6 12.5"/>', refresh: '<path d="M13 4.5v3h-3"/><path d="M12.6 7.5A5 5 0 1 0 11.4 11.6"/>', unlink: '<path d="M6.5 9.5 9.5 6.5M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/>',
     spark: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4 4l1.8 1.8M10.2 10.2 12 12M12 4l-1.8 1.8M5.8 10.2 4 12"/>',
   };
   const icon = (n, s = 16) => `<svg class="ic" width="${s}" height="${s}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${I[n] || ''}</svg>`;
@@ -285,14 +288,15 @@
 
   // Online / offline pill in the header.
   // On the home page the banner already says the computer is off, so the pill stays out of it.
-  function statusHtml(home) {
-    if (offline()) return home ? '' : '<span class="pill off"><i></i><span>Offline</span></span>';
-    if (S.online && S.cloud) return '<span class="pill on cloud"><i></i><span>Colab</span></span>';
+  // Connection pill in the header.
+  function statusHtml() {
+    if (offline()) return `<span class="pill off">${icon('moon', 13)}<span>Offline</span></span>`;
+    if (S.online && S.cloud) return `<span class="pill on cloud">${icon('cloud', 13)}<span>Colab</span></span>`;
     if (S.online) return '<span class="pill on"><i></i><span>Live</span></span>';
     return '<span class="pill wait"><i></i><span>Connecting</span></span>';
   }
   function paintStatus() {
-    for (const el of $$('[data-status]')) el.innerHTML = statusHtml(el.dataset.status === 'home');
+    for (const el of $$('[data-status]')) el.innerHTML = statusHtml();
     const b = $('#offBanner');
     if (b) b.outerHTML = bannerHtml();
     if (S.view === 'chat') composerState();
@@ -304,15 +308,16 @@
   }
   function bannerHtml() {
     if (S.online && S.cloud) {
-      return `<div id="offBanner" class="banner cloud"><span class="b-ic">${icon('cloud', 16)}</span><div class="b-t"><b>Running on Google Colab</b>
-        <small>Your computer is off, so Colab does the work. It stops on its own when idle. Chats it doesn't hold open once your computer is back on.</small></div></div>`;
+      return `<div id="offBanner" class="banner cloud"><span class="b-ic">${icon('cloud', 18)}</span><div class="b-t"><b>Running on Colab</b>
+        <small>Your computer is off · Colab stops when idle</small></div></div>`;
     }
     if (!offline()) return '<div id="offBanner" hidden></div>';
     const at = S.cache && S.cache.at;
     const colab = colabLink();
-    return `<div id="offBanner" class="banner"><span class="b-ic">${icon('moon', 16)}</span><div class="b-t"><b>Computer off</b>
-      <small>${at ? `Chats saved ${agoLong(at)}.` : 'No saved copy of your chats yet.'} Messages you send run when it's back${S.queued ? ` · <b>${S.queued} waiting</b>` : ''}.</small>
-      ${colab ? `<a class="b-go" href="${esc(colab)}" target="_blank" rel="noopener">${icon('cloud', 14)}<span>Run on Colab</span></a><small class="b-note">Opens your notebook. Press Run all there.</small>` : ''}</div></div>`;
+    const synced = !at ? 'Not synced yet' : ago(at) === 'now' ? 'Synced just now' : `Synced ${ago(at)} ago`;
+    return `<div id="offBanner" class="banner"><span class="b-ic">${icon('moon', 18)}</span><div class="b-t"><b>Computer is off</b>
+      <small>${synced} · ${S.queued ? `${S.queued} waiting` : 'Messages queue'}</small></div>
+      ${colab ? `<a class="b-go" href="${esc(colab)}" target="_blank" rel="noopener">${icon('cloud', 15)}<span>Run in Colab</span></a>` : ''}</div>`;
   }
 
   // ---------- views ----------
@@ -333,19 +338,28 @@
       app.innerHTML = `<div class="pair"><div class="p-logo"><img src="/icon.svg" alt=""></div><h1>Can't reach your computer</h1><p>${esc(S.offlineMsg)}</p></div>`;
       return;
     }
+    const h = new Date().getHours();
+    const greet = h >= 5 && h < 12 ? 'Good morning' : h >= 12 && h < 18 ? 'Good afternoon' : 'Good evening';
+    const team = S.tab === 'team';
     app.innerHTML = `<div class="home" id="home">
       <header class="hero">
-        <div class="hero-top"><span class="brand"><span class="mark"><img src="/icon.svg" alt=""></span>Hivemind</span><span data-status="home">${statusHtml(true)}</span></div>
+        <div class="hero-top"><span class="brand"><img src="/icon.svg" alt="">Hivemind</span>
+          <span class="hero-r"><span data-status>${statusHtml()}</span><button class="ib" id="gearBtn" aria-label="Settings">${icon('gear', 22)}</button></span></div>
+        <h1>${greet}</h1>
       </header>
       ${bannerHtml()}
-      <div class="sec-h"><span>Accounts</span></div>
-      <section class="agents" id="agents"></section>
+      ${team ? '' : '<div class="sec-h"><span>Agents</span></div><section class="agents" id="agents"></section>'}
       <section id="pending"></section>
-      <div class="sec-h"><span>Chats</span><span class="count">${S.threads.length || ''}</span></div>
+      <div class="sec-h"><span>${team ? 'Team chats' : 'Recent chats'}</span><span class="count" id="listCount"></span></div>
       <section class="list" id="list"></section>
-      <button class="fab" id="newBtn">${icon('plus', 18)}<span>New chat</span></button>
+      <nav class="dock"><div class="tabs">
+          <button data-tab="home" class="${team ? '' : 'on'}" aria-label="All chats">${icon('home', 20)}</button>
+          <button data-tab="team" class="${team ? 'on' : ''}" aria-label="Team chats">${icon('team', 20)}</button></div>
+        <button class="fab" id="newBtn">${icon('plus', 18)}<span>New chat</span></button></nav>
     </div>`;
-    $('#newBtn').onclick = () => { vib(); openChat(null); };
+    $('#newBtn').onclick = () => { vib(); if (team && S.agents.length >= 2) S.mode = 'team'; openChat(null); };
+    $('#gearBtn').onclick = () => { vib(); settingsSheet(); };
+    $$('[data-tab]').forEach((b) => (b.onclick = () => { if (S.tab === b.dataset.tab) return; vib(); S.tab = b.dataset.tab; render(); }));
     renderAgents();
     renderPending();
     renderList();
@@ -406,9 +420,11 @@
   function renderAgents() {
     const el = $('#agents');
     if (!el) { if (S.view === 'chat') composerState(); return; }
-    el.innerHTML = S.agents.map((a, i) => `<div class="ag ${offline() ? 'offline' : a.state}" style="--c:${a.color};--i:${i}"><span class="ag-ring">${logo(a.provider, 'md')}</span><div class="ag-t"><b>${esc(a.name)}</b>
-      <small class="${a.state === 'working' && !offline() ? 'shim' : ''}">${esc(stateText(a))}</small></div></div>`).join('')
-      || '<div class="empty">No accounts yet. Add one on your computer.</div>';
+    el.innerHTML = S.agents.map((a) => {
+      const st = offline() ? 'standby' : a.state;
+      const label = offline() ? 'Standby' : a.state === 'working' ? 'Working' : a.state === 'limited' ? 'At limit' : 'Ready';
+      return `<div class="ag ${st}" title="${esc(stateText(a))}"><span class="ag-ic">${logo(a.provider, 'md')}</span><b>${esc(a.name)}</b><small><i></i>${label}</small></div>`;
+    }).join('') || '<div class="empty">No accounts yet. Add one on your computer.</div>';
   }
 
   function renderPending() {
@@ -422,16 +438,67 @@
   function renderList() {
     const el = $('#list');
     if (!el) return;
-    el.innerHTML = S.threads.map((t, i) => {
+    const team = S.tab === 'team';
+    const list = team ? S.threads.filter((t) => t.team) : S.threads;
+    const cnt = $('#listCount');
+    if (cnt) cnt.textContent = list.length || '';
+    el.innerHTML = list.map((t) => {
       const a = agent(t.agentId);
       const saved = !t.away && (!offline() || (S.cache && S.cache.threads && S.cache.threads[t.id]));
       const sub = t.away ? 'On your computer' : !saved ? 'Not saved on this phone' : t.team ? 'Team chat' : (a || {}).name || '';
-      return `<button class="th ${t.running && !offline() ? 'run' : ''} ${saved ? '' : 'dim'}" data-id="${t.id}" style="--i:${i};--c:${(a && a.color) || '#7aa2ff'}">
-        <span class="th-ic">${t.team ? icon('team', 16) : a ? logo(a.provider, 'sm') : icon('chat', 16)}</span>
+      return `<button class="th ${t.running && !offline() ? 'run' : ''} ${saved ? '' : 'dim'}" data-id="${t.id}">
+        <span class="th-ic">${t.team ? icon('team', 18) : a ? logo(a.provider, 'sm') : icon('chat', 17)}</span>
         <span class="th-t"><b>${esc(plainTitle(t.title))}</b><small>${t.running && !offline() ? 'Working…' : esc(sub)}</small></span>
-        <span class="th-ago">${ago(t.updated)}</span></button>`;
-    }).join('') || `<div class="empty-card"><b>No chats yet</b><small>Tap New chat to start one.</small></div>`;
+        <span class="th-ago">${ago(t.updated)}</span>${icon('right', 14)}</button>`;
+    }).join('') || `<div class="empty-card"><b>${team ? 'No team chats yet' : 'No chats yet'}</b><small>Tap New chat to start one.</small></div>`;
     $$('.th', el).forEach((b) => (b.onclick = () => { vib(); openChat(b.dataset.id); }));
+  }
+
+  // Bottom sheet with a title, rows and a Done button. onPick gets the clicked row.
+  function openSheet(html, onPick) {
+    const wrap = document.createElement('div');
+    wrap.className = 'sheet-wrap';
+    wrap.innerHTML = `<div class="sheet"><i class="grab"></i>${html}<button class="done" id="sheetDone">Done</button></div>`;
+    document.body.appendChild(wrap);
+    requestAnimationFrame(() => wrap.classList.add('in'));
+    const close = () => { wrap.classList.remove('in'); setTimeout(() => wrap.remove(), 320); };
+    wrap.onclick = (e) => {
+      if (e.target === wrap || e.target.id === 'sheetDone') return close();
+      const r = e.target.closest('button.row');
+      if (r) { vib(); close(); onPick(r.dataset.act); }
+    };
+  }
+
+  function settingsSheet() {
+    const state = offline() ? 'Computer is off' : S.cloud ? 'Running on Colab' : S.online ? 'Connected' : 'Connecting';
+    const via = RELAY ? 'Works from any network' : 'Works on the same Wi-Fi as your computer';
+    openSheet(`<h3>Settings</h3><div class="rows">
+        <div class="row static"><span class="r-t"><b>${esc(state)}</b><small>${via}</small></span></div>
+        <button class="row" data-act="refresh">${icon('refresh', 17)}<span class="r-t"><b>Refresh</b><small>Load chats and accounts again</small></span></button>
+        ${RELAY ? `<button class="row bad" data-act="unpair">${icon('unlink', 17)}<span class="r-t"><b>Unpair this phone</b><small>Pair again later with a new code</small></span></button>` : ''}
+      </div>`, (act) => {
+      if (act === 'refresh') location.reload();
+      if (act === 'unpair' && confirm('Unpair this phone? You can pair again with a new code from your computer.')) {
+        localStorage.removeItem('relay');
+        localStorage.removeItem('cache');
+        location.reload();
+      }
+    });
+  }
+
+  function chatMenu() {
+    const t = S.thread;
+    const rows = [];
+    if (busy()) rows.push(`<button class="row bad" data-act="stop">${icon('stop', 17)}<span class="r-t"><b>Stop work</b><small>Stops every account working in this chat</small></span></button>`);
+    if (t.id && !offline()) rows.push(`<button class="row" data-act="refresh">${icon('refresh', 17)}<span class="r-t"><b>Refresh</b><small>Load this chat again</small></span></button>`);
+    if (t.messages.length > 8 && !S.showAll) rows.push(`<button class="row" data-act="all">${icon('down', 17)}<span class="r-t"><b>Show all updates</b><small>${t.messages.length} messages</small></span></button>`);
+    rows.push(`<button class="row" data-act="back">${icon('back', 17)}<span class="r-t"><b>All chats</b></span></button>`);
+    openSheet(`<h3>${esc(t.title ? plainTitle(t.title) : 'New chat')}</h3><div class="rows">${rows.join('')}</div>`, (act) => {
+      if (act === 'stop') stop();
+      if (act === 'refresh') api(`thread/${t.id}`).then((x) => { S.thread = x; renderChat(); }).catch((e) => toast(e.message, true));
+      if (act === 'all') { S.showAll = true; renderChat(); }
+      if (act === 'back') back();
+    });
   }
 
   // Old titles can still hold markdown; show them as plain words.
@@ -446,6 +513,7 @@
       return toast(known.away ? 'This chat is on your computer. It opens here once your computer is back.' : 'This chat was not saved on your phone. It opens once your computer is back.');
     }
     S.view = 'chat';
+    S.showAll = false;
     if (!id) {
       S.thread = { id: null, title: 'New chat', messages: [] };
       return renderChat();
@@ -472,18 +540,19 @@
     const t = S.thread;
     const a = agent(S.pick);
     app.innerHTML = `<div class="chat">
-      <header class="top chat-top"><button class="ib" id="backBtn" aria-label="Back">${icon('back', 18)}</button>
-        <div class="ct"><b>${esc(t.title ? plainTitle(t.title) : 'New chat')}</b><small id="ctSub"></small></div><span data-status>${statusHtml()}</span></header>
+      <header class="top chat-top"><button class="ib round" id="backBtn" aria-label="Back">${icon('back', 20)}</button>
+        <div class="ct"><b>${esc(t.title ? plainTitle(t.title) : 'New chat')}</b><small id="ctSub"></small></div><button class="ib round" id="menuBtn" aria-label="More">${icon('more', 20)}</button></header>
       <main class="msgs" id="msgs">${t.loading ? '<div class="skel"></div><div class="skel s2"></div><div class="skel s3"></div>' : ''}</main>
       <footer class="composer" id="composer">
         <div id="expoSlot"></div>
-        <div class="who" id="who"></div>
         <div class="box"><textarea id="input" rows="1" placeholder="Message…"></textarea>
-          <button class="sendb" id="sendBtn" aria-label="Send">${icon('send', 18)}</button></div>
+          <div class="box-row"><div class="who" id="who"></div><button class="sendb" id="sendBtn" aria-label="Send">${icon('send', 18)}</button></div></div>
       </footer></div>`;
     $('#backBtn').onclick = back;
+    $('#menuBtn').onclick = () => { vib(); chatMenu(); };
     const msgs = $('#msgs');
     msgs.onclick = (e) => {
+      if (e.target.closest('#prevBtn')) { vib(); S.showAll = true; renderChat(); return; }
       const rn = e.target.closest('[data-run]');
       if (rn) { startRun(rn.dataset.run, rn); return; }
       const b = e.target.closest('[data-more]');
@@ -499,7 +568,11 @@
         <b>${S.mode === 'team' ? 'What should the team build?' : `Ask ${esc((a || {}).name || 'an account')}`}</b>
         <small>${offline() ? 'Your computer is off. This runs when it is back.' : 'It runs on your computer, in your projects.'}</small></div>`;
     }
-    for (const m of t.messages) {
+    // Long chats open on the latest updates; older ones load on a tap.
+    const cut = !S.showAll && t.messages.length > 8 ? t.messages.length - 6 : 0;
+    if (cut) msgs.insertAdjacentHTML('beforeend', `<button class="prev" id="prevBtn">Previous updates · Show all${icon('down', 13)}</button>`);
+    for (const m of t.messages.slice(0, cut)) if (m.text && !typing.has(m.id)) typed.set(m.id, m.text.length);
+    for (const m of t.messages.slice(cut)) {
       msgs.insertAdjacentHTML('beforeend', msgHtml(m));
       if (m.text && !typing.has(m.id)) typed.set(m.id, m.text.length); // already on screen: only new words get typed
     }
@@ -544,11 +617,11 @@
     const team = S.mode === 'team';
     if (!agent(S.pick)) S.pick = (S.agents.find((a) => a.state !== 'limited') || S.agents[0] || {}).id || '';
     const sel = teamSel();
-    who.innerHTML = `<div class="seg ${team ? 'is-team' : ''}"><i class="ind"></i>
-        <button data-m="solo" class="${team ? '' : 'on'}">${icon('chat', 13)}Solo</button>
-        <button data-m="team" class="${team ? 'on' : ''}">${icon('team', 13)}Team</button></div>
+    who.innerHTML = `<div class="seg">
+        <button data-m="solo" class="${team ? '' : 'on'}">Solo</button>
+        <button data-m="team" class="${team ? 'on' : ''}">Team</button></div>
       <button class="pickb" id="pickBtn">${team
-        ? `<span class="faces">${sel.ids.slice(0, 4).map((id) => logo(agent(id).provider, 'xs')).join('')}</span><span>${sel.ids.length} accounts</span>`
+        ? `${icon('team', 15)}<span>${sel.ids.length} accounts</span>`
         : agent(S.pick) ? `${logo(agent(S.pick).provider, 'xs')}<span>${esc(agent(S.pick).name)}</span>` : '<span>Pick account</span>'}${icon('down', 13)}</button>`;
     $$('[data-m]', who).forEach((b) => (b.onclick = () => {
       if (b.dataset.m === 'team' && S.agents.length < 2) return toast('Team needs two accounts.', true);
@@ -564,7 +637,11 @@
     const sub = $('#ctSub');
     if (sub) {
       const tm = S.thread.messages.filter((m) => m.role === 'team').pop();
-      sub.innerHTML = offline() ? 'Saved copy · computer off' : b ? `<span class="shim">${tm && ['planning', 'running', 'reviewing'].includes(tm.status) ? esc(teamLine(tm)) : 'Working…'}</span>` : esc(String(S.thread.workspace || '').split(/[\\/]/).filter(Boolean).pop() || '');
+      const ws = String(S.thread.workspace || '').split(/[\\/]/).filter(Boolean).pop() || '';
+      sub.innerHTML = offline() ? `<span class="st off">${icon('moon', 12)}Offline</span> · Saved copy`
+        : b ? `<span class="st on"><i></i>${tm && ['planning', 'running', 'reviewing'].includes(tm.status) ? esc(teamLine(tm)) : 'Working'}</span>`
+        : S.cloud ? `<span class="st on">${icon('cloud', 12)}Colab</span>${ws ? ` · ${esc(ws)}` : ''}`
+        : S.online ? `<span class="st on"><i></i>Live</span>${ws ? ` · ${esc(ws)}` : ''}` : 'Connecting';
     }
   }
 
@@ -723,10 +800,11 @@
       const rest = sp > 0 ? lab.slice(sp + 1) : x.kind === 'command' ? lab : '';
       return `<div class="stp ${x.done ? 'ok' : 'go'} ${x.err ? 'bad' : ''}"><i class="dot"></i><em>${esc(verb)}</em><span>${esc(rest)}</span></div>`;
     };
-    if (st.length <= 3) return `<div class="steps">${st.map(one).join('')}</div>`;
     const sum = [files && `${files} file${files > 1 ? 's' : ''}`, cmds && `${cmds} command${cmds > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
-    const shown = open ? st : st.slice(-2);
-    return `<div class="steps"><button class="stp-sum" data-more="${esc(key)}"><span>${sum}</span><em>${open ? 'Hide' : `Show ${st.length - shown.length} more`}</em>${icon('down', 12)}</button>${shown.map(one).join('')}</div>`;
+    const many = st.length > 3;
+    const shown = !many || open ? st : st.slice(-2);
+    return `<div class="steps"><div class="stp-h">${icon('term', 17)}<b>${sum}</b>${many ? `<button class="stp-more" data-more="${esc(key)}">${open ? 'Hide' : `Show ${st.length - shown.length} more`}${icon('down', 13)}</button>` : ''}</div>
+      <div class="stp-list">${shown.map(one).join('')}</div></div>`;
   }
 
   function msgHtml(m) {
@@ -762,6 +840,7 @@
     if (hc) hc.remove();
     const near = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     const old = box.querySelector(`[data-id="${CSS.escape(m.id)}"]`);
+    if (!old && !isNew && $('#prevBtn', box)) return;
     const html = msgHtml(m);
     if (old) { old.outerHTML = html; } else {
       const firstPend = $('.pend-m', box);

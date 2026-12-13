@@ -64,6 +64,8 @@ function loadConfig() {
   config.settings = { ...DEFAULT_SETTINGS, ...(config.settings || {}) };
   // The Prism look is the new default; switch existing installs to it once.
   if (!config.prismLook) { config.theme = 'prism'; config.prismLook = true; }
+  // The plain black-and-white look replaced the old blue default; move installs that never picked a colour.
+  if (!config.plainLook) { if (config.settings.accent === 'cobalt') config.settings.accent = 'mono'; config.plainLook = true; }
   fs.mkdirSync(config.defaultWorkspace, { recursive: true });
 }
 
@@ -85,7 +87,7 @@ const DEFAULT_SETTINGS = {
   caveman: 'full',
   sideOpen: true,
   userName: '',
-  accent: 'cobalt',
+  accent: 'mono',
   radius: 'balanced',
   glow: 100,
   horizon: 'balanced',
