@@ -144,12 +144,23 @@ function newTerm() {
   const list = userTerms(t);
   const id = `${t.id}-${Date.now().toString(36)}${++cpN}`;
   const n = list.length ? Math.max(...list.map((x) => x.n)) + 1 : 1;
-  const u = { id, n, name: `Terminal ${n}`, cwd: t.workspace, blocks: [{ k: 'sys', x: `Opened in ${t.workspace}` }], running: false, hist: [], hi: 0, size: 0 };
+  const u = { id, n, threadId: t.id, name: `Terminal ${n}`, cwd: t.workspace, blocks: [{ k: 'sys', x: `Opened in ${t.workspace}` }], running: false, hist: [], hi: 0, size: 0 };
   list.push(u);
   S.cp.byId[id] = u;
   S.cp.sel[t.id] = `u:${id}`;
   drawTerms(true);
+  return u;
 }
+// The phone pressed Start on a command: show that terminal in its chat like one of your own.
+hive.on('push:termNew', ({ id, threadId, cwd, command }) => {
+  if (!id || !threadId || S.cp.byId[id]) return;
+  const list = (S.cp.ut[threadId] = S.cp.ut[threadId] || []);
+  const n = list.length ? Math.max(...list.map((x) => x.n)) + 1 : 1;
+  const u = { id, n, threadId, name: `Terminal ${n}`, cwd, blocks: [{ k: 'sys', x: 'Started from your phone' }, { k: 'in', x: command, cwd }], running: true, hist: [command], hi: 1, size: 0 };
+  list.push(u);
+  S.cp.byId[id] = u;
+  if (S.thread && S.thread.id === threadId && S.view === 'chat') { cpRefreshTogs(); if (S.cp.open && S.cp.tab === 'term') drawTerms(); }
+});
 function closeTerm(id) {
   const u = S.cp.byId[id];
   if (!u) return;
@@ -168,7 +179,7 @@ async function runLine(u, line) {
   if (!line) return drawTerms(true);
   u.running = true;
   drawTerms(true);
-  const r = await hive.call('term:run', { id: u.id, cwd: u.cwd, command: line }).catch((e) => ({ error: e.message }));
+  const r = await hive.call('term:run', { id: u.id, cwd: u.cwd, command: line, threadId: u.threadId || (S.thread && S.thread.id) }).catch((e) => ({ error: e.message }));
   if (r && r.error) { u.running = false; u.blocks.push({ k: 'sys', x: r.error, bad: true }); drawTerms(true); }
   else if (r && !r.running) { u.running = false; if (r.cwd) u.cwd = r.cwd; }
 }

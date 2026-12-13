@@ -35,6 +35,19 @@ const CAVEMAN = {
   full: 'Reply style: caveman. Short words, short sentences, drop filler and most articles. Keep every fact. Code, commands, paths, file contents, commit messages and error text stay normal and exact.',
   ultra: 'Reply style: ultra caveman. Fewest words that keep the facts. Fragments fine. At most 3 short bullets of prose. Code, commands, paths, file contents, commit messages and error text stay normal and exact.',
 };
+// For every account, whatever the reply style: the app already shows each step, so the last words
+// are the result only.
+const FINISH_NOTE = '=== How to end your reply: give only the result or the answer, in 1 to 3 short lines. ' +
+  'Do not recap what you did, which files you read or changed, or which commands you ran: the user already sees every step. ' +
+  'No closing summary, no offers of more help, no questions unless you need an answer to go on. ' +
+  'Longer is fine only for what the user asked to see, like code, a plan or a list. ===';
+// CLIs only: a dev server never ends, so it goes to the chat's terminal, started by the user.
+const SERVER_NOTE = '=== Dev servers: never run a command that keeps running (npx expo start, npm run dev, npm start, a watch mode) yourself; it never ends and blocks you. ' +
+  'Instead put the command alone in a code block whose language is hivemind-run, for example:\n```hivemind-run\nnpx expo start --tunnel\n```\n' +
+  'The user gets a button that starts it in this chat\'s terminal, and the app shows the Expo Go QR code and link in the chat. ' +
+  'For Expo, use --tunnel so a phone on another network can open it. ===';
+const { findExpo } = require('./links');
+
 function styleNote(level) {
   const t = CAVEMAN[level];
   return t ? `=== ${t} ===` : '';
@@ -343,8 +356,8 @@ class Hub extends EventEmitter {
   startRun(agent, thread, msg, prompt, opts = {}) {
     const provider = getProvider(agent.provider);
     const done = new Promise((resolve) => this.waiters.set(msg.id, resolve));
-    const style = styleNote((this.getConfig().settings || {}).caveman);
-    if (style) prompt = provider.web ? `${prompt}\n\n${style}` : `${style}\n\n${prompt}`;
+    const style = [styleNote((this.getConfig().settings || {}).caveman), FINISH_NOTE, provider.web ? '' : SERVER_NOTE].filter(Boolean).join('\n');
+    prompt = provider.web ? `${prompt}\n\n${style}` : `${style}\n\n${prompt}`;
     if (provider.web) { this.startWeb(agent, thread, msg, prompt, opts); return done; }
     const threadId = thread.id;
     const run = { ...agent, model: opts.model || agent.model, approval: opts.approval || agent.approval };
@@ -538,6 +551,8 @@ class Hub extends EventEmitter {
         if (step) {
           step.output = clip(ev.text);
           step.isError = !!ev.isError;
+          const expo = findExpo(ev.text);
+          if (expo) this.setExpo(thread.id, expo, msg.agentName || agent.name);
           if (step.type === 'command') this.term(agent, thread.id, ev.isError ? 'error' : 'output', ev.text);
         }
         break;
@@ -557,7 +572,10 @@ class Hub extends EventEmitter {
         if (msg.error !== ev.text) msg.errorDetail = clip(ev.text, 6000);
         this.term(agent, thread.id, 'error', ev.text);
         break;
-      case 'done':
+      case 'done': {
+        const expo = findExpo(msg.text);
+        if (expo) this.setExpo(thread.id, expo, msg.agentName || agent.name);
+      }
         live.gotDone = true;
         if (live.endInput) live.endInput();
         if (ev.sessionId) thread.sessions[agent.id] = ev.sessionId;
@@ -566,6 +584,18 @@ class Hub extends EventEmitter {
         break;
     }
     this.pushStatusSoon();
+  }
+
+  // The Expo Go link for a chat, from a dev server's output or a reply. url '' clears it.
+  setExpo(threadId, url, from = '') {
+    const t = this.thread(threadId);
+    if (!t) return;
+    const cur = t.expo && t.expo.url;
+    if (!url && !cur) return;
+    if (url && url === cur) return;
+    t.expo = url ? { url, from: String(from || '').slice(0, 60), at: Date.now() } : null;
+    this.saveThreads();
+    this.emit('expo', { threadId, expo: t.expo });
   }
 
   pushStatusSoon() {

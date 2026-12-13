@@ -99,6 +99,12 @@
         i++;
         while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
         i++;
+        // An AI's offer to start a dev server: a button, since it must run in a terminal, not in the AI.
+        const run = fence[1] === 'hivemind-run' && code.map((x) => x.trim()).find(Boolean);
+        if (run) {
+          out.push(`<div class="md-run"><span class="md-run-ic">&#9654;</span><code>${run}</code><button class="md-run-go" data-run="${run}">Start in terminal</button></div>`);
+          continue;
+        }
         out.push(`<pre class="code"><div class="code-lang"><span>${fence[1] || 'code'}</span><button class="code-copy" data-codecopy="1">Copy</button></div><code>${code.join('\n')}</code></pre>`);
         continue;
       }

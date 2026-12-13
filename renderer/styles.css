@@ -1873,3 +1873,24 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
 .md-file:hover { background: rgba(94, 230, 208, .16); border-color: rgba(94, 230, 208, .4); }
 .md-file i { width: 8px; height: 10px; flex: none; border-radius: 2px; border: 1.3px solid #5ee6d0; }
 .rc-colab { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+
+
+/* A command an AI suggests running (```hivemind-run): one line with a Start button. */
+.md-run { display: flex; align-items: center; gap: 10px; margin: 8px 0; padding: 8px 8px 8px 12px; border-radius: 12px; background: var(--code-bg); border: 1px solid var(--line-2); min-width: 0; }
+.md-run-ic { color: var(--ok); font-size: 11px; flex: none; }
+.md-run code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none !important; padding: 0 !important; border: 0 !important; font-size: 12.5px; }
+.md-run-go { flex: none; padding: 6px 11px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-weight: 600; font-size: 12px; border: 0; cursor: pointer; transition: filter .15s, transform .15s; }
+.md-run-go:hover { filter: brightness(1.08); }
+.md-run-go:active { transform: scale(.97); }
+
+/* Expo Go QR above the input */
+.expo-card { display: flex; gap: 14px; align-items: center; margin: 0 0 10px; padding: 12px; border-radius: 16px; background: var(--raised); border: 1px solid var(--line-2); box-shadow: var(--shadow); animation: expoIn .35s cubic-bezier(.2,.8,.2,1); }
+@keyframes expoIn { from { opacity: 0; transform: translateY(8px); } }
+.expo-qr { width: 112px; height: 112px; flex: none; border-radius: 10px; background: #fff; overflow: hidden; opacity: .35; transition: opacity .3s; }
+.expo-qr.ready { opacity: 1; }
+.expo-qr svg { display: block; width: 100%; height: 100%; }
+.expo-tx { display: grid; gap: 4px; min-width: 0; }
+.expo-tx b { font-size: 14px; }
+.expo-tx span { color: var(--muted); font-size: 12.5px; }
+.expo-tx code { font-size: 12px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expo-btns { display: flex; gap: 6px; margin-top: 4px; }

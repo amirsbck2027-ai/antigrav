@@ -635,6 +635,13 @@ const TEAM_TEXT = { planning: 'The lead is planning', running: 'Members are work
 const teamLive = (m) => ['planning', 'running', 'reviewing'].includes(m.status);
 const dur = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 
+// Time left for a team run, from how long its finished tasks took. Only ever a rough guess.
+function etaText(at) {
+  if (!at) return '';
+  const min = Math.round((at - Date.now()) / 60000);
+  return min <= 0 ? 'almost done' : min < 60 ? `about ${min} min left` : `about ${Math.round(min / 6) / 10} h left`;
+}
+
 function teamHtml(m) {
   // The lead answered a simple question itself, so no team work ran.
   if (m.direct) {
@@ -646,7 +653,8 @@ function teamHtml(m) {
   const fin = tasks.filter((t) => ['done', 'error', 'stopped'].includes(t.status)).length;
   const pct = m.status === 'done' ? 100 : m.status === 'planning' ? 6 : m.status === 'reviewing' ? 92 : tasks.length ? 10 + (fin / tasks.length) * 78 : 10;
   const live = teamLive(m);
-  const sub = m.status === 'running' ? `${fin} of ${tasks.length} tasks done` : TEAM_TEXT[m.status] || m.status;
+  const eta = m.status === 'running' ? etaText(m.etaAt) : '';
+  const sub = m.status === 'running' ? `${fin} of ${tasks.length} tasks done${eta ? ` · ${eta} (estimate)` : ''}` : TEAM_TEXT[m.status] || m.status;
   const rows = m.status === 'planning' && !tasks.length
     ? [0, 1, 2].map((i) => `<div class="tc-task ghost" style="--i:${i}"><span class="ts"></span><span class="sk" style="width:${[62, 48, 55][i]}%"></span></div>`).join('')
     : tasks.map((t, i) => {
@@ -841,7 +849,8 @@ function teamStrip(t) {
   const tasks = m.tasks || [];
   const fin = tasks.filter((x) => ['done', 'error', 'stopped'].includes(x.status)).length;
   const runningNow = tasks.filter((x) => x.status === 'running').map((x) => x.agentName);
-  const what = m.status === 'running' ? `${fin} of ${tasks.length} done${runningNow.length ? ` · ${runningNow.join(', ')} working` : ''}` : TEAM_TEXT[m.status];
+  const eta = m.status === 'running' ? etaText(m.etaAt) : '';
+  const what = m.status === 'running' ? `${fin} of ${tasks.length} done${eta ? ` · ${eta}` : ''}${runningNow.length ? ` · ${runningNow.join(', ')} working` : ''}` : TEAM_TEXT[m.status];
   return `<button class="team-strip" data-goto="${m.id}">${icon('team', 13)}<span class="shimmer">${esc(what)}</span><span class="grow"></span>
     <span class="dots">${tasks.map((x) => `<i class="${x.status}"></i>`).join('')}</span></button>`;
 }
@@ -1191,6 +1200,53 @@ function quotasHtml() {
     <div class="q-list">${rows || '<div class="s-empty">No accounts linked yet.</div>'}</div>`;
 }
 
+// ---------- Expo dev server ----------
+// When a terminal in this chat prints an exp:// link, show its QR code above the input, so
+// Expo Go on a phone can scan it. The QR picture is kept so redraws do not flicker.
+S.expoQr = { url: '', svg: '' };
+function expoHtml(t) {
+  const x = t && t.expo;
+  if (!x || !x.url) return '';
+  const qr = S.expoQr.url === x.url ? S.expoQr.svg : '';
+  const lan = /^exps?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost)/.test(x.url);
+  return `<div class="expo-card"><div class="expo-qr ${qr ? 'ready' : ''}" id="expoQr">${qr}</div>
+    <div class="expo-tx"><b>Your app is ready in Expo Go</b><span>Scan this with your phone's camera.${lan ? ' The phone needs to be on the same Wi-Fi.' : ''}</span>
+      <code title="${esc(x.url)}">${esc(x.url)}</code>
+      <div class="expo-btns"><button class="btn sm" data-expocopy>${icon('copy', 12)}Copy link</button><button class="btn sm ghost" data-expohide>Hide</button></div></div></div>`;
+}
+async function paintExpo() {
+  const slot = $('#expoSlot');
+  const t = S.thread;
+  if (!slot || !t) return;
+  const x = t.expo;
+  if (!x || !x.url) { slot.innerHTML = ''; return; }
+  if (!slot.querySelector('.expo-card')) slot.innerHTML = expoHtml(t);
+  const c = slot.querySelector('[data-expocopy]');
+  if (c) c.onclick = () => copyText(x.url, c);
+  const h = slot.querySelector('[data-expohide]');
+  if (h) h.onclick = () => { call('thread:expo', { id: t.id, url: '' }).catch(() => {}); t.expo = null; slot.innerHTML = ''; };
+  if (S.expoQr.url === x.url) return;
+  const q = await call('remote:qr', x.url).catch(() => null);
+  if (!q || !q.d || !S.thread || !S.thread.expo || S.thread.expo.url !== x.url) return;
+  const pad = 2;
+  const n = q.n + pad * 2;
+  S.expoQr = { url: x.url, svg: `<svg viewBox="${-pad} ${-pad} ${n} ${n}" shape-rendering="crispEdges"><rect x="${-pad}" y="${-pad}" width="${n}" height="${n}" fill="#fff"/><path d="${q.d}" fill="#0b0c10"/></svg>` };
+  const box = $('#expoQr');
+  if (box) { box.innerHTML = S.expoQr.svg; box.classList.add('ready'); }
+}
+// "Start in terminal" on a command an AI suggested: run it in a new terminal of this chat.
+function runSuggested(command) {
+  const t = S.thread;
+  if (!t || !command) return;
+  S.cp.open = true;
+  S.cp.tab = 'term';
+  localStorage.setItem('cpOpen', '1');
+  localStorage.setItem('cpTab', 'term');
+  drawPanel(true);
+  const u = newTerm();
+  if (u) runLine(u, command);
+}
+
 function renderChat() {
   const t = S.thread;
   if (!t) return;
@@ -1207,7 +1263,7 @@ function renderChat() {
     main().innerHTML = `<div class="chat-split"><div class="welcome ${team ? 'team' : ''}"><div class="w-top"><div class="col wide">
       <h1 class="greet"><span class="mark">${icon(team ? 'team' : 'logo', 22)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
       <div class="scard" id="scard">${statsShell()}</div></div></div>
-      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
+      <div class="composer-area"><div class="col"><div id="expoSlot">${expoHtml(t)}</div>${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
     main().onclick = async (e) => {
       const tb = e.target.closest('[data-stab]');
       if (tb) { S.st.tab = tb.dataset.stab; $$('#scard .s-tabs button').forEach((b) => b.classList.toggle('on', b === tb)); $('#sBody').innerHTML = statsBody(); return; }
@@ -1221,8 +1277,10 @@ function renderChat() {
     loadStats();
   } else {
     main().innerHTML = `<div class="chat-split"><div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
-      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
+      <div class="composer-area"><div class="col"><div id="expoSlot">${expoHtml(t)}</div>${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
     main().onclick = (e) => {
+      const rn = e.target.closest('[data-run]');
+      if (rn) { runSuggested(rn.dataset.run); return; }
       const cp = e.target.closest('[data-copy]');
       if (cp) { const m = S.thread.messages.find((x) => x.id === cp.dataset.copy); if (m) copyText(m.text || '', cp); return; }
       const cc = e.target.closest('[data-codecopy]');
@@ -1251,6 +1309,7 @@ function renderChat() {
   const chips0 = $('#ctxChips');
   if (chips0) chips0._h = ctxChipsHtml(t);
   wireComposer(t);
+  paintExpo();
   syncMascots();
   const ct = $('#ctitle');
   if (ct) ct.ondblclick = renameThread;
@@ -3063,6 +3122,14 @@ hive.on('push:msg', ({ threadId, msg }) => {
     const ws = S.thread && S.thread.workspace;
     if (ws) { S.git[ws] = null; fetchGit(ws); }
   }
+});
+hive.on('push:expo', ({ threadId, expo }) => {
+  const t = S.thread;
+  if (!t || t.id !== threadId) return;
+  t.expo = expo;
+  const slot = $('#expoSlot');
+  if (slot) slot.innerHTML = '';
+  if (S.view === 'chat') paintExpo();
 });
 hive.on('push:github', (g) => { S.github = g; rerenderGithub(); });
 hive.on('push:remote', (r) => { const was = S.remote; S.remote = r; if (S.view === 'settings' && (!was || was.on !== r.on || was.clients !== r.clients || (was.tunnel || {}).state !== r.tunnel.state || was.urls.length !== r.urls.length)) paintRemote(); paintRemoteDot(); });

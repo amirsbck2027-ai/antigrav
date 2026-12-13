@@ -90,7 +90,7 @@ function run(threadId, agentId, text, extra = {}) {
   assert.strictEqual(ag.steps.length, 2, JSON.stringify(ag.steps));
   assert.strictEqual(ag.steps[0].command, 'git status');
   assert.strictEqual(ag.steps[0].output, 'clean');
-  assert.strictEqual(ag.steps[1].name, 'write_to_file');
+  assert.strictEqual(ag.steps[1].name, 'Write');
   assert.strictEqual(ag.usage.input, 40);
   assert.strictEqual(hub.thread(t.id).sessions.a5, 'conv-9');
   const agb = await run(t.id, 'a5', 'again');

@@ -9,6 +9,7 @@
 const { getProvider, short } = require('./providers');
 const { uid } = require('./store');
 const { stamp } = require('./brain');
+const { teamEta } = require('./links');
 
 const MAX_TASKS = 8;
 const MAX_FIX_ROUNDS = 2;
@@ -234,6 +235,7 @@ class Team {
 
   update(run) {
     run.msg.updated = Date.now();
+    run.msg.etaAt = ['running'].includes(run.msg.status) ? teamEta(run.msg.tasks) : null;
     this.hub.saveThreads();
     this.hub.emit('msg', { threadId: run.thread.id, msg: run.msg });
   }

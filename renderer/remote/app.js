@@ -13,6 +13,7 @@
   const esc = window.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const logo = (p, size = 'sm') => (window.Logos ? window.Logos.tile(p, size) : '');
   const I = {
+    phone: '<rect x="4.5" y="1.8" width="7" height="12.4" rx="1.6"/><path d="M7 11.8h2"/>', x: '<path d="M4 4l8 8M12 4l-8 8"/>',
     back: '<path d="M10 3 5 8l5 5"/>', send: '<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>', stop: '<rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor"/>',
     plus: '<path d="M8 3v10M3 8h10"/>', team: '<circle cx="5.5" cy="6" r="2.2"/><circle cx="11" cy="6.5" r="1.8"/><path d="M1.8 13c.5-2.2 2-3.4 3.7-3.4s3.2 1.2 3.7 3.4M9.6 10c1.6-.4 3.6.4 4.3 2.6"/>',
     chat: '<path d="M2.5 4.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H7l-3 2.5v-2.5h0a2 2 0 0 1-1.5-2z"/>', crown: '<path d="m2.5 5 2.8 2.2L8 3.5l2.7 3.7L13.5 5l-1 6.5h-9z"/>',
@@ -258,6 +259,11 @@
       else composerState();
     } else if (ev === 'threads') { S.threads = data; if (S.view === 'home') renderList(); }
     else if (ev === 'agents') { S.agents = data; renderAgents(); }
+    else if (ev === 'expo') {
+      if (!S.thread || S.thread.id !== data.threadId) return;
+      S.thread.expo = data.expo;
+      paintExpo();
+    }
     else if (ev === 'msg') {
       const { threadId, msg } = data;
       if (!S.thread || S.thread.id !== threadId) return;
@@ -272,7 +278,7 @@
     if (RELAY) { relay.open().catch(() => {}); return; }
     if (es) es.close();
     es = new EventSource('/api/events');
-    for (const ev of ['hello', 'threads', 'agents', 'msg']) es.addEventListener(ev, (e) => onEvent(ev, JSON.parse(e.data)));
+    for (const ev of ['hello', 'threads', 'agents', 'msg', 'expo']) es.addEventListener(ev, (e) => onEvent(ev, JSON.parse(e.data)));
     es.onerror = () => { S.online = false; paintStatus(); };
     es.onopen = () => { S.online = true; paintStatus(); };
   }
@@ -463,6 +469,7 @@
         <div class="ct"><b>${esc(t.title || 'New chat')}</b><small id="ctSub"></small></div><span data-status>${statusHtml()}</span></header>
       <main class="msgs" id="msgs">${t.loading ? '<div class="skel"></div><div class="skel s2"></div><div class="skel s3"></div>' : ''}</main>
       <footer class="composer" id="composer">
+        <div id="expoSlot"></div>
         <div class="who" id="who"></div>
         <div class="box"><textarea id="input" rows="1" placeholder="Message…"></textarea>
           <button class="sendb" id="sendBtn" aria-label="Send">${icon('send', 18)}</button></div>
@@ -470,6 +477,8 @@
     $('#backBtn').onclick = back;
     const msgs = $('#msgs');
     msgs.onclick = (e) => {
+      const rn = e.target.closest('[data-run]');
+      if (rn) { startRun(rn.dataset.run, rn); return; }
       const b = e.target.closest('[data-more]');
       if (!b) return;
       const id = b.dataset.more;
@@ -488,6 +497,7 @@
       if (m.text && !typing.has(m.id)) typed.set(m.id, m.text.length); // already on screen: only new words get typed
     }
     paintPending();
+    paintExpo();
     msgs.scrollTop = msgs.scrollHeight;
     const input = $('#input');
     input.oninput = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 140)}px`; };
@@ -553,7 +563,46 @@
 
   function teamLine(m) {
     const done = m.tasks.filter((t) => ['done', 'error', 'stopped'].includes(t.status)).length;
-    return m.status === 'planning' ? `${m.leadName} is planning` : m.status === 'reviewing' ? `${m.leadName} is reviewing` : `${done} of ${m.tasks.length} tasks done`;
+    const eta = m.status === 'running' ? etaText(m.etaAt) : '';
+    return m.status === 'planning' ? `${m.leadName} is planning` : m.status === 'reviewing' ? `${m.leadName} is reviewing` : `${done} of ${m.tasks.length} tasks done${eta ? ` · ${eta}` : ''}`;
+  }
+  // A rough guess from how long the finished tasks took.
+  function etaText(at) {
+    if (!at) return '';
+    const min = Math.round((at - Date.now()) / 60000);
+    return min <= 0 ? 'almost done' : min < 60 ? `~${min} min left` : `~${Math.round(min / 6) / 10} h left`;
+  }
+
+  // The Start button on a command an AI suggested: it runs in a terminal on the computer.
+  async function startRun(command, btn) {
+    if (!S.thread || !S.thread.id) return;
+    if (offline()) return toast('Your computer is off. Start it from there when it is back.', true);
+    vib();
+    btn.disabled = true;
+    btn.textContent = 'Starting…';
+    try {
+      await api('run', { threadId: S.thread.id, command });
+      btn.textContent = 'Started';
+      toast('Started in a terminal on your computer.');
+    } catch (e) { btn.disabled = false; btn.textContent = 'Start in terminal'; toast(e.message, true); }
+  }
+
+  // Expo dev server link: a button that opens it in Expo Go on this phone.
+  const EXPO_RX = /^exps?:\/\/[A-Za-z0-9.-]+(?::\d{2,5})?(?:\/[A-Za-z0-9._~%\/-]*)?$/;
+  function paintExpo() {
+    const slot = $('#expoSlot');
+    if (!slot) return;
+    const x = S.thread && S.thread.expo;
+    if (!x || !x.url || !EXPO_RX.test(x.url) || offline()) { slot.innerHTML = ''; return; }
+    const lan = /^exps?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|localhost)/.test(x.url);
+    slot.innerHTML = `<div class="expo"><span class="ex-ic">${icon('phone', 16)}</span><div class="ex-t"><b>App running</b><small>${lan ? 'Same Wi-Fi as your computer only' : esc(x.url.replace(/^exps?:\/\//, ''))}</small></div>
+      <a class="ex-go" href="${esc(x.url)}">Open in Expo Go</a><button class="ex-x" id="expoX" aria-label="Hide">${icon('x', 14)}</button></div>`;
+    $('#expoX').onclick = async () => {
+      vib();
+      slot.innerHTML = '';
+      S.thread.expo = null;
+      try { await api('expo/clear', { threadId: S.thread.id }); } catch {}
+    };
   }
 
   // Bottom sheet: pick the account (solo) or the members and lead (team).
@@ -659,7 +708,13 @@
     const open = opened.has(key);
     const files = st.filter((x) => x.kind !== 'command').length;
     const cmds = st.length - files;
-    const one = (x) => `<div class="stp ${x.done ? 'ok' : 'go'} ${x.err ? 'bad' : ''}">${icon(x.kind === 'command' ? 'term' : 'file', 12)}<span>${esc(shortPath(x.label))}</span></div>`;
+    const one = (x) => {
+      const lab = shortPath(x.label);
+      const sp = x.kind === 'command' ? -1 : lab.indexOf(' ');
+      const verb = sp > 0 ? lab.slice(0, sp) : x.kind === 'command' ? 'Ran' : lab;
+      const rest = sp > 0 ? lab.slice(sp + 1) : x.kind === 'command' ? lab : '';
+      return `<div class="stp ${x.done ? 'ok' : 'go'} ${x.err ? 'bad' : ''}"><i class="dot"></i><em>${esc(verb)}</em><span>${esc(rest)}</span></div>`;
+    };
     if (st.length <= 3) return `<div class="steps">${st.map(one).join('')}</div>`;
     const sum = [files && `${files} file${files > 1 ? 's' : ''}`, cmds && `${cmds} command${cmds > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
     const shown = open ? st : st.slice(-2);

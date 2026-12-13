@@ -63,6 +63,7 @@ function slimMsg(m) {
       id: m.id, role: 'team', status: m.status, goal: clip(m.goal, 400), leadName: m.leadName, leadId: m.leadId, round: m.round || 0,
       members: m.members, summary: clip(m.summary, 1500), error: m.error, direct: !!m.direct,
       events: (m.events || []).slice(-6),
+        etaAt: m.etaAt || null,
       tasks: (m.tasks || []).map((t) => ({ id: t.id, title: t.title, agentName: t.agentName, agentId: t.agentId, color: t.color, status: t.status, check: !!t.check, fix: !!t.fix })),
     };
   }
@@ -73,6 +74,18 @@ function slimMsg(m) {
     steps: (m.steps || []).slice(-5).map((s) => ({ kind: s.type, label: clip(s.type === 'command' ? s.command : [s.name, s.detail].filter(Boolean).join(' '), 90), done: s.output != null, err: !!s.isError })),
     thinking: m.status === 'running' ? clip(m.thinking, 300) : '',
   };
+}
+
+// Commands the AIs offered to start in this chat (```hivemind-run blocks), newest messages first.
+function suggestedRuns(t) {
+  const out = [];
+  for (const m of (t.messages || []).slice(-40).reverse()) {
+    if (m.role !== 'assistant' || !m.text) continue;
+    const re = /```hivemind-run[^\n]*\n([\s\S]*?)```/g;
+    let x;
+    while ((x = re.exec(m.text))) { const c = x[1].split('\n').map((l) => l.trim()).find(Boolean); if (c) out.push(c); }
+  }
+  return out;
 }
 
 function lanUrls(port) {
@@ -92,8 +105,9 @@ class Remote {
   // kind 'cloud': this is Hivemind in Colab standing in while the computer is off.
   // onSnapshot(snap) sees the relay's last snapshot when the relay hands it over; onYield() runs when
   // the computer comes back and the cloud copy must step aside.
-  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield }) {
+  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield, runCommand }) {
     this.hub = hub;
+    this.runCommand = runCommand || null; // (thread, command) -> starts it in a terminal of that chat
     this.kind = kind === 'cloud' ? 'cloud' : 'pc';
     this.onSnapshot = onSnapshot || (() => {});
     this.onYield = onYield || (() => {});
@@ -111,6 +125,7 @@ class Remote {
     this.lastSeen = 0;
     hub.on('msg', (m) => { this.broadcast('msg', { threadId: m.threadId, msg: slimMsg(m.msg) }); if (this.link && m.msg && m.msg.status !== 'running') this.cacheSoon(); });
     hub.on('thread', () => { this.broadcast('threads', this.threads()); if (this.link) this.cacheSoon(); });
+    hub.on('expo', (e) => this.broadcast('expo', e));
     hub.on('agents', () => this.broadcastSoon('agents'));
   }
 
@@ -484,7 +499,7 @@ class Remote {
       if (m) {
         const t = this.hub.thread(m[1]);
         if (!t) return { status: 404, body: { error: 'Chat not found.' } };
-        return { status: 200, body: { id: t.id, title: t.title, workspace: t.workspace, team: t.team || null, messages: t.messages.slice(-60).map(slimMsg) } };
+        return { status: 200, body: { id: t.id, title: t.title, workspace: t.workspace, team: t.team || null, expo: t.expo || null, messages: t.messages.slice(-60).map(slimMsg) } };
       }
       return { status: 404, body: { error: 'Not found' } };
     }
@@ -522,6 +537,18 @@ class Remote {
       return { ok: true };
     }
     if (p === '/api/stopAll') { hub.team.stopAll(); hub.stopAll(); return { ok: true }; }
+    if (p === '/api/run') {
+      // Only a command an AI put in a hivemind-run block in this chat, started by the user's tap.
+      const t = hub.thread(String(b.threadId || ''));
+      if (!t) throw new Error('Chat not found.');
+      const command = String(b.command || '').trim();
+      if (!command || !suggestedRuns(t).includes(command)) throw new Error('That command was not suggested in this chat.');
+      if (!this.runCommand) throw new Error('Start it from your computer. Colab has no terminal for this.');
+      const r = this.runCommand(t, command);
+      if (r && r.error) throw new Error(r.error);
+      return { ok: true };
+    }
+    if (p === '/api/expo/clear') { hub.setExpo(String(b.threadId || ''), ''); return { ok: true }; }
     throw new Error('Unknown action');
   }
 

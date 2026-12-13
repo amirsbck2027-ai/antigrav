@@ -21,9 +21,10 @@ class Shells {
   }
 
   // Runs one line. Resolves right away with { ok, cwd } or { error }; output arrives as events.
-  run({ id, cwd, command }) {
+  run({ id, cwd, command, threadId }) {
     if (!id || typeof id !== 'string') return { error: 'No terminal.' };
     const s = this.get(id, cwd);
+    if (threadId && typeof threadId === 'string') s.threadId = threadId;
     const line = String(command || '').trim();
     if (!line) return { ok: true, cwd: s.cwd };
     if (s.proc) return { error: 'Still running. Stop it first.' };
@@ -75,6 +76,11 @@ class Shells {
     if (IS_WIN && pid) execFile('taskkill', ['/pid', String(pid), '/T', '/F'], () => {});
     else { try { s.proc.kill('SIGTERM'); } catch {} }
     return { ok: true };
+  }
+
+  threadOf(id) {
+    const s = this.map.get(id);
+    return (s && s.threadId) || '';
   }
 
   close(id) {

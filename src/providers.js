@@ -12,21 +12,31 @@ function short(v, n = 160) {
   return s.length > n ? s.slice(0, n) + '…' : s;
 }
 
+// The one value that says what a tool call was about (a file, a search, a link), never raw JSON.
+// Keys are matched without case or underscores, since CLIs spell them differently (Path, file_path).
+const DETAIL_KEYS = ['filepath', 'path', 'absolutepath', 'targetfile', 'notebookpath', 'file', 'filename', 'directorypath', 'searchpath',
+  'pattern', 'query', 'searchquery', 'url', 'command', 'commandline', 'description', 'title', 'prompt', 'action', 'name'];
+const FILE_KEYS = ['filepath', 'path', 'absolutepath', 'targetfile', 'notebookpath', 'file', 'filename'];
+const flatKeys = (input) => {
+  const m = new Map();
+  for (const [k, v] of Object.entries(input)) m.set(k.toLowerCase().replace(/[_-]/g, ''), v);
+  return m;
+};
 function toolDetail(input) {
-  if (!input || typeof input !== 'object') return short(input);
-  return short(
-    input.file_path || input.path || input.absolute_path || input.pattern ||
-    input.url || input.query || input.description || input.prompt || input
-  );
+  if (input == null) return '';
+  if (typeof input !== 'object') return short(input);
+  const m = flatKeys(input);
+  for (const k of DETAIL_KEYS) { const v = m.get(k); if (typeof v === 'string' && v.trim()) return short(v); }
+  for (const v of m.values()) if (typeof v === 'string' && v.trim() && v.length < 200) return short(v);
+  return '';
 }
 
 function touchedFrom(input) {
   if (!input || typeof input !== 'object') return [];
+  const m = flatKeys(input);
   const out = [];
-  for (const k of ['file_path', 'path', 'absolute_path', 'notebook_path']) {
-    if (typeof input[k] === 'string') out.push(input[k]);
-  }
-  return out;
+  for (const k of FILE_KEYS) if (typeof m.get(k) === 'string') out.push(m.get(k));
+  return [...new Set(out)];
 }
 
 // ---------------- Claude Code ----------------
@@ -220,6 +230,15 @@ function agyToolCommand(name, p) {
   return p.command || p.CommandLine || p.commandLine || p.cmd || null;
 }
 
+// Antigravity's tool names, shown like the other CLIs' (Read, Edit, ...).
+const AGY_TOOLS = {
+  read_file: 'Read', view_file: 'Read', view_code_item: 'Read', view_file_outline: 'Read',
+  edit_file: 'Edit', replace_file_content: 'Edit', multi_replace_file_content: 'Edit', write_to_file: 'Write', create_file: 'Write',
+  list_dir: 'List', list_directory: 'List', find_by_name: 'Search', grep_search: 'Search', codebase_search: 'Search',
+  search_web: 'WebSearch', read_url_content: 'WebFetch', manage_task: 'Plan', task_boundary: 'Plan',
+};
+const agyName = (n) => AGY_TOOLS[String(n || '').toLowerCase()] || String(n || 'tool').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
 const antigravity = {
   id: 'antigravity',
   label: 'Antigravity CLI',
@@ -262,7 +281,7 @@ const antigravity = {
         if (s.text_delta) ev.push({ kind: 'text', text: s.text_delta, delta: true });
       } else if (s.step_type === 'tool') {
         const t = s.tool_info || {};
-        const name = t.name || s.tool_name || 'tool';
+        const name = agyName(t.name || s.tool_name);
         const p = t.parameters || {};
         const cmd = agyToolCommand(name, p);
         if (cmd) ev.push({ kind: 'command', id, command: String(cmd) });
@@ -468,4 +487,4 @@ function getProvider(id) {
   return PROVIDERS[id] || custom;
 }
 
-module.exports = { PROVIDERS, getProvider, LIMIT_RE, short, cleanOutput, friendlyError };
+module.exports = { PROVIDERS, getProvider, LIMIT_RE, short, cleanOutput, friendlyError, toolDetail };

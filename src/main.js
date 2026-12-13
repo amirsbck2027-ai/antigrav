@@ -15,6 +15,7 @@ const { GitHub, Repo, gitInfo, gitCheckout, gitInit } = require('./github');
 const efforts = require('./efforts');
 const { Remote } = require('./remote');
 const { Shells } = require('./shells');
+const { findExpo } = require('./links');
 const qrcode = require('qrcode-generator');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
@@ -27,7 +28,27 @@ let hub;
 let web;
 let github;
 let remote;
-const shells = new Shells((ch, p) => send(ch, p));
+// Terminals: output goes to the window, and an Expo Go link in it is lifted into the chat.
+const termTail = new Map(); // terminal id -> last bit of output, so a link split across chunks is found
+const termExpo = new Map(); // terminal id -> the Expo link it printed
+const shells = new Shells((ch, p) => {
+  send(ch, p);
+  if (!hub || !p || !p.id) return;
+  const threadId = shells.threadOf(p.id);
+  if (!threadId) return;
+  if (ch === 'push:termOut') {
+    const tail = ((termTail.get(p.id) || '') + p.data).slice(-600);
+    termTail.set(p.id, tail);
+    const url = findExpo(tail);
+    if (url && termExpo.get(p.id) !== url) { termExpo.set(p.id, url); hub.setExpo(threadId, url, 'Terminal'); }
+  } else if (ch === 'push:termExit') {
+    termTail.delete(p.id);
+    const url = termExpo.get(p.id);
+    termExpo.delete(p.id);
+    const t = hub.thread(threadId);
+    if (url && t && t.expo && t.expo.url === url) hub.setExpo(threadId, '');
+  }
+});
 // What agents get when GitHub is linked. The token lives in memory only.
 let ghSnap = { login: '', token: '' };
 const dataDir = () => app.getPath('userData');
@@ -290,6 +311,7 @@ function registerIpc() {
 
   // ---- threads / chat ----
   h('thread:get', (id) => hub.thread(id));
+  h('thread:expo', ({ id } = {}) => { hub.setExpo(id, ''); return true; }); // Hide: links only come from terminals
   h('thread:new', (opts) => {
     const t = hub.newThread(opts || {});
     send('push:threads', hub.threadList());
@@ -679,11 +701,22 @@ app.whenReady().then(() => {
   hub.on('msg', (m) => send('push:msg', m));
   hub.on('thread', () => send('push:threads', hub.threadList()));
   hub.on('terminal', (e) => send('push:terminal', e));
+  hub.on('expo', (e) => send('push:expo', e));
   hub.on('brain', () => send('push:brain'));
   // Each run uses quota, so read the real numbers again shortly after it ends.
   const after = {};
   hub.on('finished', (id) => { clearTimeout(after[id]); after[id] = setTimeout(() => refreshPlans([id]), 4000); });
-  remote = new Remote({ hub, getConfig: () => config, saveConfig, onChange: () => send('push:remote', remote.status()) });
+  remote = new Remote({
+    hub, getConfig: () => config, saveConfig, onChange: () => send('push:remote', remote.status()),
+    // The phone's Start button: runs a command an AI suggested in a new terminal of that chat.
+    runCommand: (thread, command) => {
+      const id = `${thread.id}-p${Date.now().toString(36)}`;
+      const cwd = hub.wsPath(thread.workspace);
+      const r = shells.run({ id, cwd, command, threadId: thread.id });
+      if (r && !r.error) send('push:termNew', { id, threadId: thread.id, cwd: r.cwd || cwd, command });
+      return r;
+    },
+  });
   registerIpc();
   createWindow();
   if (config.remote && config.remote.on) remote.start().catch(() => {});
