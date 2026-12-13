@@ -5,6 +5,21 @@
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const app = $('#app');
+  // Keep the app the size of what is visible, so the keyboard never pushes the page around.
+  (function fitView() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    const fit = () => {
+      root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+      root.style.setProperty('--vvt', `${Math.round(vv.offsetTop)}px`);
+      root.classList.toggle('kb', vv.height < window.innerHeight - 120);
+      if (window.scrollY) window.scrollTo(0, 0);
+    };
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    fit();
+  })();
   const S = {
     agents: [], threads: [], thread: null, view: 'home', mode: 'solo', pick: localStorage.getItem('pick') || '',
     team: JSON.parse(localStorage.getItem('team') || 'null'), host: '', online: false, sending: false,
@@ -370,6 +385,7 @@
       }
       return;
     }
+    app.classList.remove('lock');
     if (S.view === 'chat' && S.thread) return renderChat();
     if (S.offlineMsg && !S.agents.length) {
       app.innerHTML = `<div class="pair"><div class="p-logo"><img src="/icon.svg" alt=""></div><h1>Can't reach your computer</h1><p>${esc(S.offlineMsg)}</p></div>`;
@@ -583,6 +599,7 @@
     const t = S.thread;
     const a = agent(S.pick);
     const again = !!$('.chat', app);
+    app.classList.add('lock');
     app.innerHTML = `<div class="chat ${again ? 'still' : ''}">
       <header class="top chat-top"><button class="ib round" id="backBtn" aria-label="Back">${icon('back', 20)}</button>
         <div class="ct"><b>${esc(t.title ? plainTitle(t.title) : 'New chat')}</b><small id="ctSub"></small></div><button class="ib round" id="menuBtn" aria-label="More">${icon('more', 20)}</button></header>
