@@ -1,4 +1,4 @@
-/* global S, MOD, memChip, memoryBox, projStep, forecast, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
+/* global S, MOD, memChip, memoryBox, projStep, forecast, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, menuEl, menuAway, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
 // Chat: the message list, the team run card and the composer.
 // Messages are patched in place by id, so streaming never re-draws the page.
 
@@ -8,7 +8,7 @@ const C = {
   agentId: localStorage.getItem('agentId') || '',
   teamIds: JSON.parse(localStorage.getItem('teamIds') || '[]'),
   leadId: localStorage.getItem('leadId') || '',
-  model: {}, effort: {},
+  model: JSON.parse(localStorage.getItem('pickModel') || '{}'), effort: JSON.parse(localStorage.getItem('pickEffort') || '{}'),
   atts: [],
   skill: null, // { name, desc } suggested for the draft
   skillOff: false,
@@ -20,6 +20,8 @@ const saveC = () => {
   localStorage.setItem('agentId', C.agentId);
   localStorage.setItem('teamIds', JSON.stringify(C.teamIds));
   localStorage.setItem('leadId', C.leadId);
+  localStorage.setItem('pickModel', JSON.stringify(C.model));
+  localStorage.setItem('pickEffort', JSON.stringify(C.effort));
 };
 function curAgent() {
   const t = S.thread;
@@ -73,12 +75,114 @@ function pickHtml() {
     return `<button class="pick" id="pickTeam"><span style="display:flex">${ids.slice(0, 4).map((id, i) => `<span style="margin-left:${i ? -7 : 0}px">${logo((agent(id) || {}).provider, 'xs')}</span>`).join('')}</span><b>${ids.length} accounts</b><small class="hide-sm">lead ${esc(lead ? lead.name : '')}</small>${icon('down', 12, 'chev')}</button>`;
   }
   const a = curAgent();
-  const model = C.model[a.id] || a.model || '';
+  loadModels(a);
+  const effs = effortsFor(a);
   const eff = C.effort[a.id] || '';
+  const def = effortDefault(a);
+  const roll = (k) => (C.roll === k ? ' roll-in' : '');
   return `<button class="pick" id="pickAgent">${logo(a.provider, 'xs')}<b>${esc(a.name)}</b>${icon('down', 12, 'chev')}</button>
-    <button class="pick" id="pickModel" title="Model and effort"><small style="display:inline">${esc(shortModel(model) || 'Default model')}${eff ? ` · ${esc(eff)}` : ''}</small>${icon('down', 12, 'chev')}</button>`;
+    <button class="pick pk-btn${roll('model')}" id="pickModel" title="Model"><span class="pk-t">${esc(modelLabel(a))}</span>${icon('down', 12, 'chev')}</button>
+    ${effs.length ? `<button class="pick pk-btn${roll('effort')}" id="pickEffort" title="Thinking">${meterHtml(eff || def)}<span class="pk-t">${esc(eff ? effortName(eff) : 'Thinking')}</span>${icon('down', 12, 'chev')}</button>` : ''}`;
 }
 const shortModel = (m) => String(m || '').replace(/^claude-/, '').replace(/-\d{8}$/, '');
+
+// ---------- model and thinking pickers ----------
+// Friendly names for the reasoning levels the CLIs take, gentlest first.
+const EFFORTS = {
+  none: ['Off', 'Answers straight away', 0], minimal: ['Minimal', 'Barely thinks first', 1],
+  low: ['Light', 'Quick answers', 1], medium: ['Standard', 'Balanced speed and depth', 2],
+  high: ['Extended', 'Thinks longer on hard problems', 3], xhigh: ['Heavy', 'Much longer thinking', 4],
+  max: ['Max', 'Deepest thinking, slowest', 5], ultra: ['Ultra', 'Even deeper than Max', 5],
+  persistent: ['Until done', 'Keeps going until the task is finished', 5],
+};
+const effortName = (e) => (EFFORTS[e] ? EFFORTS[e][0] : String(e || '').replace(/^./, (c) => c.toUpperCase()));
+function meterHtml(e) {
+  const n = e && EFFORTS[e] ? EFFORTS[e][2] : 0;
+  return `<span class="lvl" aria-hidden="true">${[1, 2, 3, 4, 5].map((i) => `<i class="${i <= n ? 'on' : ''}" style="--i:${i}"></i>`).join('')}</span>`;
+}
+function loadModels(a) {
+  if (!a || C.models[a.id] || (C.loadingModels || (C.loadingModels = {}))[a.id]) return;
+  C.loadingModels[a.id] = true;
+  call('models:list', a.id).catch(() => ({ models: [] })).then((ml) => { C.models[a.id] = ml || { models: [] }; delete C.loadingModels[a.id]; composerAgentsChanged(); });
+}
+function modelInfo(a, id) {
+  const ml = C.models[a.id];
+  return (id && ml && ml.info && ml.info[id]) || null;
+}
+function modelLabel(a) {
+  const id = C.model[a.id] || a.model || '';
+  if (!id) return 'Default';
+  const i = modelInfo(a, id);
+  return (i && i.name) || shortModel(id);
+}
+function effortsFor(a) {
+  const ml = C.models[a.id] || {};
+  const i = modelInfo(a, C.model[a.id] || a.model || '');
+  if (i && Array.isArray(i.efforts)) return i.efforts;
+  return ml.efforts || prov(a.provider).efforts || [];
+}
+function effortDefault(a) {
+  const i = modelInfo(a, C.model[a.id] || a.model || '');
+  return (i && i.def) || '';
+}
+// A ChatGPT-style list: name, a line under it, a check on the chosen one. rows: [{ name, desc, on, lead, fn } | { more, rows }]
+function openPicker(anchor, title, rows) {
+  closeMenu();
+  const m = document.createElement('div');
+  m.className = 'menu pk';
+  const flat = [];
+  const row = (r) => { flat.push(r); return `<button class="pk-row ${r.on ? 'on' : ''}" data-i="${flat.length - 1}" role="menuitemradio" aria-checked="${r.on ? 'true' : 'false'}">
+      ${r.lead || ''}<span class="pk-txt"><b>${esc(r.name)}</b>${r.desc ? `<small>${esc(r.desc)}</small>` : ''}</span><span class="pk-check">${r.on ? '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M3.5 8.5l3 3 6-7" /></svg>' : ''}</span></button>`; };
+  let n = 0;
+  m.innerHTML = `<div class="pk-head">${esc(title)}</div>` + rows.map((r) => {
+    if (r.more) {
+      const open = r.rows.some((x) => x.on);
+      return `<div class="pk-more ${open ? 'open' : ''}"><button class="pk-row pk-toggle" data-more="1"><span class="pk-txt"><b>${esc(r.more)}</b></span>${icon('right', 14, 'chev')}</button><div class="pk-sub"><div>${r.rows.map(row).join('')}</div></div></div>`;
+    }
+    return row(r);
+  }).join('');
+  for (const b of m.querySelectorAll('.pk-row')) b.style.setProperty('--d', `${Math.min(n++, 10) * 18}ms`);
+  document.body.appendChild(m);
+  m.setAttribute('role', 'menu');
+  const pick = (b) => {
+    if (b.dataset.more) { b.parentElement.classList.toggle('open'); return; }
+    const r = flat[+b.dataset.i];
+    if (!r) return;
+    for (const x of m.querySelectorAll('.pk-row.on')) { x.classList.remove('on'); x.querySelector('.pk-check').innerHTML = ''; }
+    b.classList.add('on', 'just');
+    b.querySelector('.pk-check').innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16"><path d="M3.5 8.5l3 3 6-7" /></svg>';
+    setTimeout(() => { closeMenu(); r.fn(); }, 170);
+  };
+  m.addEventListener('click', (e) => { const b = e.target.closest('.pk-row'); if (b) pick(b); });
+  m.addEventListener('keydown', (e) => {
+    const list = [...m.querySelectorAll('.pk-row')].filter((b) => b.offsetParent);
+    const at = list.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const k = list[(at + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]; if (k) k.focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeMenu(); anchor.focus(); }
+  });
+  const r = anchor.getBoundingClientRect();
+  const w = m.offsetWidth, h = m.offsetHeight;
+  const x = Math.max(8, Math.min(r.left, innerWidth - w - 8));
+  const up = r.top - h - 8 > 8 || r.bottom + h + 8 > innerHeight;
+  const y = up ? Math.max(8, r.top - h - 8) : r.bottom + 8;
+  m.style.left = `${x}px`;
+  m.style.top = `${y}px`;
+  m.style.transformOrigin = `${Math.round(r.left + r.width / 2 - x)}px ${up ? '100%' : '0'}`;
+  m.classList.add(up ? 'from-below' : 'from-above');
+  menuEl = m;
+  anchor.classList.add('open');
+  m._anchor = anchor;
+  setTimeout(() => document.addEventListener('mousedown', menuAway, true));
+  const on = m.querySelector('.pk-row.on') || m.querySelector('.pk-row');
+  if (on && on.offsetParent) on.focus({ preventScroll: true });
+  return m;
+}
+function pickDone(kind) {
+  saveC();
+  C.roll = kind;
+  composerAgentsChanged();
+  C.roll = '';
+}
 
 function underHtml() {
   if (setting('composerUsage') === false || !S.agents.length) return '';
@@ -202,6 +306,7 @@ function wireComposer(ctx = {}) {
     if (rm) { C.atts.splice(+rm.dataset.rm, 1); drawAtts(); syncBusy(); return; }
     if (t.closest('#pickAgent')) return agentMenu(t.closest('#pickAgent'));
     if (t.closest('#pickModel')) return modelMenu(t.closest('#pickModel'));
+    if (t.closest('#pickEffort')) return effortMenu(t.closest('#pickEffort'));
     if (t.closest('#pickTeam')) return teamMenu(t.closest('#pickTeam'));
     if (t.closest('#skillBtn')) return skillMenu(t.closest('#skillBtn'));
     if (t.closest('#wsBtn')) return wsMenu(t.closest('#wsBtn'));
@@ -299,16 +404,26 @@ async function modelMenu(btn) {
   if (!a) return;
   if (!C.models[a.id]) C.models[a.id] = await call('models:list', a.id).catch(() => ({ models: [] }));
   const ml = C.models[a.id];
-  const cur = C.model[a.id] || a.model || '';
-  const curE = C.effort[a.id] || '';
-  const efforts = ml.efforts || prov(a.provider).efforts || [];
-  openMenu(btn, [
-    { head: 'Model' },
-    { label: 'Default', sub: a.model ? `Account setting: ${a.model}` : 'What the CLI picks', on: !C.model[a.id], fn: () => { delete C.model[a.id]; composerAgentsChanged(); } },
-    ...(ml.models || []).slice(0, 14).map((m) => ({ label: shortModel(m), sub: ml.info && ml.info[m] && ml.info[m].desc ? ml.info[m].desc : '', on: cur === m && !!C.model[a.id], fn: () => { C.model[a.id] = m; composerAgentsChanged(); } })),
-    ...(efforts.length ? ['sep', { head: 'Effort' }, { label: 'Default', on: !curE, fn: () => { delete C.effort[a.id]; composerAgentsChanged(); } },
-      ...efforts.map((x) => ({ label: x[0].toUpperCase() + x.slice(1), on: curE === x, fn: () => { C.effort[a.id] = x; composerAgentsChanged(); } }))] : []),
-  ], { up: true });
+  const chosen = C.model[a.id] || '';
+  const fix = () => { const e = C.effort[a.id]; if (e && !effortsFor(a).includes(e)) delete C.effort[a.id]; };
+  const row = (id) => {
+    const i = (ml.info && ml.info[id]) || {};
+    return { name: i.name || shortModel(id), desc: i.desc || '', on: chosen === id, fn: () => { C.model[a.id] = id; fix(); pickDone('model'); } };
+  };
+  const ids = (ml.models || []).slice(0, 20);
+  const rows = [{ name: 'Default', desc: a.model ? `Uses ${(modelInfo(a, a.model) || {}).name || shortModel(a.model)}, set on this account` : 'Whatever the CLI picks', on: !chosen, fn: () => { delete C.model[a.id]; fix(); pickDone('model'); } }];
+  rows.push(...ids.slice(0, 5).map(row));
+  if (ids.length > 5) rows.push({ more: 'More models', rows: ids.slice(5).map(row) });
+  openPicker(btn, `${prov(a.provider).label} models`, rows);
+}
+function effortMenu(btn) {
+  const a = curAgent();
+  if (!a) return;
+  const cur = C.effort[a.id] || '';
+  const def = effortDefault(a);
+  const rows = [{ name: 'Auto', desc: def ? `The model's usual: ${effortName(def)}` : 'Let the model decide', on: !cur, lead: meterHtml(def), fn: () => { delete C.effort[a.id]; pickDone('effort'); } }];
+  rows.push(...effortsFor(a).map((e) => ({ name: effortName(e), desc: (EFFORTS[e] || [])[1] || '', on: cur === e, lead: meterHtml(e), fn: () => { C.effort[a.id] = e; pickDone('effort'); } })));
+  openPicker(btn, 'Thinking', rows);
 }
 function teamMenu(btn) {
   const draw = () => {
@@ -602,7 +717,7 @@ function paint(el, m, first) {
   const p = el._p;
   const running = m.status === 'running';
   const tm = m.team && m.team.taskTitle ? `#${esc(m.team.taskId || '')} ${esc(m.team.taskTitle)}` : m.team && m.team.phase === 'plan' ? 'planning' : m.team && m.team.phase === 'review' ? 'review' : '';
-  set(p.meta, 'h', [tm, m.model ? shortModel(m.model) : '', m.effort || '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
+  set(p.meta, 'h', [tm, m.model ? shortModel(m.model) : '', m.effort ? effortName(m.effort) : '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
   const th = running && m.thinking && !m.text ? esc(m.thinking.slice(-400)) : '';
   set(p.think, 'h', th);
   p.think.style.display = th ? '' : 'none';

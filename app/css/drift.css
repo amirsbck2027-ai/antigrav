@@ -888,3 +888,52 @@ b.ad { color: var(--ok); font-weight: 500; } b.dl { color: var(--bad); font-weig
 .th-col input::-webkit-color-swatch { border: 0; border-radius: 6px; }
 .th-acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 16px 16px; }
 @media (max-width: 640px) { .df-acts { opacity: 1; } .pal-foot { display: none; } .t-new { opacity: 1; } }
+
+/* Model and thinking pickers: a calm list like ChatGPT's, with a check that draws itself. */
+.menu.out { animation: popout .12s ease forwards; }
+@keyframes popout { to { opacity: 0; transform: translateY(2px) scale(.98); } }
+.pk-btn .pk-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.pk-btn { padding-left: 9px; }
+#cPick .pick { vertical-align: middle; }
+.lvl { display: inline-flex; flex-direction: row; }
+.pk-btn .ic.chev { transition: transform .22s var(--ease); }
+.pk-btn.open { background: var(--raised-2); color: var(--text); border-color: var(--line-2); }
+.pk-btn.open .ic.chev { transform: rotate(180deg); }
+.pk-btn.roll-in .pk-t { animation: rollin .28s var(--ease); }
+.pk-btn.roll-in .lvl i { transition-delay: calc(var(--i) * 30ms); }
+@keyframes rollin { from { opacity: 0; transform: translateY(70%); } }
+.lvl { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; flex: none; }
+.lvl i { width: 3px; height: calc(var(--i) * 2px + 2px); border-radius: 1px; background: var(--line-3); transition: background .25s ease; }
+.lvl i.on { background: currentColor; }
+.menu.pk { width: 300px; padding: 6px; border-radius: 18px; animation: none; transform-origin: 20px 100%; }
+.menu.pk.from-below { animation: pkin .22s var(--spring) both; }
+.menu.pk.from-above { animation: pkdown .22s var(--spring) both; }
+.menu.pk.out { animation: popout .12s ease forwards; }
+@keyframes pkin { from { opacity: 0; transform: translateY(8px) scale(.94); } }
+@keyframes pkdown { from { opacity: 0; transform: translateY(-8px) scale(.94); } }
+.pk-head { padding: 8px 12px 6px; font-size: 12px; color: var(--faint); font-weight: 500; }
+.pk-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 12px; border-radius: 12px; text-align: left; color: var(--text-2); outline: none;
+  animation: pkrow .26s var(--ease) both; animation-delay: var(--d, 0ms); transition: background .12s ease, color .12s ease; }
+@keyframes pkrow { from { opacity: 0; transform: translateY(4px); } }
+.pk-row:hover, .pk-row:focus-visible { background: var(--raised-2); color: var(--text); }
+.pk-row:active { transform: scale(.99); }
+.pk-row.on { color: var(--text); }
+.pk-row .lvl { color: var(--text); }
+.pk-txt { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.pk-txt b { font-weight: 500; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pk-txt small { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pk-check { width: 16px; height: 16px; flex: none; color: var(--text); }
+.pk-check svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pk-row.just .pk-check path { stroke-dasharray: 14; stroke-dashoffset: 14; animation: pkdraw .22s ease forwards; }
+@keyframes pkdraw { to { stroke-dashoffset: 0; } }
+.pk-more .pk-toggle .ic.chev { color: var(--faint); transition: transform .22s var(--ease); }
+.pk-more.open .pk-toggle .ic.chev { transform: rotate(90deg); }
+.pk-sub { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .26s var(--ease); }
+.pk-sub > div { overflow: hidden; }
+.pk-more.open .pk-sub { grid-template-rows: 1fr; }
+.pk-sub .pk-row { animation: none; }
+@media (max-width: 720px) {
+  .menu.pk { width: min(320px, calc(100vw - 16px)); }
+  .pk-btn .lvl + .pk-t { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .menu.pk, .pk-row, .pk-btn .pk-t { animation: none !important; } }
