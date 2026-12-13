@@ -157,14 +157,11 @@ function renderSide() {
   const working = S.agents.filter((a) => a.state === 'working').length;
   const nav = [
     ['overview', 'overview', 'Overview', working ? `${working} working` : '', !!working],
-    ['terminal', 'terminal', 'Terminal', '', false],
     ['brain', 'brain', 'Brain', '', false],
     ['accounts', 'accounts', 'Accounts', S.agents.length ? String(S.agents.length) : '', false],
-    ['github', 'github', 'GitHub', '', false],
-    ['settings', 'gear', 'Settings', '', false],
   ];
   $('#nav').innerHTML = nav.map(([v, ic, label, count, live]) =>
-    `<button class="nav-item ${S.view === v ? 'on' : ''}" data-view="${v}">${icon(ic)}${label}${count ? `<span class="count ${live ? 'live' : ''}">${count}</span>` : ''}</button>`).join('');
+    `<button class="nav-item ${S.view === v ? 'on' : ''}" data-view="${v}"><span class="nv-ic">${icon(ic)}</span><span class="nv-l">${label}</span>${count ? `<span class="count ${live ? 'live' : ''}">${count}</span>` : ''}</button>`).join('');
   $('#threads').innerHTML = threadsHtml();
   moveNavInd();
   renderFoot();
@@ -236,22 +233,21 @@ function renderFoot() {
   else right = `<button class="icon-btn" id="checkUpdate" title="Check for updates">${icon('refresh', 14)}</button>`;
   const accs = S.agents.map((a) => `<button class="sa" data-sa="${a.id}" title="${esc(a.name)} · ${esc(STATE_LABEL[a.state] || a.state)}">${avatar(a, 'sm')}<i class="sdot ${a.state}"></i></button>`).join('');
   $('#sideAccs').innerHTML = S.agents.length ? `<div class="sa-row">${accs}<button class="sa add" data-sa="+" title="Add account">${icon('plus', 13)}</button></div>` : '';
-  $('#sideFoot').innerHTML = `<span class="ver"><b>${esc(userName())}</b><span>Hivemind ${esc(S.version || '')}</span></span><span class="grow"></span>
-    <button class="icon-btn rc-btn ${S.remote && S.remote.on ? 'on' : ''} ${S.remote && S.remote.clients ? 'linked' : ''}" id="phoneBtn" title="Phone remote">${icon('phone', 14)}<i></i></button>
-    <button class="icon-btn" id="palBtn" title="Search and commands (${MOD} K)">${icon('search', 14)}</button>
-    <button class="icon-btn" id="themeBtn" title="Switch theme">${icon('theme', 14)}</button>${right}`;
+  $('#sideFoot').innerHTML = `<span class="me-av">${esc(initials(userName()))}</span><span class="ver"><b>${esc(userName())}</b><span>Hivemind ${esc(S.version || '')}</span></span><span class="grow"></span>
+
+    <button class="icon-btn" id="palBtn" title="Search and commands (${MOD} K)">${icon('search', 14)}</button>${right}
+    <button class="icon-btn gear-btn ${S.view === 'settings' ? 'on' : ''}" id="setBtn" title="Settings (${MOD} ,)">${icon('gear', 15)}</button>`;
   const d = $('#doUpdate');
   if (d) d.onclick = () => call('update:install');
   const c = $('#checkUpdate');
   if (c) c.onclick = checkUpdates;
   $('#palBtn').onclick = openPalette;
-  $('#phoneBtn').onclick = openRemote;
+  $('#setBtn').onclick = () => go('settings');
   $('#sideAccs').onclick = (e) => {
     const b = e.target.closest('[data-sa]');
     if (!b) return;
     if (b.dataset.sa === '+') { go('accounts'); editAgent(); } else newChat(b.dataset.sa);
   };
-  $('#themeBtn').onclick = toggleTheme;
 }
 
 async function checkUpdates() {
@@ -712,12 +708,104 @@ function msgHtml(m) {
     <div class="a-head"><span class="a-av">${avatar(m, 'sm')}</span><span class="n">${esc(m.agentName)}</span><span class="m">${esc(provLabel(m.provider))}${m.model ? ' · ' + esc(m.model) : ''}</span><span class="a-time">${m.t ? clock(m.t) : ''}</span></div>
     ${m.thinking ? `<div class="steps think"><details class="step"><summary><span class="s-ic">${icon('sparkle', 13)}</span><span class="verb">Thought</span><span class="obj">${esc(m.thinking.slice(0, 140))}</span><span class="chev">${icon('right', 12)}</span></summary><pre>${esc(m.thinking)}</pre></details></div>` : ''}
     ${m.steps.length ? `<div class="steps">${m.steps.map((s) => stepHtml(s, running)).join('')}</div>` : ''}
-    ${m.text ? `<div class="body ${running ? 'streaming' : ''}">${md(m.text)}</div>` : ''}
+    ${bodyHtml(m)}
+    ${filesHtml(m)}
     ${running ? `<div class="working-line"><span class="dots"><i></i><i></i><i></i></span><span class="shimmer">${m.text ? 'Writing' : m.note ? esc(m.note.charAt(0).toUpperCase() + m.note.slice(1)) : m.steps.length ? 'Working' : 'Reading the brain'}</span><span class="secs" data-since="${m.t}">${ago(m.t)}</span></div>` : ''}
     ${m.brain && m.brain.length ? `<div class="saved">${m.brain.map((b) => `<div class="s">${icon('brain', 14)}<span><b>${KIND[b.kind] || b.kind}</b> saved to brain · ${esc(b.text.slice(0, 120))}</span></div>`).join('')}</div>` : ''}
     ${m.error ? errHtml(m) : ''}
-    ${!running && !m.error && m.text ? `<div class="a-foot">${secs ? `<span class="af">${icon('clock', 12)}${secs}</span>` : ''}${tok ? `<span class="af">${icon('cpu', 12)}${tok}</span>` : ''}<span class="grow"></span><button class="m-act" data-copy="${m.id}" title="Copy reply">${icon('copy', 13)}</button></div>` : ''}
+    ${!running && !m.error && m.text && TW[m.id] == null ? `<div class="a-foot">${secs ? `<span class="af">${icon('clock', 12)}${secs}</span>` : ''}${tok ? `<span class="af">${icon('cpu', 12)}${tok}</span>` : ''}<span class="grow"></span><button class="m-act" data-copy="${m.id}" title="Copy reply">${icon('copy', 13)}</button></div>` : ''}
   </div>`;
+}
+
+// The reply text. While it is being typed out, only the part typed so far shows.
+function bodyHtml(m) {
+  if (!m.text) return '';
+  const full = m.text.length;
+  const n = TW[m.id] != null ? Math.min(TW[m.id], full) : full;
+  const typing = n < full;
+  return `<div class="body ${m.status === 'running' ? 'streaming' : ''} ${typing || m.status === 'running' ? 'typing' : ''}">${md(typing ? m.text.slice(0, n) : m.text)}</div>`;
+}
+
+// Files the AI made in this reply, and pictures it names, shown under the text.
+const IMG_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+const MADE = new Set(['Write', 'write_file', 'write_to_file', 'create_file', 'NotebookEdit']);
+const PATH_RE = /(?:^|[\s`'"(\[])((?:[A-Za-z]:[\\/]|[.~/\\])?[\w.~\\/-]*[\w-]\.(?:png|jpe?g|gif|webp|svg|bmp|avif))(?=[\s`'").,;:\]]|$)/gim;
+S.media = {};
+function msgFiles(m) {
+  const out = [];
+  const seen = new Set();
+  const add = (p, how) => {
+    p = String(p || '').trim().replace(/^["'`]|["'`]$/g, '');
+    const key = !p ? '' : absPath(p).replace(/\\/g, '/').replace(/\/\.\//g, '/').toLowerCase();
+    if (!p || p.endsWith('…') || p.length > 400 || seen.has(key)) return;
+    seen.add(key);
+    out.push({ p, img: IMG_RE.test(p), how });
+  };
+  for (const s of m.steps || []) {
+    if (s.isError) continue;
+    if (MADE.has(s.name)) (s.files && s.files.length ? s.files : [s.detail]).forEach((f) => add(f, 'made'));
+    else if (s.files) s.files.filter((f) => IMG_RE.test(f)).forEach((f) => add(f, 'made'));
+  }
+  const inMd = new Set([...(m.text || '').matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)].map((x) => x[1]));
+  for (const x of (m.text || '').matchAll(PATH_RE)) {
+    if (!inMd.has(x[1])) add(x[1], 'named');
+  }
+  return out.slice(0, 12);
+}
+const mediaKey = (p) => `${(S.thread || {}).workspace || ''}|${p}`;
+function absPath(p) {
+  if (/^([A-Za-z]:[\\/]|\/|\\\\)/.test(p)) return p;
+  const ws = (S.thread || {}).workspace || '';
+  const sep = ws.includes('\\') ? '\\' : '/';
+  return ws + sep + p.replace(/^\.[\\/]/, '').replace(/[\\/]/g, sep);
+}
+function filesHtml(m) {
+  const list = msgFiles(m).filter((f) => f.how === 'made' || !(S.media[mediaKey(f.p)] || {}).missing);
+  if (!list.length) return '';
+  const pics = list.filter((f) => f.img);
+  const docs = list.filter((f) => !f.img);
+  const pic = (f) => {
+    const r = S.media[mediaKey(f.p)] || {};
+    return `<button class="m-img ${r.url ? 'ok' : r.missing ? 'gone' : ''}" data-img="${esc(f.p)}" title="${esc(f.p)}">${r.url ? `<img src="${r.url}" alt="">` : r.missing ? `${icon('alert', 14)}<span>Not found</span>` : '<span class="ph"></span>'}<span class="cap">${esc(baseName(f.p))}</span></button>`;
+  };
+  const doc = (f) => {
+    const ext = (/\.(\w{1,6})$/.exec(f.p) || [0, 'file'])[1].toLowerCase();
+    return `<div class="m-file" title="${esc(f.p)}"><span class="fx" data-ext="${esc(ext)}">${esc(ext.slice(0, 4))}</span><span class="fn"><b>${esc(baseName(f.p))}</b><small>${f.how === 'made' ? 'Created' : 'File'} · ${esc(f.p.length > 46 ? '…' + f.p.slice(-45) : f.p)}</small></span>
+      <button class="icon-btn" data-openfile="${esc(f.p)}" title="Open">${icon('external', 13)}</button><button class="icon-btn" data-showfile="${esc(f.p)}" title="Show in folder">${icon('folder', 13)}</button></div>`;
+  };
+  return `<div class="m-files">${pics.length ? `<div class="m-pics n${Math.min(pics.length, 3)}">${pics.map(pic).join('')}</div>` : ''}${docs.map(doc).join('')}</div>`;
+}
+// Loads pictures for [data-img] placeholders (the page cannot read files itself).
+function hydrateMedia(root) {
+  for (const el of $$('[data-img]', root || main())) {
+    const p = el.dataset.img;
+    const k = mediaKey(p);
+    const r = S.media[k];
+    if (r && (r.url || r.missing)) { paintImg(el, r); continue; }
+    if (r && r.busy) continue;
+    S.media[k] = { busy: true };
+    hive.call('file:preview', { path: p, cwd: (S.thread || {}).workspace }).then((x) => {
+      S.media[k] = x && x.url ? { url: x.url, path: x.path } : { missing: true, path: x && x.path };
+      for (const e of $$('[data-img]')) if (e.dataset.img === p) paintImg(e, S.media[k]);
+    }).catch(() => { S.media[k] = { missing: true }; });
+  }
+}
+function paintImg(el, r) {
+  if (el.classList.contains('ok') || el.classList.contains('gone')) return;
+  const cap = el.querySelector('.cap');
+  if (r.url) { el.classList.add('ok'); el.innerHTML = `<img src="${r.url}" alt="">${cap ? cap.outerHTML : ''}`; }
+  else { el.classList.add('gone'); el.innerHTML = `${icon('alert', 14)}<span>Not found</span>${cap ? cap.outerHTML : ''}`; }
+}
+function openPic(p) {
+  const r = S.media[mediaKey(p)] || {};
+  if (!r.url) return call('shell:openPath', r.path || absPath(p));
+  modal(`<div class="pic-view"><img src="${r.url}" alt=""><div class="pv-bar"><span class="pv-n" title="${esc(r.path || p)}">${esc(baseName(p))}</span><span class="grow"></span>
+    <button class="btn sm" id="pvShow">${icon('folder', 13)}Show in folder</button><button class="btn sm primary" id="pvOpen">${icon('external', 13)}Open</button></div></div>`, (el) => {
+    el.classList.add('wide');
+    S.modalClose = () => el.classList.remove('wide');
+    $('#pvOpen', el).onclick = () => { call('shell:openPath', r.path || absPath(p)); closeModal(); };
+    $('#pvShow', el).onclick = () => { call('shell:showItem', r.path || absPath(p)); closeModal(); };
+  });
 }
 
 // Is this account running in this chat? (A CLI account can work in several chats at once.)
@@ -1110,15 +1198,16 @@ function renderChat() {
   const empty = !t.messages.length;
   const team = isTeam(t);
   document.body.dataset.scene = empty ? 'welcome' : 'chat';
-  setTop(empty ? `<span class="grow"></span>${searchBtn()}` : `<span class="title" id="ctitle" title="Double-click to rename">${esc(t.title)}</span><span class="grow"></span>
-    ${searchBtn()}<button class="icon-btn" id="chatMore" title="Chat options">${icon('more', 15)}</button>`, !empty);
+  setTop(empty ? `<span class="grow"></span>${searchBtn()}${cpButtons()}` : `<span class="title" id="ctitle" title="Double-click to rename">${esc(t.title)}</span><span class="grow"></span>
+    ${searchBtn()}${cpButtons()}<button class="icon-btn" id="chatMore" title="Chat options">${icon('more', 15)}</button>`, !empty);
+  cpWire();
   wireTop();
   if (empty) {
     const words = (team ? `What should the team build, ${userName()}?` : `What's up next, ${userName()}?`).split(' ');
-    main().innerHTML = `<div class="welcome ${team ? 'team' : ''}"><div class="w-top"><div class="col wide">
+    main().innerHTML = `<div class="chat-split"><div class="welcome ${team ? 'team' : ''}"><div class="w-top"><div class="col wide">
       <h1 class="greet"><span class="mark">${icon(team ? 'team' : 'logo', 22)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
       <div class="scard" id="scard">${statsShell()}</div></div></div>
-      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div>`;
+      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
     main().onclick = async (e) => {
       const tb = e.target.closest('[data-stab]');
       if (tb) { S.st.tab = tb.dataset.stab; $$('#scard .s-tabs button').forEach((b) => b.classList.toggle('on', b === tb)); $('#sBody').innerHTML = statsBody(); return; }
@@ -1131,8 +1220,8 @@ function renderChat() {
     main().onchange = (e) => { if (e.target.id === 'sProj') { S.st.project = e.target.value; loadStats(); } };
     loadStats();
   } else {
-    main().innerHTML = `<div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
-      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div>`;
+    main().innerHTML = `<div class="chat-split"><div class="chat"><div class="scroll" id="scroll"><div class="col"><div class="msgs">${t.messages.map(msgHtml).join('')}</div></div></div>
+      <div class="composer-area"><div class="col">${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
     main().onclick = (e) => {
       const cp = e.target.closest('[data-copy]');
       if (cp) { const m = S.thread.messages.find((x) => x.id === cp.dataset.copy); if (m) copyText(m.text || '', cp); return; }
@@ -1142,6 +1231,12 @@ function renderChat() {
       if (g) { const el = document.querySelector(`[data-mid="${g.dataset.goto}"]`); if (el) { el.scrollIntoView({ behavior: REDUCED ? 'auto' : 'smooth', block: 'start' }); el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); } return; }
       const n = e.target.closest('[data-note]');
       if (n) { openNote(n.dataset.note); return; }
+      const im = e.target.closest('.m-img[data-img]');
+      if (im) { openPic(im.dataset.img); return; }
+      const of = e.target.closest('[data-openfile]');
+      if (of) { const r = S.media[mediaKey(of.dataset.openfile)] || {}; call('shell:openPath', r.path || absPath(of.dataset.openfile)); return; }
+      const sf = e.target.closest('[data-showfile]');
+      if (sf) { call('shell:showItem', absPath(sf.dataset.showfile)); return; }
       const w = e.target.closest('[data-wiki]');
       if (w) openNote(w.dataset.wiki);
     };
@@ -1175,6 +1270,8 @@ function renderChat() {
   d.focus();
   applyAccent();
   refreshUsageLine();
+  drawPanel();
+  hydrateMedia();
   scrollBottom();
 }
 
@@ -1896,7 +1993,14 @@ function patchMsg(threadId, msg) {
   if (S.view !== 'chat' || S.threadId !== threadId || !S.thread) return;
   const i = S.thread.messages.findIndex((m) => m.id === msg.id);
   if (i < 0) return;
+  const old = S.thread.messages[i];
   S.thread.messages[i] = msg;
+  cpOnMsg(threadId);
+  const was = (old.text || '').length;
+  if (!REDUCED && setting('motion') !== 'off' && msg.role !== 'user' && msg.role !== 'team' && (msg.text || '').length > was) {
+    if (TW[msg.id] == null) TW[msg.id] = was;
+    twStart();
+  }
   const el = document.querySelector(`[data-mid="${msg.id}"]`);
   if (!el) return;
   const sc = $('#scroll');
@@ -1919,6 +2023,50 @@ function patchMsg(threadId, msg) {
     for (const x of $$('.saved .s, .err', nel)) x.classList.add('pop-in');
   }
   if (near) scrollBottom();
+  hydrateMedia(nel);
+}
+
+// ---------- typing out replies ----------
+// Text arrives in bursts. Instead of jumping in, it is revealed a few words at a time, faster
+// when more is waiting, so a reply reads like it is being typed.
+const TW = {};
+let twRaf = 0;
+let twLast = 0;
+function twStart() { if (!twRaf) twRaf = requestAnimationFrame(twTick); }
+function twTick(now) {
+  twRaf = 0;
+  if (now - twLast < 30) return twStart();
+  twLast = now;
+  let more = false;
+  for (const id of Object.keys(TW)) {
+    const m = S.view === 'chat' && S.thread && S.thread.messages.find((x) => x.id === id);
+    if (!m) { delete TW[id]; continue; }
+    const text = m.text || '';
+    const full = text.length;
+    let n = TW[id];
+    if (n < full) {
+      const step = Math.max(3, Math.ceil((full - n) / 9));
+      let k = Math.min(full, n + step);
+      while (k < full && k - n < step + 14 && !/\s/.test(text[k])) k++;
+      TW[id] = k;
+      n = k;
+    }
+    const el = document.querySelector(`[data-mid="${id}"]`);
+    if (n >= full) {
+      delete TW[id];
+      if (el) patchMsg(S.thread.id, m);
+      continue;
+    }
+    more = true;
+    if (!el) continue;
+    const b = el.querySelector(':scope > .body');
+    const nb = htmlNode(bodyHtml(m));
+    if (b) morph(b, nb);
+    else { const h = el.querySelector(':scope > .m-files') || el.querySelector(':scope > .working-line') || null; el.insertBefore(nb, h); }
+    const sc = $('#scroll');
+    if (sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) sc.scrollTop = sc.scrollHeight;
+  }
+  if (more) twStart();
 }
 
 // Live "12s" counters for running work.
@@ -2832,7 +2980,8 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'k' || k === 'p') { e.preventDefault(); $('#palBack').classList.contains('show') ? closePalette() : openPalette(); }
   else if (k === 'n') { e.preventDefault(); newChat(null, e.shiftKey); }
-  else if (['1', '2', '3', '4'].includes(k)) { e.preventDefault(); go(['overview', 'terminal', 'brain', 'accounts'][+k - 1]); }
+  else if (['1', '2', '3'].includes(k)) { e.preventDefault(); go(['overview', 'brain', 'accounts'][+k - 1]); }
+  else if (k === '`' || k === 'j') { e.preventDefault(); if (S.view === 'chat' && S.thread) cpToggle('term'); }
   else if (k === ',') { e.preventDefault(); go('settings'); }
   else if (k === 'b' && !e.shiftKey) { e.preventDefault(); setSide(document.body.classList.contains('side-off')); }
   else if (k === 'g' && e.shiftKey) { e.preventDefault(); go('github'); }

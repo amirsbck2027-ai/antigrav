@@ -14,6 +14,7 @@ const { scan, syncShared } = require('./abilities');
 const { GitHub, Repo, gitInfo, gitCheckout, gitInit } = require('./github');
 const efforts = require('./efforts');
 const { Remote } = require('./remote');
+const { Shells } = require('./shells');
 const qrcode = require('qrcode-generator');
 
 const COLORS = ['#d9875f', '#8ea3d4', '#8fb996', '#b79ad0', '#d48c8c', '#7fb5bf', '#cdb06e', '#a3ab8e'];
@@ -26,6 +27,7 @@ let hub;
 let web;
 let github;
 let remote;
+const shells = new Shells((ch, p) => send(ch, p));
 // What agents get when GitHub is linked. The token lives in memory only.
 let ghSnap = { login: '', token: '' };
 const dataDir = () => app.getPath('userData');
@@ -520,6 +522,25 @@ function registerIpc() {
     return r.canceled ? null : r.filePaths[0];
   });
   h('shell:openPath', (p) => shell.openPath(p));
+  h('shell:showItem', (p) => { if (typeof p === 'string' && fs.existsSync(p)) shell.showItemInFolder(p); return true; });
+  // Terminals the user opens inside a chat.
+  h('term:run', (o) => shells.run(o || {}));
+  h('term:kill', (id) => shells.kill(id));
+  h('term:close', (id) => shells.close(id));
+  // A file an agent made, for showing in the chat: pictures come back as data URLs (the page
+  // cannot load file:// pictures), anything else as its size so it can show as a file card.
+  h('file:preview', ({ path: p, cwd } = {}) => {
+    if (typeof p !== 'string' || !p) return { error: 'No file.' };
+    const full = path.resolve(typeof cwd === 'string' && cwd ? cwd : os.homedir(), p);
+    let st;
+    try { st = fs.statSync(full); } catch { return { missing: true, path: full }; }
+    if (!st.isFile()) return { missing: true, path: full };
+    const ext = path.extname(full).slice(1).toLowerCase();
+    const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif' };
+    const out = { path: full, size: st.size, ext };
+    if (MIME[ext] && st.size <= 6 * 1024 * 1024) out.url = `data:${MIME[ext]};base64,${fs.readFileSync(full).toString('base64')}`;
+    return out;
+  });
   h('clip:write', (text) => { clipboard.writeText(String(text || '').slice(0, 2e6)); return true; });
   h('shell:openExternal', (url) => (/^https:\/\/(github\.com|cli\.github\.com|developers\.cloudflare\.com)\//.test(url) ? shell.openExternal(url) : { error: 'Only GitHub links open from here.' }));
   h('stats:get', (opts) => stats(opts || {}));
@@ -676,5 +697,5 @@ function planTimer() {
   planIv = setInterval(() => refreshPlans(), (config.settings.refreshMin || 5) * 60 * 1000);
 }
 
-app.on('before-quit', () => { if (hub) hub.stopAll(); if (remote) remote.stop(true); });
+app.on('before-quit', () => { shells.stopAll(); if (hub) hub.stopAll(); if (remote) remote.stop(true); });
 app.on('window-all-closed', () => app.quit());

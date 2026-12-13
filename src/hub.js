@@ -491,7 +491,7 @@ class Hub extends EventEmitter {
       case 'tool': {
         const same = ev.id && msg.steps.find((s) => s.id === ev.id);
         if (same) { if (ev.detail) same.detail = ev.detail; break; }
-        msg.steps.push({ type: 'tool', id: ev.id || uid(), name: ev.name, detail: ev.detail, output: null });
+        msg.steps.push({ type: 'tool', id: ev.id || uid(), name: ev.name, detail: ev.detail, output: null, ...(ev.touched && ev.touched.length ? { files: ev.touched.slice(0, 6) } : {}) });
         live.lastLine = `${ev.name} ${ev.detail || ''}`;
         for (const f of ev.touched || []) if (!live.touched.includes(f)) live.touched.push(f);
         this.term(agent, thread.id, 'tool', `${ev.name} ${ev.detail || ''}`);

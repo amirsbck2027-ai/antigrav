@@ -4,6 +4,7 @@
 
   function inline(s) {
     return s
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => (/^data:image\//.test(src) ? `<img class="md-pic" src="${src}" alt="${alt}">` : `<button class="m-img md" data-img="${src}" data-openfile="${src}" title="${alt || src}"><span class="ph"></span></button>`))
       .replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`)
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')

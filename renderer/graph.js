@@ -134,49 +134,120 @@
     const focus = () => hover || selected;
     const matches = (n) => !filter || n.name.toLowerCase().includes(filter);
 
+    // Stars and soft nebula behind the notes. Stars drift a little slower than the notes when you
+    // pan, which gives the view depth.
+    const stars = Array.from({ length: 170 }, () => ({ x: Math.random(), y: Math.random(), z: 0.25 + Math.random() * 0.75, p: Math.random() * 6.28 }));
+    const rgba = (c, a) => {
+      const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(String(c || '').trim());
+      if (!m) return `rgba(138,180,248,${a})`;
+      let h = m[1];
+      if (h.length === 3) h = h.split('').map((x) => x + x).join('');
+      const v = parseInt(h, 16);
+      return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${a})`;
+    };
+    const quad = (a, m, b, p) => (1 - p) * (1 - p) * a + 2 * (1 - p) * p * m + p * p * b;
+
+    function backdrop(now) {
+      const t = REDUCED ? 0 : now / 9000;
+      const R = Math.max(W, H) * 0.6;
+      const blobs = [
+        [0.26 + Math.sin(t) * 0.06, 0.3 + Math.cos(t * 0.8) * 0.06, colors.accent, 0.12],
+        [0.76 + Math.cos(t * 0.7) * 0.06, 0.72 + Math.sin(t * 0.9) * 0.05, '#c58af9', 0.085],
+        [0.6 + Math.sin(t * 0.5) * 0.04, 0.18 + Math.sin(t * 1.3) * 0.05, '#78d9ec', 0.055],
+      ];
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 1;
+      for (const [bx, by, c, a] of blobs) {
+        const g = ctx.createRadialGradient(bx * W, by * H, 0, bx * W, by * H, R);
+        g.addColorStop(0, rgba(c, a));
+        g.addColorStop(1, rgba(c, 0));
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+      }
+      ctx.fillStyle = colors.text;
+      for (const s of stars) {
+        const x = (((s.x * W + view.x * s.z * 0.18) % W) + W) % W;
+        const y = (((s.y * H + view.y * s.z * 0.18) % H) + H) % H;
+        const tw = REDUCED ? 0.6 : 0.3 + 0.7 * (Math.sin((now / 1100) * (0.5 + s.z) + s.p) + 1) / 2;
+        ctx.globalAlpha = tw * s.z * 0.5;
+        const z = s.z * 1.5;
+        ctx.fillRect(x, y, z, z);
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
     function draw(now) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
+      backdrop(now);
       const f = focus();
       const near = f ? adj.get(f.id) : null;
       const lit = (n) => !f || n === f || near.has(n.id);
+      const rich = links.length < 900;
 
-      // links
-      ctx.lineWidth = Math.max(0.6, Math.min(1.4, view.s));
+      // links: soft curves that blend from one note's color to the other's
+      const base = Math.max(0.6, Math.min(1.5, view.s));
       for (const l of links) {
         const on = f && (l.s === f || l.t === f);
         const dim = (f && !on) || (filter && !(matches(l.s) && matches(l.t)));
-        ctx.strokeStyle = on ? (f.type === 'agent' ? f.c : colors.accent) : l.kind === 'wrote' ? l.s.c : colors.muted;
-        ctx.globalAlpha = on ? 0.85 : dim ? 0.04 : l.kind === 'wrote' ? 0.22 : 0.2;
+        const ax = sx(l.s.x); const ay = sy(l.s.y); const bx = sx(l.t.x); const by = sy(l.t.y);
+        l.mx = (ax + bx) / 2 - (by - ay) * 0.12;
+        l.my = (ay + by) / 2 + (bx - ax) * 0.12;
+        if (dim) { ctx.strokeStyle = colors.muted; ctx.globalAlpha = 0.03; } else if (rich || on) {
+          const g = ctx.createLinearGradient(ax, ay, bx, by);
+          g.addColorStop(0, on && f.type === 'agent' ? f.c : l.s.c);
+          g.addColorStop(1, on && f.type === 'agent' ? f.c : l.t.c);
+          ctx.strokeStyle = g;
+          ctx.globalAlpha = on ? 0.95 : l.kind === 'wrote' ? 0.3 : 0.24;
+        } else { ctx.strokeStyle = colors.muted; ctx.globalAlpha = 0.2; }
+        ctx.lineWidth = on ? base * 1.6 : base;
         ctx.beginPath();
-        ctx.moveTo(sx(l.s.x), sy(l.s.y));
-        ctx.lineTo(sx(l.t.x), sy(l.t.y));
+        ctx.moveTo(ax, ay);
+        ctx.quadraticCurveTo(l.mx, l.my, bx, by);
         ctx.stroke();
       }
 
-      // flowing sparks along the focused node's links
-      if (f && !REDUCED) {
-        if (particles.length < 40 && Math.random() < 0.5) {
-          const ls = links.filter((l) => l.s === f || l.t === f);
-          if (ls.length) {
-            const l = ls[(Math.random() * ls.length) | 0];
-            particles.push({ l, p: 0, out: l.s === f, v: 0.008 + Math.random() * 0.012 });
+      // sparks: a few drift along random links all the time, many along the focused note's links
+      if (!REDUCED && links.length) {
+        if (f) {
+          if (particles.filter((q) => q.focus).length < 46 && Math.random() < 0.6) {
+            const ls = links.filter((l) => l.s === f || l.t === f);
+            if (ls.length) { const l = ls[(Math.random() * ls.length) | 0]; particles.push({ l, p: 0, out: l.s === f, v: 0.008 + Math.random() * 0.014, focus: true }); }
           }
         }
-        ctx.fillStyle = f.type === 'agent' ? f.c : colors.accent;
-        particles = particles.filter((q) => (q.l.s === f || q.l.t === f) && (q.p += q.v) < 1);
+        if (particles.filter((q) => !q.focus).length < Math.min(16, links.length) && Math.random() < 0.09) {
+          const l = links[(Math.random() * links.length) | 0];
+          particles.push({ l, p: 0, out: Math.random() < 0.5, v: 0.004 + Math.random() * 0.006 });
+        }
+        particles = particles.filter((q) => (!q.focus || q.l.s === f || q.l.t === f) && (q.p += q.v) < 1);
+        ctx.globalCompositeOperation = 'lighter';
         for (const q of particles) {
           const a = q.out ? q.l.s : q.l.t;
           const b = q.out ? q.l.t : q.l.s;
-          ctx.globalAlpha = Math.sin(q.p * Math.PI) * 0.9;
-          ctx.beginPath();
-          ctx.arc(sx(a.x + (b.x - a.x) * q.p), sy(a.y + (b.y - a.y) * q.p), 1.6, 0, 6.29);
-          ctx.fill();
+          const c = q.focus && f.type === 'agent' ? f.c : b.c;
+          const A = { x: sx(a.x), y: sy(a.y) }; const B = { x: sx(b.x), y: sy(b.y) };
+          const fade = Math.sin(q.p * Math.PI);
+          for (let k = 0; k < 5; k++) {
+            const p = Math.max(0, q.p - k * 0.018);
+            const x = quad(A.x, q.l.mx, B.x, p); const y = quad(A.y, q.l.my, B.y, p);
+            ctx.globalAlpha = fade * (q.focus ? 0.9 : 0.55) * (1 - k / 5);
+            ctx.fillStyle = k ? c : '#ffffff';
+            ctx.beginPath();
+            ctx.arc(x, y, (k ? 1.6 : 1.4) * (1 - k / 7), 0, 6.29);
+            ctx.fill();
+          }
+          const x = quad(A.x, q.l.mx, B.x, q.p); const y = quad(A.y, q.l.my, B.y, q.p);
+          const g = ctx.createRadialGradient(x, y, 0, x, y, 7);
+          g.addColorStop(0, rgba(c, 0.5 * fade)); g.addColorStop(1, rgba(c, 0));
+          ctx.globalAlpha = 1; ctx.fillStyle = g;
+          ctx.fillRect(x - 7, y - 7, 14, 14);
         }
+        ctx.globalCompositeOperation = 'source-over';
       } else particles = [];
 
-      // nodes
+      // nodes: glowing spheres; busy notes get an orbit, agents a turning ring
       const t = now - born;
+      const spin = REDUCED ? 0 : now / 1400;
       for (const n of nodes) {
         const grow = REDUCED ? 1 : Math.max(0, Math.min(1, (t - n.born * 9) / 420));
         if (grow <= 0) continue;
@@ -184,39 +255,85 @@
         const r = n.r * Math.max(0.6, Math.min(1.8, Math.sqrt(view.s))) * (grow < 1 ? ease * (1 + 0.25 * Math.sin(grow * Math.PI)) : 1);
         const x = sx(n.x);
         const y = sy(n.y);
-        if (x < -40 || y < -40 || x > W + 40 || y > H + 40) continue;
+        n.sr = r;
+        if (x < -60 || y < -60 || x > W + 60 || y > H + 60) continue;
         const dim = (f && !lit(n)) || (filter && !matches(n));
-        ctx.globalAlpha = dim ? 0.13 : 1;
-        if (n.type === 'agent' || n === f || (filter && matches(n))) {
-          const pulse = REDUCED ? 0 : (Math.sin(now / 600 + n.born) + 1) / 2;
-          ctx.globalAlpha = dim ? 0.08 : 0.16 + pulse * 0.12;
-          ctx.fillStyle = n.c;
-          ctx.beginPath();
-          ctx.arc(x, y, r * (2.1 + pulse * 0.5), 0, 6.29);
-          ctx.fill();
-          ctx.globalAlpha = dim ? 0.13 : 1;
+        const pulse = REDUCED ? 0.5 : (Math.sin(now / 700 + n.born) + 1) / 2;
+        const hot = n.type === 'agent' || n === f || (filter && matches(n)) || n.deg >= 4;
+        // halo
+        if (n.type !== 'ghost') {
+          ctx.globalCompositeOperation = 'lighter';
+          const hr = r * (hot ? 4.2 + pulse * 1.2 : 3);
+          const g = ctx.createRadialGradient(x, y, 0, x, y, hr);
+          g.addColorStop(0, rgba(n.c, dim ? 0.04 : hot ? 0.34 : 0.18));
+          g.addColorStop(1, rgba(n.c, 0));
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = g;
+          ctx.fillRect(x - hr, y - hr, hr * 2, hr * 2);
+          ctx.globalCompositeOperation = 'source-over';
         }
+        ctx.globalAlpha = dim ? 0.14 : 1;
         if (n.type === 'ghost') {
           ctx.strokeStyle = n.c;
-          ctx.lineWidth = 1.2;
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([2, 2.5]);
+          ctx.lineDashOffset = -spin * 6;
           ctx.beginPath();
-          ctx.arc(x, y, r, 0, 6.29);
+          ctx.arc(x, y, r + 0.5, 0, 6.29);
           ctx.stroke();
+          ctx.setLineDash([]);
         } else {
-          ctx.fillStyle = n.c;
+          const g = ctx.createRadialGradient(x - r * 0.38, y - r * 0.42, r * 0.08, x, y, r);
+          g.addColorStop(0, 'rgba(255,255,255,0.95)');
+          g.addColorStop(0.32, n.c);
+          g.addColorStop(1, rgba(n.c, 0.78));
+          ctx.fillStyle = g;
           ctx.beginPath();
           ctx.arc(x, y, r, 0, 6.29);
+          ctx.fill();
+        }
+        if (n.type === 'agent' && !dim) {
+          ctx.strokeStyle = n.c;
+          ctx.lineWidth = 1.6;
+          for (let k = 0; k < 3; k++) {
+            const a0 = spin * 1.6 + (k * Math.PI * 2) / 3;
+            ctx.globalAlpha = 0.85;
+            ctx.beginPath();
+            ctx.arc(x, y, r + 5, a0, a0 + 1.3);
+            ctx.stroke();
+          }
+        } else if (n.deg >= 4 && n.type !== 'ghost' && !dim && view.s > 0.45) {
+          ctx.strokeStyle = n.c;
+          ctx.lineWidth = 0.8;
+          ctx.globalAlpha = 0.35;
+          ctx.beginPath();
+          ctx.ellipse(x, y, r + 7, (r + 7) * 0.42, -0.5, 0, 6.29);
+          ctx.stroke();
+          const a = spin * (1 + (n.born % 3) * 0.3) + n.born;
+          const ox = Math.cos(a) * (r + 7); const oy = Math.sin(a) * (r + 7) * 0.42;
+          const c = Math.cos(-0.5); const s = Math.sin(-0.5);
+          ctx.globalAlpha = 0.95;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(x + ox * c - oy * s, y + ox * s + oy * c, 1.3, 0, 6.29);
           ctx.fill();
         }
         if (n === selected) {
-          ctx.strokeStyle = colors.text;
+          ctx.strokeStyle = n.c;
           ctx.lineWidth = 1.5;
-          ctx.globalAlpha = 0.9;
+          for (let k = 0; k < 2; k++) {
+            const p = REDUCED ? 0.3 : ((now / 1500 + k / 2) % 1);
+            ctx.globalAlpha = 0.8 * (1 - p);
+            ctx.beginPath();
+            ctx.arc(x, y, r + 3 + p * 20, 0, 6.29);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = colors.text;
+          ctx.globalAlpha = 0.95;
           ctx.beginPath();
-          ctx.arc(x, y, r + 3.5, 0, 6.29);
+          ctx.arc(x, y, r + 3, 0, 6.29);
           ctx.stroke();
         }
-        n.sr = r;
       }
 
       // labels
@@ -229,12 +346,12 @@
         const dim = (f && !lit(n)) || (filter && !matches(n));
         if (dim && n !== f) continue;
         const x = sx(n.x);
-        const y = sy(n.y) + (n.sr || n.r) + 4;
-        ctx.font = `${n === f ? 600 : n.type === 'agent' ? 600 : 500} ${n === f ? 12.5 : 11.5}px Inter, "Segoe UI", system-ui, sans-serif`;
-        ctx.globalAlpha = n === f ? 1 : n.type === 'ghost' ? 0.55 : 0.85;
-        ctx.fillStyle = colors.bg;
+        const y = sy(n.y) + (n.sr || n.r) + (n.type === 'agent' ? 9 : 5);
+        ctx.font = `${n === f || n.type === 'agent' ? 600 : 500} ${n === f ? 12.5 : 11.5}px Inter, "Segoe UI", system-ui, sans-serif`;
+        ctx.globalAlpha = n === f ? 1 : n.type === 'ghost' ? 0.55 : 0.88;
         const label = n.name.length > 34 ? n.name.slice(0, 33) + '…' : n.name;
-        ctx.lineWidth = 3;
+        ctx.lineWidth = 4;
+        ctx.lineJoin = 'round';
         ctx.strokeStyle = colors.bg;
         ctx.strokeText(label, x, y);
         ctx.fillStyle = n.type === 'agent' ? n.c : colors.text;
