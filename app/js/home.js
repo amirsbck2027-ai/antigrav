@@ -58,11 +58,25 @@ async function drawOv() {
     <div class="heat">${heat}</div>`;
 }
 
-function meter(label, w) {
+// Where this window is heading at the current pace: { hit, txt } or null when it is too early to tell.
+function forecast(w, spanMs) {
+  if (!w || w.used == null || !w.resetsAt) return null;
+  const left = w.resetsAt - Date.now();
+  const gone = spanMs - left;
+  if (left <= 0 || gone < 15 * 60e3 || w.used < 5) return null;
+  if (w.used >= 100) return { hit: true, txt: `at the limit · back in ${untilTxt(w.resetsAt)}` };
+  const need = (100 - w.used) / (w.used / gone);
+  if (need < left) return { hit: true, at: Date.now() + need, txt: `limit in about ${untilTxt(Date.now() + need)} at this pace` };
+  return { hit: false, txt: 'lasts until reset at this pace' };
+}
+function meter(label, w, span) {
   if (!w || w.used == null) return `<div class="meter"><div class="row"><span>${label}</span><span>—</span></div><div class="bar"><i style="width:0"></i></div></div>`;
   const p = Math.max(0, Math.min(100, Math.round(w.used)));
   const cls = p >= 90 ? 'bad' : p >= (setting('warnPct') || 80) ? 'warn' : '';
-  return `<div class="meter"><div class="row"><span>${label}</span><span>${p}%${w.resetsAt ? ` · ${untilTxt(w.resetsAt)}` : ''}</span></div><div class="bar"><i class="${cls}" style="width:${p}%"></i></div></div>`;
+  const f = forecast(w, span);
+  // The pace mark: where the bar will be when the window resets, if the rate holds.
+  const proj = f && w.resetsAt ? Math.min(100, Math.round(w.used + (w.used / (span - (w.resetsAt - Date.now()))) * (w.resetsAt - Date.now()))) : 0;
+  return `<div class="meter"><div class="row"><span>${label}</span><span>${p}%${w.resetsAt ? ` · ${untilTxt(w.resetsAt)}` : ''}</span></div><div class="bar">${proj > p ? `<b class="proj" style="width:${proj}%"></b>` : ''}<i class="${cls}" style="width:${p}%"></i></div>${f ? `<div class="fc-line ${f.hit ? 'hit' : ''}">${esc(f.txt)}</div>` : ''}</div>`;
 }
 // The plan windows of one account: the real 5-hour and weekly numbers when known, else Drift's own count.
 function windows(a) {
@@ -79,7 +93,7 @@ function plansHtml() {
   if (!S.agents.length) return '<div class="muted" style="padding:6px 2px">No accounts yet.</div>';
   return `<div class="plans">${S.agents.map((a) => {
     const w = windows(a);
-    return `<div class="plan-row"><div class="plan-who">${logo(a.provider, 'sm')}<b>${esc(a.name)}</b>${a.state === 'working' ? '<span class="badge blue">working</span>' : a.state === 'limited' ? '<span class="badge bad">limit</span>' : ''}</div>${meter('5 hours', w.h5)}${meter('Week', w.d7)}</div>`;
+    return `<div class="plan-row"><div class="plan-who">${logo(a.provider, 'sm')}<b>${esc(a.name)}</b>${a.state === 'working' ? '<span class="badge blue">working</span>' : a.state === 'limited' ? '<span class="badge bad">limit</span>' : ''}</div>${meter('5 hours', w.h5, 5 * 3600e3)}${meter('Week', w.d7, 7 * 86400e3)}</div>`;
   }).join('')}</div>`;
 }
 function recentHtml() {

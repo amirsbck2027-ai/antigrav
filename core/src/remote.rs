@@ -42,6 +42,7 @@ static FILES: Lazy<HashMap<&'static str, (&'static [u8], &'static str)>> = Lazy:
     m.insert("/icon-512.png", (include_bytes!("../../app/phone/icon-512.png"), "image/png"));
     m.insert("/logos.js", (include_bytes!("../../app/phone/logos.js"), "text/javascript; charset=utf-8"));
     m.insert("/markdown.js", (include_bytes!("../../app/phone/markdown.js"), "text/javascript; charset=utf-8"));
+    m.insert("/sw.js", (include_bytes!("../../app/phone/sw.js"), "text/javascript; charset=utf-8"));
     m
 });
 
@@ -751,6 +752,9 @@ impl Remote {
             let i = self.inner.lock();
             (i.listening, i.link.clone())
         };
+        if ch == "push:msg" {
+            self.alert(v);
+        }
         if !live {
             return;
         }
@@ -791,6 +795,41 @@ impl Remote {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A phone alert when a chat or a team run finishes. Each message alerts once.
+    fn alert(self: &Arc<Self>, v: &Value) {
+        static SEEN: Lazy<Mutex<std::collections::VecDeque<String>>> = Lazy::new(|| Mutex::new(Default::default()));
+        let m = &v["msg"];
+        let st = m["status"].as_str().unwrap_or("");
+        let role = m["role"].as_str().unwrap_or("");
+        let solo = role == "assistant" && m["team"].is_null();
+        if !(solo || role == "team") || !["done", "error"].contains(&st) || crate::webpush::count() == 0 {
+            return;
+        }
+        if self.hub.st.lock().config.settings.get("phoneAlerts") == Some(&Value::Bool(false)) {
+            return;
+        }
+        let id = m["id"].as_str().unwrap_or("").to_string();
+        {
+            let mut s = SEEN.lock();
+            if s.contains(&id) {
+                return;
+            }
+            s.push_back(id);
+            if s.len() > 500 {
+                s.pop_front();
+            }
+        }
+        let tid = v["threadId"].as_str().unwrap_or("").to_string();
+        let chat = self.hub.st.lock().threads.iter().find(|t| t.id == tid).map(|t| t.title.clone()).unwrap_or_default();
+        let who = if role == "team" { "Team".to_string() } else { m["agentName"].as_str().unwrap_or("Drift").to_string() };
+        let title = if st == "error" { format!("{who} hit a problem") } else { format!("{who} finished") };
+        let text = if role == "team" { m["summary"].as_str().unwrap_or(m["goal"].as_str().unwrap_or("")) } else if st == "error" { m["error"].as_str().unwrap_or("") } else { m["text"].as_str().unwrap_or("") };
+        let body = format!("{}{}", if chat.is_empty() { String::new() } else { format!("{chat}: ") }, clip(text.trim(), 140));
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move { crate::webpush::notify(&title, &body, &tid).await });
         }
     }
 
@@ -955,6 +994,9 @@ impl Remote {
                 hub.send_ev("push:termNew", json!({ "id": id, "threadId": tid, "cwd": r["cwd"].as_str().unwrap_or(&ws), "command": cmd }));
                 Ok(json!({ "ok": true }))
             }
+            "/api/push/key" => Ok(json!({ "key": crate::webpush::public_key(), "phones": crate::webpush::count() })),
+            "/api/push/subscribe" => crate::webpush::subscribe(&b["sub"]),
+            "/api/push/unsubscribe" => if s("endpoint").is_empty() { Err("No push address.".into()) } else { Ok(crate::webpush::unsubscribe(&s("endpoint"))) },
             "/api/expo/clear" => {
                 hub.set_expo(&s("threadId"), "", "");
                 Ok(json!({ "ok": true }))

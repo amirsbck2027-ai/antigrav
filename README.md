@@ -10,12 +10,18 @@ Drift is a Rust app (Tauri 2). The window is a small web UI; everything else (ru
 
 - **Many plans, one chat.** Add as many accounts as you have. Each keeps its own login folder, so two Claude plans never mix. Live 5-hour and weekly limits sit under the composer and in Settings → Accounts.
 - **Team mode.** Pick several accounts. The lead plans, splits the work by strengths and remaining quota, members build in parallel, and the lead checks the result. The chat shows one plain task list; tap a task to see that member's reply.
-- **iPhone viewer.** When a dev server starts in a chat (`npx expo start --web`, `npm run dev`, …), its page opens beside the chat inside a real-size iPhone 16 Pro frame (or 16 Pro Max, 16, SE, Pixel 9, Galaxy S24, iPad mini, desktop). Rotate, reload, resize the panel. No Expo Go needed for the web build; Expo links still get a QR code.
+- **Phone viewer.** When a dev server starts in a chat (`npx expo start --web`, `npm run dev`, …), its page opens beside the chat inside a real-size phone: iPhone 17 Pro, 17 Pro Max, Air, 17, 16e, SE, Pixel 9, Galaxy S24, iPad mini or desktop. The status bar and home indicator take the same space they do on the real phone. Rotate, reload, resize the panel. The camera button puts a screenshot of the screen into your next message. No Expo Go needed for the web build; Expo links still get a QR code.
+- **Live changes.** Each chat's side panel shows every file the AI changed, as a diff that updates while it works. Undo one file, ask for a review, commit and push from there.
 - **Skills.** One click installs the free skill library from [everything-claude-code](https://github.com/affaan-m/everything-claude-code) (300+ skills, sorted into categories). For every prompt Drift picks the best-fitting skill and hands it to the AI. You can override or turn it off per message.
 - **Token saver.** Smart mode skips what a resumed CLI session already has; Max keeps every prompt lean. Short reply styles cut output tokens too.
 - **Brain.** Plain Markdown notes every account reads before it answers and writes back to. A graph view, a note editor and a task list. The folder works as an Obsidian vault.
-- **GitHub.** Changes, commit and push, pull requests, issues (with "Fix with AI"), Actions and releases for any project folder.
-- **Phone.** Scan a QR code and use Drift from your phone: on the same Wi-Fi, or from anywhere through an end-to-end encrypted relay.
+- **GitHub per project.** The panel of every chat has its folder's pull requests, issues, Actions and releases. A failed run's log goes into the chat in one click. Chats can be grouped by project in the sidebar.
+- **Project memory.** Short notes per folder ("use pnpm", "API lives in /server") that every account reads first. Add one with `/remember …` or the bookmark on any reply.
+- **Command palette.** `Ctrl K` finds chats and runs actions: panels, accounts, themes, settings. Start with `>` to run a terminal command in the chat's folder.
+- **Voice.** The mic in the composer (`Ctrl M`) types what you say. Windows uses its own speech engine.
+- **Usage forecast.** Bars show where the 5-hour and weekly windows will be at your current pace, and warn before you hit a limit.
+- **Themes.** Presets and a colour editor in Settings → Appearance. Save, copy and paste themes.
+- **Phone.** Scan a QR code and use Drift from your phone: on the same Wi-Fi, or from anywhere through an end-to-end encrypted relay. It looks native: Liquid Glass on iPhone, Material on Android. Turn on alerts and the phone gets a notification when a chat finishes, even with the page closed (iPhone: add it to the Home Screen first).
 - **Colab.** Run your accounts on a free Google Colab machine while your computer is off. Settings → Phone and Colab walks you through it in four steps.
 
 | Team run | iPhone viewer |
@@ -69,6 +75,19 @@ npm run dev
 | `app/` | The window UI (plain HTML, CSS and JS) and `app/phone/`, the phone web app. |
 | `relay/` | The Cloudflare Worker that passes encrypted messages between computer, phone and Colab. See [relay/README.md](relay/README.md). |
 | `colab/` | The Colab notebook. |
+
+## Next up
+
+Ideas for the next releases, roughly in order:
+
+- **Native phone apps.** A SwiftUI app for iPhone and a Jetpack Compose app for Android, using the same relay. Needs a Mac with Xcode for the iPhone build.
+- **Hot reload in the viewer.** Watch the dev server and reload the phone frame on save, with a console and network panel under it.
+- **Agent checkpoints.** A snapshot before every AI turn, so one click rolls the folder back to any point in a chat.
+- **Side-by-side answers.** Send one prompt to two accounts and keep the better reply.
+- **Scheduled jobs.** "Every morning, update dependencies and open a PR" run by whichever account has quota left.
+- **Cost view.** Tokens per project and per account, with a monthly chart.
+- **Light theme** and a high-contrast theme.
+- **MCP manager.** Add, test and share MCP servers across accounts from Settings.
 
 ## Privacy
 

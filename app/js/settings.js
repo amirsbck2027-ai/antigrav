@@ -1,4 +1,4 @@
-/* global S, $, $$, esc, icon, call, fail, toast, setting, saveSettings, hive, seg, segInd, wireSeg, modal, closeModal, confirmBox, setTitle, logo, prov, agent, windows, untilTxt, fmtN, ago, driftMark, debounce, MOD, renderFoot */
+/* global themeHtml, wireTheme, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, saveSettings, hive, seg, segInd, wireSeg, modal, closeModal, confirmBox, setTitle, logo, prov, agent, windows, untilTxt, fmtN, ago, driftMark, debounce, MOD, renderFoot */
 // Settings, split into pages: General, Appearance, Accounts, Usage, Skills, GitHub,
 // Phone and Colab, Brain, About.
 
@@ -75,7 +75,7 @@ function pageHtml(p) {
       row('Text size', '', segSet('fontSize', [['12.5', 'S'], ['13.5', 'M'], ['14.5', 'L'], ['15.5', 'XL']], st.fontSize)),
       row('Font', '', segSet('font', [['google', 'Sans'], ['system', 'System'], ['mono', 'Mono']], st.font)),
       row('Contrast', '', segSet('contrast', [['default', 'Default'], ['strong', 'Strong']], st.contrast)),
-    ].join('')) + card('Motion and glow', [
+    ].join('')) + card('Theme', `<div id="themeBox">${themeHtml()}</div>`, 'Pick one, or change any colour. Changes show right away.') + card('Motion and glow', [
       row('Motion', 'Off keeps everything still.', segSet('motion', ['off', 'subtle', 'standard', 'ultra'], st.motion)),
       row('Glow', 'The colour ring while Drift works.', segSet('glow', [['0', 'Off'], ['35', 'Low'], ['70', 'Mid'], ['100', 'Full']], st.glow)),
       row('Horizon', 'The aurora behind every page.', segSet('horizon', ['subtle', 'balanced', 'vivid'], st.horizon)),
@@ -102,7 +102,10 @@ function wirePage(p, root) {
     $('#userName').onchange = (e) => saveSettings({ userName: e.target.value.trim() });
     $('#pickWs').onclick = async () => { const d = await hive.pickFolder('Default folder for new chats'); if (d) { S.config = await call('config:set', { defaultWorkspace: d }).catch(fail) || S.config; renderSettings(); } };
   }
-  if (p === 'appearance') $('#accents').onclick = (e) => { const b = e.target.closest('[data-accent]'); if (b) { $$('#accents .swatch').forEach((x) => x.classList.toggle('on', x === b)); saveSettings({ accent: b.dataset.accent }); } };
+  if (p === 'appearance') {
+    $('#accents').onclick = (e) => { const b = e.target.closest('[data-accent]'); if (b) { $$('#accents .swatch').forEach((x) => x.classList.toggle('on', x === b)); saveSettings({ accent: b.dataset.accent }); } };
+    wireTheme(root, () => { const t = $('#themeBox'); if (t) t.innerHTML = themeHtml(); });
+  }
   if (p === 'brain') {
     $('#pickBrain').onclick = async () => { const d = await hive.pickFolder('Brain folder'); if (d) { await call('brain:setDir', d).catch(fail); S.config = await call('config:set', {}); renderSettings(); } };
     root.querySelector('[data-goto]').onclick = () => go('brain');
@@ -316,7 +319,7 @@ function githubSetHtml(st) {
     row('Let accounts use GitHub', 'The AI can push, open PRs and read issues with your sign-in.', sw('githubForAgents', st.githubForAgents !== false)),
     row('How AI pushes', 'Branch keeps main safe.', segSet('githubPush', [['direct', 'Current branch'], ['branch', 'New branch']], st.githubPush)),
     row('Git sign-in for pushes', 'Makes plain git push use your GitHub sign-in.', `<button class="btn sm" id="ghGit" ${g.signedIn ? '' : 'disabled'}>Set up git</button>`),
-  ].join('')) + `<button class="btn" data-goto="github">${icon('github', 15)}Open GitHub page</button>`;
+  ].join('')) + `<p class="faint" style="margin:-4px 2px 12px">Each chat shows its project's changes and GitHub in the side panel.</p><button class="btn" data-goto="clone" ${g.signedIn ? '' : 'disabled'}>${icon('download', 15)}Clone a repo</button>`;
 }
 function wireGithubSet(root) {
   const b = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
@@ -324,7 +327,7 @@ function wireGithubSet(root) {
   b('#ghOut', async () => { if (await confirmBox('Sign out of GitHub?', 'Drift and the GitHub CLI forget this sign-in.', 'Sign out', true)) S.github = await call('github:logout').catch(fail); renderSettings(); });
   b('#ghRef', async () => { S.github = await call('github:status', true).catch(fail); renderSettings(); });
   b('#ghGit', () => call('github:setupGit').then(() => toast('git now uses your GitHub sign-in.')).catch(fail));
-  root.querySelector('[data-goto]').onclick = () => go('github');
+  root.querySelector('[data-goto]').onclick = () => cloneDialog();
 }
 
 // ---------- phone and Colab ----------
@@ -339,7 +342,10 @@ function phoneHtml() {
     r.error ? `<div class="m-err" style="margin:0 16px 12px">${icon('warn', 14)}<div>${esc(r.error)}</div></div>` : '',
     r.on ? row('From anywhere', relay.on ? `Encrypted relay · ${esc(relay.state)}${relay.phones ? ` · ${relay.phones} phone${relay.phones > 1 ? 's' : ''}` : ''}${relay.error ? ` · <span class="bad">${esc(relay.error)}</span>` : ''}` : 'Only on this Wi-Fi.', sw('__relay', !!relay.on)) : '',
     r.on ? row('Relay address', relay.url ? 'Your own relay.' : 'Drift\'s shared relay. Paste your own to use it instead.', `<input class="input sm" id="relayUrl" value="${esc(relay.url || '')}" placeholder="${esc(relay.builtIn || 'https://…workers.dev')}" spellcheck="false" style="width:240px">`) : '',
-  ].join('')) + (r.on && main ? `<div class="card phone-pair">
+  ].join('')) + (r.on ? card('Alerts on your phone', [
+    row('Alert when a chat finishes', S.alerts && S.alerts.phones ? `${S.alerts.phones} phone${S.alerts.phones > 1 ? 's' : ''} signed up. Works even when the page is closed.` : 'On the phone page, tap the bell. On iPhone, add the page to the home screen first.', sw('phoneAlerts', setting('phoneAlerts') !== false)),
+    S.alerts && S.alerts.phones ? row('Check it', '', `<button class="btn sm" id="alTest">${icon('bell', 13)}Send a test</button><button class="btn sm ghost" id="alClear">Remove phones</button>`) : '',
+  ].join('')) : '') + (r.on && main ? `<div class="card phone-pair">
       <div class="qr-box" id="qrBox">${main.qr}</div>
       <div class="pp-t"><b>Scan with your phone camera</b><span class="faint">Open the link, then add it to the home screen. It works like an app.</span>
         <div class="url-list">${urls.map((u, i) => `<button class="url ${i === 0 ? 'on' : ''}" data-url="${i}"><span class="tag">${esc(u.name)}</span><code>${esc(u.url)}</code></button>`).join('')}</div>
@@ -390,6 +396,9 @@ function wirePhone(root) {
   });
   b('#copyKey', async () => { const k = await call('remote:cloudkey').catch(fail); if (k) hive.copy(k.key).then(() => toast('Drift key copied. Paste it in the notebook.')); });
   b('#openNb', () => hive.openUrl(r.cloudNotebook));
+  b('#alTest', () => call('alerts:test').then(() => toast('Sent. It can take a few seconds.')).catch(fail));
+  b('#alClear', async () => { if (await confirmBox('Remove all phones?', 'They stop getting alerts until they turn them on again.', 'Remove', true)) { const x = await call('alerts:clear').catch(fail); S.alerts = { phones: x ? x.count : 0 }; renderSettings(); } });
+  if (!root._al) { root._al = 1; call('alerts:status').then((x) => { const had = JSON.stringify(S.alerts); S.alerts = x; if (had !== JSON.stringify(x) && S.page === 'phone') settingsRemoteChanged(); }).catch(() => {}); }
   const ru = $('#relayUrl');
   if (ru) ru.onchange = async () => { try { S.remote = await call('remote:relay', { url: ru.value.trim() }); toast('Relay address saved.'); renderSettings(); } catch (er) { fail(er); } };
   b('#colabForget', async () => { S.colab = await call('colab:forget').catch(fail); renderSettings(); });

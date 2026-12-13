@@ -363,6 +363,10 @@ impl Hub {
         let saver = Self::saver(st);
         let compact = saver == "max" || (saver == "smart" && resume.is_some());
         let mut parts = vec![st.brain.context(&agent.name, &agent.provider, &Self::others_working(st, &agent.id), compact)];
+        let mem = crate::memory::prompt_block(&thread.workspace);
+        if !mem.is_empty() {
+            parts.push(mem);
+        }
         let prior = &thread.messages[..thread.messages.len().saturating_sub(1)];
         let (keep, cap) = if saver == "max" { (6, 1200) } else { (12, 2500) };
         let history: Vec<&Msg> = if resume.is_some() {

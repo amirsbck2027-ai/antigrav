@@ -5,6 +5,16 @@
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const app = $('#app');
+  // Dress like the phone: Liquid Glass on iPhone and iPad, Material on Android.
+  const LOOK = (() => {
+    const saved = localStorage.getItem('look');
+    if (saved === 'ios' || saved === 'android') return saved;
+    const ua = navigator.userAgent;
+    if (/Android/i.test(ua)) return 'android';
+    return 'ios';
+  })();
+  document.documentElement.classList.add(LOOK);
+  { const m = document.querySelector('meta[name="theme-color"]'); if (m) m.content = LOOK === 'android' ? '#111318' : '#000000'; }
   // Keep the app the size of what is visible, so the keyboard never pushes the page around.
   (function fitView() {
     const vv = window.visualViewport;
@@ -41,6 +51,8 @@
     home: '<path d="M2.5 7.2 8 2.5l5.5 4.7v6.3h-3.7V10H6.2v3.5H2.5z"/>', more: '<circle cx="3.5" cy="8" r=".9" fill="currentColor"/><circle cx="8" cy="8" r=".9" fill="currentColor"/><circle cx="12.5" cy="8" r=".9" fill="currentColor"/>',
     right: '<path d="m6 3.5 4.5 4.5L6 12.5"/>', refresh: '<path d="M13 4.5v3h-3"/><path d="M12.6 7.5A5 5 0 1 0 11.4 11.6"/>', unlink: '<path d="M6.5 9.5 9.5 6.5M7 4.5l1-1a2.8 2.8 0 0 1 4 4l-1 1M9 11.5l-1 1a2.8 2.8 0 0 1-4-4l1-1"/>',
     search: '<circle cx="7" cy="7" r="4.3"/><path d="m10.3 10.3 3.2 3.2"/>',
+    bell: '<path d="M4.2 10.8V7.2a3.8 3.8 0 0 1 7.6 0v3.6l1 1.4H3.2z"/><path d="M6.8 13.8a1.3 1.3 0 0 0 2.4 0"/>',
+    brush: '<path d="M9.5 2.5 13.5 6.5 8 12 4 8z"/><path d="M4 8c-1.6.4-2 1.6-2 3.5 1.9 0 3.1-.4 3.5-2"/>',
     image: '<rect x="2" y="2.8" width="12" height="10.4" rx="2"/><circle cx="5.8" cy="6.4" r="1.2"/><path d="m2.5 12 3.6-3.4 2.6 2.4 2-1.8 2.8 2.6"/>',
     spark: '<path d="M8 2v3M8 11v3M2 8h3M11 8h3M4 4l1.8 1.8M10.2 10.2 12 12M12 4l-1.8 1.8M5.8 10.2 4 12"/>',
   };
@@ -533,10 +545,14 @@
     const via = RELAY ? 'Works from any network' : 'Works on the same Wi-Fi as your computer';
     openSheet(`<h3>Settings</h3><div class="rows">
         <div class="row static"><span class="r-t"><b>${esc(state)}</b><small>${via}</small></span></div>
+        <button class="row" data-act="alerts">${icon('bell', 17)}<span class="r-t"><b>Alerts</b><small>${esc(alertState().text)}</small></span></button>
+        <button class="row" data-act="look">${icon('brush', 17)}<span class="r-t"><b>Look</b><small>${LOOK === 'ios' ? 'iPhone style' : 'Android style'} · tap to switch</small></span></button>
         <button class="row" data-act="refresh">${icon('refresh', 17)}<span class="r-t"><b>Refresh</b><small>Load chats and accounts again</small></span></button>
         ${RELAY ? `<button class="row bad" data-act="unpair">${icon('unlink', 17)}<span class="r-t"><b>Unpair this phone</b><small>Pair again later with a new code</small></span></button>` : ''}
       </div>`, (act) => {
       if (act === 'refresh') location.reload();
+      if (act === 'alerts') toggleAlerts();
+      if (act === 'look') { localStorage.setItem('look', LOOK === 'ios' ? 'android' : 'ios'); location.reload(); }
       if (act === 'unpair' && confirm('Unpair this phone? You can pair again with a new code from your computer.')) {
         localStorage.removeItem('relay');
         localStorage.removeItem('cache');
@@ -544,6 +560,41 @@
       }
     });
   }
+
+  // ---------- alerts (Web Push) ----------
+  // The computer encrypts a short note to this phone when a chat finishes; the phone's own
+  // push service delivers it, even with the page closed.
+  const canPush = () => window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  function alertState() {
+    if (!window.isSecureContext) return { on: false, text: 'Needs the relay link (https). Not on home Wi-Fi links.' };
+    if (!('PushManager' in window)) return { on: false, text: /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone ? 'Add this page to your Home Screen first, then open it from there' : 'This browser cannot get alerts' };
+    if (Notification.permission === 'denied') return { on: false, text: 'Blocked in your phone settings' };
+    return localStorage.getItem('alerts') === 'on' ? { on: true, text: 'On · a note when a chat finishes' } : { on: false, text: 'Off · get a note when a chat finishes' };
+  }
+  const swReady = canPush() ? navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).catch(() => null) : Promise.resolve(null);
+  const keyBytes = (s) => { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); };
+  async function toggleAlerts() {
+    const st = alertState();
+    if (!canPush()) return toast(st.text, true);
+    const reg = await swReady;
+    if (!reg) return toast('Could not start alerts here.', true);
+    try {
+      const cur = await reg.pushManager.getSubscription();
+      if (st.on) {
+        if (cur) { await api('push/unsubscribe', { endpoint: cur.endpoint }).catch(() => {}); await cur.unsubscribe(); }
+        localStorage.removeItem('alerts');
+        return toast('Alerts off.');
+      }
+      if ((await Notification.requestPermission()) !== 'granted') return toast('Alerts need permission.', true);
+      const { key } = await api('push/key', {});
+      const sub = cur || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+      await api('push/subscribe', { sub: sub.toJSON() });
+      localStorage.setItem('alerts', 'on');
+      toast('Alerts on. You get a note when a chat finishes.');
+    } catch (e) { toast(e.message || 'Could not turn on alerts.', true); }
+  }
+  // A tapped alert opens its chat.
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.open && !S.unpaired) openChat(e.data.open); });
 
   function chatMenu() {
     const t = S.thread;
@@ -974,6 +1025,8 @@
       render();
       if (!S.unpaired) connect();
     }
+    const op = /(?:^#|&)open=([^&]+)/.exec(location.hash);
+    if (op && !S.unpaired) { history.replaceState(null, '', location.pathname); openChat(decodeURIComponent(op[1])); }
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && !S.unpaired) {
         connect();

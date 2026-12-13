@@ -460,6 +460,8 @@ impl App {
                 std::fs::write(&f, b).map_err(|e| e.to_string())?;
                 Ok(json!({ "path": f }))
             }
+            "attach:screen" => crate::native::screenshot(&a).await,
+            "voice:once" => crate::native::listen_once(&s(&a, "lang")).await,
             "file:preview" => Ok(file_preview(&s(&a, "path"), &s(&a, "cwd"))),
 
             // ---- accounts ----
@@ -756,12 +758,23 @@ impl App {
                 Ok(json!(list))
             }
             "git:info" => Ok(github::git_info(&as_str(&a)).await),
+            "memory:get" => Ok(json!({ "text": crate::memory::get(&s(&a, "cwd")) })),
+            "memory:set" => crate::memory::set(&s(&a, "cwd"), &s(&a, "text")).map(|_| json!({ "text": crate::memory::get(&s(&a, "cwd")) })),
+            "memory:add" => crate::memory::add(&s(&a, "cwd"), &s(&a, "line")).map(|t| json!({ "text": t })),
+            "alerts:status" => Ok(json!({ "phones": crate::webpush::count() })),
+            "alerts:clear" => Ok(crate::webpush::unsubscribe("")),
+            "alerts:test" => {
+                crate::webpush::notify("Drift", "Alerts work. You will get one when a chat finishes.", "").await;
+                Ok(json!({ "ok": true, "phones": crate::webpush::count() }))
+            }
             "git:checkout" => github::git_checkout(&s(&a, "cwd"), s(&a, "branch").trim(), a["create"] == true).await,
             "git:init" => github::git_init(&as_str(&a)).await,
             n if n.starts_with("gh:") => {
                 let r = Repo::new(&self.gh.gh, &s(&a, "cwd"))?;
                 match n {
                     "gh:changes" => Ok(r.changes().await),
+                    "gh:diff" => Ok(r.diff().await),
+                    "gh:revert" => r.revert(&s(&a, "path")).await,
                     "gh:commitPush" => r.commit_push(&s(&a, "message"), a["push"] != false).await,
                     "gh:pull" => r.pull().await,
                     "gh:publish" => r.publish(&s(&a, "name"), a["isPrivate"] != false).await,

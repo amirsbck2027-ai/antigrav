@@ -22,6 +22,7 @@ dirs = "5"
 rand = "0.8"
 base64 = "0.22"
 sha2 = "0.10"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
 hkdf = "0.12"
 aes-gcm = "0.10"
 hex = "0.4"

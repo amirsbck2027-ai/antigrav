@@ -20,6 +20,9 @@ pub mod team;
 pub mod usage;
 pub mod update;
 pub mod util;
+pub mod webpush;
+pub mod memory;
+pub mod native;
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

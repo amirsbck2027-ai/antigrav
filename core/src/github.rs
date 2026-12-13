@@ -495,6 +495,70 @@ impl Repo {
         Ok(json!({ "ok": true }))
     }
 
+    /// Everything changed since the last commit as one unified patch, new files included.
+    pub async fn diff(&self) -> Value {
+        const CAP: usize = 600_000;
+        let has_head = self.git(&["rev-parse", "--verify", "-q", "HEAD"], 10).await.ok;
+        let (d, un) = tokio::join!(
+            async { if has_head { self.git(&["diff", "HEAD", "--no-color", "--no-ext-diff", "-U3", "-M"], 30).await.out } else { String::new() } },
+            self.git(&["ls-files", "--others", "--exclude-standard"], 30),
+        );
+        let mut patch = d;
+        let mut cut = patch.len() > CAP;
+        let mut extra: Vec<String> = Vec::new();
+        if !has_head {
+            let all = self.git(&["ls-files", "--cached"], 30).await;
+            extra.extend(all.out.lines().filter(|l| !l.is_empty()).map(String::from));
+        }
+        extra.extend(un.out.lines().filter(|l| !l.is_empty()).map(String::from));
+        for (i, f) in extra.iter().enumerate() {
+            if patch.len() > CAP || i >= 60 {
+                cut = true;
+                break;
+            }
+            let p = self.cwd.join(f);
+            let body = match std::fs::metadata(&p) {
+                Ok(m) if m.len() <= 200_000 => std::fs::read(&p).ok().and_then(|b| String::from_utf8(b).ok()),
+                _ => None,
+            };
+            patch.push_str(&format!("\ndiff --git a/{f} b/{f}\nnew file\n--- /dev/null\n+++ b/{f}\n"));
+            match body {
+                Some(t) => {
+                    let lines: Vec<&str> = t.lines().collect();
+                    patch.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
+                    for l in lines.iter().take(3000) {
+                        patch.push('+');
+                        patch.push_str(l);
+                        patch.push('\n');
+                    }
+                }
+                None => patch.push_str("Binary or large file\n"),
+            }
+        }
+        if patch.len() > CAP {
+            patch.truncate(patch.floor_char_boundary(CAP));
+            cut = true;
+        }
+        json!({ "patch": patch, "truncated": cut, "at": now_ms() })
+    }
+
+    /// Undo the changes to one file: back to the last commit, or remove it if git never saw it.
+    pub async fn revert(&self, path: &str) -> Result<Value, String> {
+        if path.is_empty() || path.starts_with('-') || path.contains("..") {
+            return Err("Bad file path.".into());
+        }
+        let un = self.git(&["ls-files", "--others", "--exclude-standard", "--", path], 10).await;
+        if un.ok && un.out.lines().any(|l| l == path) {
+            std::fs::remove_file(self.cwd.join(path)).map_err(|e| e.to_string())?;
+            return Ok(json!({ "ok": true, "removed": true }));
+        }
+        let r = self.git(&["restore", "--source=HEAD", "--staged", "--worktree", "--", path], 30).await;
+        if !r.ok {
+            return Err(first_err(&r, "Could not undo that file."));
+        }
+        Ok(json!({ "ok": true }))
+    }
+
     pub async fn run_log(&self, id: i64) -> Result<Value, String> {
         let n = id.to_string();
         let mut r = self.ghr(&["run", "view", &n, "--log-failed"], 90).await;

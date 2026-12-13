@@ -327,36 +327,147 @@ button.done:disabled { opacity: .6; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
-/* ---------- Drift look: deep black, glass cards, the Google glow ---------- */
-:root {
-  --bg: #070708; --card: rgba(22, 22, 26, .72); --card2: rgba(255, 255, 255, .07); --line: rgba(255, 255, 255, .08); --line2: rgba(255, 255, 255, .14);
-  --text: #ececef; --dim: #9a9ca5; --faint: #61646c; --ok: #4ad38a; --bad: #f2716b; --warn: #f6c453;
-  --g-grad: linear-gradient(90deg, #4285F4, #A274F5 35%, #EA4335 60%, #FBBC04 80%, #34A853);
+/* ---------- native looks ----------
+   The page dresses like the phone it runs on: Liquid Glass on iPhone, Material 3 on Android.
+   html gets .ios or .android from app.js. No gradients, no glow: system colours and materials. */
+
+/* ===== iOS: Liquid Glass ===== */
+html.ios {
+  --bg: #000; --card: #1c1c1e; --card2: #2c2c2e; --line: rgba(84, 84, 88, .5); --line2: rgba(120, 120, 128, .36);
+  --text: #fff; --dim: rgba(235, 235, 245, .6); --faint: rgba(235, 235, 245, .32); --tint: #0a84ff; --ok: #30d158; --bad: #ff453a; --warn: #ff9f0a;
+  --glass: rgba(40, 40, 44, .46); --fill: rgba(118, 118, 128, .24);
 }
-@property --spin { syntax: '<angle>'; inherits: true; initial-value: 0deg; }
-@keyframes spinvar { to { --spin: 360deg; } }
-html, body { font-family: "Google Sans Text", "Google Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; }
-body::before { content: ''; position: fixed; inset: auto -20% -30% -20%; height: 60%; pointer-events: none; z-index: 0;
-  background: radial-gradient(40% 60% at 20% 100%, rgba(66, 133, 244, .18), transparent 70%), radial-gradient(40% 60% at 55% 100%, rgba(162, 116, 245, .14), transparent 70%), radial-gradient(40% 60% at 85% 100%, rgba(234, 67, 53, .1), transparent 70%);
-  filter: blur(10px); }
-#app { z-index: 1; }
-.list, .ag, .banner, .box, .tabs, .pill, .ib.round, .prev { backdrop-filter: blur(16px) saturate(1.2); -webkit-backdrop-filter: blur(16px) saturate(1.2); }
-.brand { font-family: "Google Sans Display", "Google Sans", inherit; }
-.brand img { border-radius: 9px; }
-.hero h1 { background: linear-gradient(90deg, #fff 30%, #a8c7fa); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.fab { background: #fff; position: relative; box-shadow: 0 8px 30px -8px rgba(66, 133, 244, .55); }
-.fab::before { content: ''; position: absolute; inset: -2px; z-index: -1; border-radius: inherit; background: var(--g-grad); filter: blur(10px); opacity: .55; }
-.ag.working { border-color: rgba(66, 133, 244, .35); }
-.ag.working small i { background: #8ab4f8; }
-.pill.on i { box-shadow: 0 0 8px var(--ok); }
-.dock { background: linear-gradient(transparent, #070708 38%); }
-.top { background: rgba(7, 7, 8, .82); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
-.composer { background: transparent; }
-.box { position: relative; border-radius: 24px; }
-.box::before { content: ''; position: absolute; inset: -1px; border-radius: inherit; padding: 1.2px; pointer-events: none;
-  background: conic-gradient(from var(--spin, 0deg), #4285F4, #A274F5, #EA4335, #FBBC04, #34A853, #4285F4);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude; opacity: 0; transition: opacity .5s; }
-.box.busy::before { opacity: .9; animation: spinvar 3.2s linear infinite; }
-.sendb { background: #fff; }
-.md-run { border-color: rgba(66, 133, 244, .25); }
-@media (prefers-reduced-motion: reduce) { .box.busy::before { animation: none; } }
+html.ios, html.ios body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif; }
+html.ios :is(.tabs, .pill, .ib.round, .box, .sheet, .notice, .toast, .prev, .top .ib, .expo) {
+  background: var(--glass); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%);
+  border: .5px solid rgba(255, 255, 255, .16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), inset 0 -.5px 0 rgba(255, 255, 255, .06), 0 12px 32px -12px rgba(0, 0, 0, .7);
+}
+html.ios .brand { font: 600 17px/1 -apple-system, "SF Pro Text", sans-serif; letter-spacing: -.01em; }
+html.ios .brand img { width: 28px; height: 28px; border-radius: 7px; }
+html.ios .hero h1 { margin: 22px 0 14px 4px; font: 700 34px/1.12 -apple-system, "SF Pro Display", sans-serif; letter-spacing: .01em; color: var(--text); }
+html.ios .sec-h { padding: 22px 20px 8px; font-size: 20px; font-weight: 700; letter-spacing: -.01em; text-transform: none; color: var(--text); }
+html.ios .count { background: var(--fill); color: var(--dim); }
+html.ios .list { background: var(--card); border: 0; border-radius: 26px; }
+html.ios .th:active, html.ios .row:active { background: rgba(255, 255, 255, .08); }
+html.ios .th-ic, html.ios .ag-ic, html.ios .orb { background: var(--card2); }
+html.ios .ag { background: var(--card); border: 0; border-radius: 22px; }
+html.ios .ag.working small i { background: var(--tint); }
+html.ios .ag.working small { color: var(--tint); }
+html.ios .search { height: 38px; border: 0; border-radius: 12px; background: var(--fill); color: var(--dim); }
+html.ios .banner { background: var(--card); border: 0; border-radius: 22px; }
+html.ios .b-go { background: var(--tint); color: #fff; }
+html.ios .dock { background: linear-gradient(transparent, rgba(0, 0, 0, .55) 50%); }
+html.ios .tabs { padding: 4px; }
+html.ios .tabs button { width: 58px; height: 46px; color: var(--text); }
+html.ios .tabs button.on { background: rgba(255, 255, 255, .14); color: var(--tint); }
+html.ios .fab { height: 52px; color: #fff; background: rgba(10, 132, 255, .88); -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), inset 0 -1px 0 rgba(0, 0, 0, .12), 0 12px 30px -10px rgba(10, 132, 255, .45); }
+html.ios .pill.on i { background: var(--ok); }
+html.ios .top { background: rgba(0, 0, 0, .55); -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%); border-bottom: .5px solid var(--line); }
+html.ios .top .ib { width: 40px; height: 40px; }
+html.ios .ct b { font-size: 17px; font-weight: 600; }
+html.ios .m.u .bub { background: var(--tint); color: #fff; border-radius: 20px 20px 6px 20px; }
+html.ios .m.u small { color: var(--faint); }
+html.ios .a-h .logo { background: var(--card2); }
+html.ios .steps, html.ios .tc, html.ios .md pre, html.ios .md-run { background: var(--card); border: 0; }
+html.ios .stp-list { border-top: .5px solid var(--line); }
+html.ios .bar { background: var(--card2); }
+html.ios .bar i { background: var(--tint); }
+html.ios .tk.running .d { border-color: var(--tint); background: var(--tint); }
+html.ios .md a { color: var(--tint); text-decoration: none; }
+html.ios .md code { background: var(--card2); border: 0; }
+html.ios .md-run-go, html.ios .ex-go { background: var(--tint); color: #fff; }
+html.ios .box { border-radius: 26px; }
+html.ios .box:focus-within { border-color: rgba(255, 255, 255, .24); }
+html.ios .seg { background: var(--fill); border-radius: 10px; }
+html.ios .seg button { border-radius: 8px; }
+html.ios .seg button.on { background: #636366; color: #fff; }
+html.ios .pickb { border: 0; background: var(--fill); color: var(--text); border-radius: 12px; }
+html.ios .picb { border: 0; background: var(--fill); color: var(--text); }
+html.ios .sendb { width: 36px; height: 36px; background: var(--tint); color: #fff; }
+html.ios .sendb.stop { background: var(--fill); border: 0; color: var(--text); }
+html.ios .sheet-wrap.in { background: rgba(0, 0, 0, .4); }
+html.ios .sheet { width: calc(100% - 16px); margin: 0 8px calc(8px + env(safe-area-inset-bottom)); border-radius: 34px; padding-bottom: 16px; background: rgba(30, 30, 33, .72); }
+html.ios .grab { background: rgba(235, 235, 245, .3); width: 36px; height: 5px; }
+html.ios .rows { background: rgba(255, 255, 255, .06); border: 0; border-radius: 22px; }
+html.ios .row.on .tick { background: var(--tint); border-color: var(--tint); color: #fff; }
+html.ios button.done { background: var(--tint); color: #fff; }
+html.ios .code-in { background: var(--card); border: 0; }
+html.ios .toast { color: var(--text); border-radius: 18px; }
+html.ios .notice b { background: var(--tint); color: #fff; }
+
+/* ===== Android: Material 3 ===== */
+html.android {
+  --bg: #111318; --card: #1d2024; --card2: #282a2f; --line: #2c2f35; --line2: #44474e;
+  --text: #e2e2e9; --dim: #c4c6d0; --faint: #8e9099; --ok: #7dd99b; --bad: #ffb4ab; --warn: #f3c26b;
+  --pri: #a8c7fa; --on-pri: #062e6f; --pri-c: #0842a0; --on-pri-c: #d3e3fd; --sec-c: #3e4759; --on-sec-c: #dae2f9;
+}
+html.android, html.android body { font-family: "Google Sans Text", "Google Sans", Roboto, "Noto Sans", system-ui, sans-serif; }
+html.android .brand { font: 500 20px/1 "Google Sans", Roboto, sans-serif; }
+html.android .brand img { width: 30px; height: 30px; border-radius: 50%; }
+html.android .hero h1 { margin: 26px 0 18px 4px; font: 400 32px/40px "Google Sans", Roboto, sans-serif; letter-spacing: 0; }
+html.android .sec-h { padding: 22px 20px 10px; font: 500 14px/20px "Google Sans", Roboto, sans-serif; letter-spacing: .01em; text-transform: none; color: var(--pri); }
+html.android .count { background: var(--sec-c); color: var(--on-sec-c); }
+html.android .pill { height: 32px; border-radius: 8px; background: none; border: 1px solid var(--line2); color: var(--dim); }
+html.android .ib:active, html.android .th:active, html.android .row:active, html.android .ag:active { background-color: rgba(226, 226, 233, .1); }
+html.android .ib.round { background: var(--card2); border: 0; }
+html.android .list { background: none; border: 0; border-radius: 0; overflow: visible; display: grid; gap: 2px; }
+html.android .th, html.android .pd { background: var(--card); border-radius: 4px; padding: 14px 16px; }
+html.android .th:first-child, html.android .pd:first-child { border-top-left-radius: 24px; border-top-right-radius: 24px; }
+html.android .th:last-child, html.android .pd:last-child { border-bottom-left-radius: 24px; border-bottom-right-radius: 24px; }
+html.android .th + .th::before, html.android .pd + .pd::before { display: none; }
+html.android .th-ic, html.android .ag-ic, html.android .orb { background: var(--sec-c); color: var(--on-sec-c); }
+html.android .ag { background: var(--card); border: 0; border-radius: 20px; }
+html.android .ag.working small i { background: var(--pri); }
+html.android .ag.working small { color: var(--pri); }
+html.android .search { height: 56px; border: 0; border-radius: 28px; background: var(--card2); padding: 0 20px; color: var(--dim); }
+html.android .banner { background: var(--card); border: 0; border-radius: 20px; }
+html.android .b-go { background: var(--pri); color: var(--on-pri); }
+html.android .home { padding-bottom: calc(176px + env(safe-area-inset-bottom)); }
+html.android .dock { flex-direction: column; align-items: stretch; gap: 0; padding: 0; background: none; }
+html.android .fab { align-self: flex-end; margin: 0 16px 16px; height: 56px; padding: 0 20px 0 16px; border-radius: 16px; background: var(--pri-c); color: var(--on-pri-c); font-weight: 500;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, .35), 0 1px 3px rgba(0, 0, 0, .3); }
+html.android .tabs { order: 2; justify-content: space-around; padding: 12px 0 calc(16px + env(safe-area-inset-bottom)); border: 0; border-radius: 0; background: var(--card); }
+html.android .tabs button { position: relative; width: 96px; height: auto; display: grid; justify-items: center; gap: 4px; padding-top: 4px; border-radius: 0; background: none; color: var(--dim); }
+html.android .tabs button .ic { position: relative; z-index: 1; }
+html.android .tabs button::before { content: ''; position: absolute; top: 0; left: 50%; width: 64px; height: 32px; margin-left: -32px; border-radius: 16px; transition: background .2s; }
+html.android .tabs button::after { content: attr(aria-label); font: 500 12px/16px "Google Sans Text", Roboto, sans-serif; }
+html.android .tabs button.on { color: var(--text); background: none; }
+html.android .tabs button.on::before { background: var(--sec-c); }
+html.android .tabs button.on .ic { color: var(--on-sec-c); }
+html.android .top { background: var(--bg); border-bottom: 0; }
+html.android .ct { justify-items: start; text-align: left; }
+html.android .ct b { font: 400 22px/28px "Google Sans", Roboto, sans-serif; }
+html.android .m.u .bub { background: var(--pri-c); color: var(--on-pri-c); border-radius: 20px 20px 4px 20px; }
+html.android .steps, html.android .tc, html.android .md pre, html.android .md-run { background: var(--card); border: 0; border-radius: 16px; }
+html.android .bar { background: var(--sec-c); }
+html.android .bar i { background: var(--pri); }
+html.android .tk.running .d { border-color: var(--pri); background: var(--pri); }
+html.android .md a { color: var(--pri); }
+html.android .md code { background: var(--card2); border: 0; }
+html.android .md-run-go, html.android .ex-go { background: var(--pri); color: var(--on-pri); }
+html.android .box { border: 0; border-radius: 28px; background: var(--card2); }
+html.android .seg { background: none; border: 1px solid var(--line2); border-radius: 20px; padding: 0; overflow: hidden; }
+html.android .seg button { border-radius: 0; padding: 7px 12px; }
+html.android .seg button.on { background: var(--sec-c); color: var(--on-sec-c); font-weight: 500; }
+html.android .pickb { border-radius: 8px; border-color: var(--line2); }
+html.android .picb { border-color: var(--line2); }
+html.android .sendb { background: var(--pri); color: var(--on-pri); }
+html.android .sendb.stop { background: var(--sec-c); color: var(--on-sec-c); border: 0; }
+html.android .sheet { background: #1d2024; border: 0; border-radius: 28px 28px 0 0; }
+html.android .grab { width: 32px; height: 4px; background: var(--faint); opacity: .5; margin-top: 10px; }
+html.android .rows { background: none; border: 0; border-radius: 0; display: grid; gap: 2px; overflow: visible; }
+html.android .rows .row { background: var(--card2); border-radius: 4px; }
+html.android .rows .row:first-child { border-radius: 20px 20px 4px 4px; }
+html.android .rows .row:last-child { border-radius: 4px 4px 20px 20px; }
+html.android .rows .row:only-child { border-radius: 20px; }
+html.android .row + .row::before { display: none; }
+html.android .row.on .tick { background: var(--pri); border-color: var(--pri); color: var(--on-pri); }
+html.android button.done { background: var(--pri); color: var(--on-pri); font-weight: 500; }
+html.android .code-in { background: var(--card2); border: 0; border-radius: 12px; }
+html.android .toast { background: #e2e2e9; color: #2f3036; border: 0; border-radius: 8px; }
+html.android .toast.bad { color: #8c1d18; }
+html.android .notice { background: #e2e2e9; color: #2f3036; border: 0; border-radius: 8px; }
+html.android .notice b { background: none; color: #0842a0; padding: 5px 4px; }
+html.android .notice .ic { color: #146c2e; }

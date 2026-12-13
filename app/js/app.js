@@ -1,4 +1,4 @@
-/* global hive, icon, driftMark, Logos, md, Fx */
+/* global hive, icon, driftMark, Logos, md, Fx, applyTheme, THEMES, PAGES, C, P, openPanel, closePanel, memoryBox, cloneDialog, voiceToggle, projStep, drawBody, termRun, composerAgentsChanged, saveC, chatMore */
 // Drift window: state, routing, sidebar, menus, dialogs and toasts.
 // Views live in home.js, chat.js, preview.js, settings.js, github.js and brain.js.
 
@@ -177,6 +177,7 @@ function applyLook() {
   r.dataset.mascots = st.mascots === false ? 'off' : 'on';
   r.style.setProperty('--glow', String((st.glow == null ? 100 : st.glow) / 100));
   r.style.setProperty('--fs', `${st.fontSize || 13.5}px`);
+  applyTheme(st.theme || null);
   const cv = $('#glyphs');
   if (!S.fx) S.fx = {};
   if (S.fx.key !== `${st.glyphs !== false}|${st.motion}`) {
@@ -192,7 +193,7 @@ async function saveSettings(patch) {
 }
 
 // ---------- sidebar ----------
-const NAV = [['brain', 'Brain', 'brain'], ['github', 'GitHub', 'github']];
+const NAV = [['brain', 'Brain', 'brain']];
 function renderSide() {
   $('#brandMark').innerHTML = driftMark(22);
   $('#sideClose').innerHTML = icon('sidebar', 17);
@@ -219,20 +220,28 @@ function groupOf(t) {
 let lastThreadsHtml = '';
 function renderThreads() {
   const list = S.threads.filter((t) => !t.empty || t.id === S.threadId);
+  const byProject = setting('sideGroup') === 'project';
   const groups = {};
-  for (const t of list) (groups[groupOf(t)] = groups[groupOf(t)] || []).push(t);
-  const order = ['Pinned', 'Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Older'];
-  let html = '';
+  const order = byProject ? ['Pinned'] : ['Pinned', 'Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Older'];
+  const wsOf = {};
+  for (const t of list) {
+    const g = t.pinned ? 'Pinned' : byProject ? `p:${t.workspace || ''}` : groupOf(t);
+    if (!groups[g]) { groups[g] = []; if (byProject && g !== 'Pinned') { order.push(g); wsOf[g] = t.workspace || ''; } }
+    groups[g].push(t);
+  }
+  let html = `<div class="t-head"><span>Chats</span><button class="icon-btn sm ${byProject ? 'on' : ''}" id="grpBtn" title="${byProject ? 'Group by date' : 'Group by project'}">${icon(byProject ? 'folder' : 'clock', 14)}</button></div>`;
   for (const g of order) {
     if (!groups[g]) continue;
-    html += `<div class="t-group">${g}</div>`;
+    html += byProject && g !== 'Pinned'
+      ? `<div class="t-group proj" title="${esc(wsOf[g])}">${icon('folder', 12)}<span class="grow">${esc(wsName(wsOf[g]))}</span><button class="t-new" data-tnew="${esc(wsOf[g])}" title="New chat in this project">${icon('plus', 13)}</button></div>`
+      : `<div class="t-group">${g}</div>`;
     for (const t of groups[g]) {
       html += `<div class="t-item ${t.id === S.threadId && S.view === 'chat' ? 'on' : ''}" data-t="${t.id}" role="button" tabindex="0">
         <span class="t-name">${esc(t.title || 'New chat')}</span>${t.running ? '<i class="live"></i>' : t.team ? `<span class="t-team" title="Team chat">${icon('team', 13)}</span>` : ''}
         <button class="t-more" data-tmore="${t.id}" title="More">${icon('more', 15)}</button></div>`;
     }
   }
-  if (!html) html = '<div class="t-empty">Your chats show up here.</div>';
+  if (!list.length) html += '<div class="t-empty">Your chats show up here.</div>';
   if (html === lastThreadsHtml) return;
   lastThreadsHtml = html;
   $('#threads').innerHTML = html;
@@ -301,7 +310,7 @@ async function go(view, arg) {
   if (prev !== view) main.classList.add('view-enter');
   if (view === 'home') return renderHome();
   if (view === 'settings') { if (arg) S.page = arg; return renderSettings(); }
-  if (view === 'github') return renderGithub();
+  if (view === 'github') return go('settings:github');
   if (view === 'brain') return renderBrain();
 }
 async function openThread(id) {
@@ -323,38 +332,93 @@ async function openThread(id) {
 // A fresh chat page. The thread is made when the first message goes out.
 function newChat() { go('home'); setTimeout(() => { const d = $('#draft'); if (d) d.focus(); }, 40); }
 
-// ---------- search ----------
+// ---------- command palette ----------
+// One box for everything: chats, pages and actions. Type to filter; "> command" runs in the terminal.
+function score(q, text) {
+  if (!q) return 1;
+  const t = text.toLowerCase();
+  const at = t.indexOf(q);
+  if (at >= 0) return 100 - at + (at === 0 || t[at - 1] === ' ' ? 30 : 0);
+  let i = 0, s = 0, last = -2;
+  for (let k = 0; k < t.length && i < q.length; k++) {
+    if (t[k] === q[i]) { s += k === last + 1 ? 3 : (k === 0 || t[k - 1] === ' ' ? 4 : 1); last = k; i++; }
+  }
+  return i === q.length ? s : 0;
+}
+function paletteItems(q) {
+  const inChat = S.view === 'chat' && S.thread;
+  const t = S.thread;
+  const A = [];
+  const add = (label, ic, fn, kbd = '', group = 'Actions', keys = '') => A.push({ label, icon: ic, fn, kbd, group, keys });
+  if (inChat) {
+    add('Show changes', 'diff', () => openPanel('changes'), '', 'This chat', 'diff git');
+    add('Phone preview', 'device', () => openPanel('preview'), '', 'This chat', 'iphone android viewer');
+    add('GitHub for this project', 'github', () => openPanel('github'), '', 'This chat', 'pull request issue actions release');
+    add('Terminal', 'terminal', () => openPanel('term'), `${MOD} \``, 'This chat', 'shell console');
+    add('Project memory', 'bookmark', () => memoryBox(t.workspace), '', 'This chat', 'notes remember');
+    add('Rename chat', 'edit', () => askBox('Rename chat', 'Name', t.title).then((v) => { if (v) call('thread:update', { id: t.id, patch: { title: v } }).catch(fail); }), '', 'This chat');
+    add(t.pinned ? 'Unpin chat' : 'Pin chat', 'pin', () => call('thread:update', { id: t.id, patch: { pinned: !t.pinned } }).catch(fail), '', 'This chat');
+    add('Open folder', 'folder', () => hive.openPath(t.workspace), '', 'This chat', 'explorer finder');
+    if (P.open) add('Close side panel', 'x', closePanel, '', 'This chat');
+  }
+  add('New chat', 'compose', newChat, `${MOD} N`);
+  add('New team chat', 'team', () => { C.mode = 'team'; saveC(); newChat(); }, '', 'Actions', 'agents group');
+  add('Speak a message', 'mic', () => voiceToggle(), `${MOD} M`, 'Actions', 'voice dictate microphone');
+  add('Clone a repo', 'download', cloneDialog, '', 'Actions', 'github');
+  add('Open a folder', 'folder', async () => { const p = await hive.pickFolder('Pick the working folder'); if (p) { C.ws = p; go('home'); } }, '', 'Actions', 'project workspace');
+  add('Toggle sidebar', 'sidebar', () => $('#sideOpen').style.display === 'none' ? sideOpen(false) : sideOpen(true), `${MOD} B`);
+  add('Group chats by project', 'folder', () => saveSettings({ sideGroup: setting('sideGroup') === 'project' ? 'date' : 'project' }).then(renderThreads), '', 'Actions', 'sidebar date');
+  add('Stop everything', 'stop', () => call('agent:stopAll').then(() => toast('Stopped.')).catch(fail), '', 'Actions', 'cancel kill');
+  add('Brain', 'brain', () => go('brain'), '', 'Pages', 'notes graph tasks');
+  for (const [id, label, ic] of PAGES) add(id === 'general' ? 'Settings' : `Settings: ${label}`, ic, () => go(`settings:${id}`), id === 'general' ? `${MOD} ,` : '', 'Pages');
+  for (const a of S.agents) add(`Use ${a.name}`, null, () => { C.agentId = a.id; C.mode = 'solo'; saveC(); if (t) { t.agentId = a.id; call('thread:update', { id: t.id, patch: { agentId: a.id } }).catch(() => {}); } composerAgentsChanged(); }, '', 'Accounts', `${a.provider} account switch`), (A[A.length - 1].logo = a.provider);
+  for (const th of [...THEMES, ...(setting('themes') || [])]) add(`Theme: ${th.name}`, 'palette', () => saveSettings({ theme: th.theme }), '', 'Look', 'colour color');
+  add('Check for updates', 'download', () => call('update:check').then((u) => toast(u && u.dev ? 'Updates come with the Windows build.' : 'Checking…')).catch(fail), '', 'Actions');
+  const chats = S.threads.filter((x) => !x.empty).map((x) => ({ label: x.title || 'New chat', icon: x.team ? 'team' : 'compose', sub: `${wsName(x.workspace)} · ${ago(x.updated)}`, fn: () => openThread(x.id), group: 'Chats', keys: x.workspace || '' }));
+  if (q.startsWith('>')) {
+    const cmd = q.slice(1).trim();
+    if (!inChat) return [{ label: 'Open a chat to use its terminal', icon: 'terminal', fn: () => {}, group: 'Terminal' }];
+    return [{ label: cmd ? `Run: ${cmd}` : 'Type a command to run', icon: 'terminal', sub: wsName(t.workspace), fn: () => { if (cmd) { openPanel('term'); termRun(cmd); } }, group: 'Terminal' }];
+  }
+  if (!q) return [...A.filter((x) => x.group === 'This chat').slice(0, 4), ...chats.slice(0, 6).map((c) => ({ ...c, group: 'Recent chats' })), ...A.filter((x) => x.group === 'Actions').slice(0, 4)];
+  return [...A, ...chats].map((x) => ({ x, s: Math.max(score(q, x.label), score(q, `${x.keys || ''}`) * 0.6) })).filter((r) => r.s > 0).sort((a, b) => b.s - a.s).slice(0, 40).map((r) => r.x);
+}
 function openSearch() {
   closeMenu();
   const old = $('.searchbox');
-  if (old) { old.remove(); return; }
+  if (old) { old.remove(); $('#palBack') && $('#palBack').remove(); return; }
   const box = document.createElement('div');
   box.className = 'searchbox';
-  box.innerHTML = `<span class="s-ic">${icon('search', 18)}</span><input placeholder="Search chats and pages…" id="sIn"><div class="res" id="sRes"></div>`;
-  document.body.appendChild(box);
+  box.innerHTML = `<span class="s-ic">${icon('search', 18)}</span><input placeholder="Search chats, run actions… ( > runs a command )" id="sIn" spellcheck="false" autocomplete="off"><div class="res" id="sRes"></div>
+    <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>↵</kbd> open</span><span><kbd>&gt;</kbd> terminal</span><span><kbd>esc</kbd> close</span></div>`;
   const back = document.createElement('div');
-  back.className = 'modal-back';
-  back.style.background = 'rgba(0,0,0,.35)';
-  back.onclick = () => { box.remove(); back.remove(); };
-  document.body.insertBefore(back, box);
+  back.className = 'modal-back pal-back';
+  back.id = 'palBack';
+  const close = () => { box.remove(); back.remove(); };
+  back.onclick = close;
+  document.body.appendChild(back);
+  document.body.appendChild(box);
   const inp = $('#sIn');
   let sel = 0, items = [];
-  const pages = [['New chat', 'compose', () => newChat()], ['Brain', 'brain', () => go('brain')], ['GitHub', 'github', () => go('github')], ['Settings', 'settings', () => go('settings')], ['Accounts', 'users', () => go('settings:accounts')], ['Skills', 'book', () => go('settings:skills')], ['Phone and Colab', 'phone', () => go('settings:phone')]];
   const draw = () => {
     const q = inp.value.trim().toLowerCase();
-    const th = S.threads.filter((t) => !t.empty && (!q || (t.title || '').toLowerCase().includes(q))).slice(0, 12).map((t) => ({ label: t.title || 'New chat', sub: ago(t.updated), icon: t.team ? 'team' : 'compose', fn: () => openThread(t.id) }));
-    const pg = pages.filter((p) => !q || p[0].toLowerCase().includes(q)).map(([label, ic, fn]) => ({ label, icon: ic, fn, sub: 'Page' }));
-    items = q ? [...th, ...pg] : [...pg.slice(0, 3), ...th];
+    items = paletteItems(q);
     sel = Math.min(sel, Math.max(0, items.length - 1));
-    $('#sRes').innerHTML = items.map((it, i) => `<button class="menu-item ${i === sel ? 'kb' : ''}" data-i="${i}">${icon(it.icon, 15)}<span class="grow">${esc(it.label)}</span><small>${esc(it.sub || '')}</small></button>`).join('') || '<div class="t-empty">Nothing found.</div>';
+    let g = '';
+    $('#sRes').innerHTML = items.map((it, i) => {
+      const head = it.group !== g ? `<div class="menu-label">${esc((g = it.group))}</div>` : '';
+      return `${head}<button class="menu-item ${i === sel ? 'kb' : ''}" data-i="${i}">${it.logo ? logo(it.logo, 'xs') : icon(it.icon || 'right', 15)}<span class="grow">${esc(it.label)}${it.sub ? `<span class="menu-sub">${esc(it.sub)}</span>` : ''}</span>${it.kbd ? `<kbd>${esc(it.kbd)}</kbd>` : ''}</button>`;
+    }).join('') || '<div class="t-empty">Nothing found.</div>';
+    const on = $('#sRes .kb');
+    if (on) on.scrollIntoView({ block: 'nearest' });
   };
-  const pick = (i) => { const it = items[i]; box.remove(); back.remove(); if (it) it.fn(); };
+  const pick = (i) => { const it = items[i]; close(); if (it) it.fn(); };
   inp.oninput = () => { sel = 0; draw(); };
   inp.onkeydown = (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); draw(); }
     if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); }
-    if (e.key === 'Enter') pick(sel);
-    if (e.key === 'Escape') { box.remove(); back.remove(); }
+    if (e.key === 'Enter') { e.preventDefault(); pick(sel); }
+    if (e.key === 'Escape') { e.stopPropagation(); close(); }
   };
   $('#sRes').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) pick(+b.dataset.i); };
   draw();
@@ -389,7 +453,7 @@ function wirePush() {
     const i = t.messages.findIndex((m) => m.id === msg.id);
     const wasRunning = i >= 0 && t.messages[i].status === 'running';
     if (i >= 0) t.messages[i] = msg; else t.messages.push(msg);
-    if (S.view === 'chat' && S.threadId === threadId) chatMsg(msg);
+    if (S.view === 'chat' && S.threadId === threadId) { chatMsg(msg); projStep(msg); }
     if (wasRunning && msg.status && msg.status !== 'running' && msg.role === 'assistant' && setting('notifyDone') !== false) {
       hive.notify(`${msg.agentName || 'Drift'} finished`, (msg.text || msg.error || '').slice(0, 140));
       if (Math.random() < 0.6) Fx.heart(Math.random() < 0.5 ? 'ember' : 'iris');
@@ -401,7 +465,7 @@ function wirePush() {
   hive.on('push:termExit', (e) => termExit(e));
   hive.on('push:termNew', (e) => termNew(e));
   hive.on('push:update', (u) => { S.update = u; if (S.view === 'settings' && S.page === 'about') renderSettings(); if (u && u.state === 'ready') toast(`Drift ${u.version} is ready.`, { icon: 'download', action: 'Restart', onAction: () => call('update:install').catch(fail), ms: 9000 }); });
-  hive.on('push:github', (g) => { S.github = g; if (S.view === 'github' || (S.view === 'settings' && S.page === 'github')) (S.view === 'github' ? renderGithub : renderSettings)(); });
+  hive.on('push:github', (g) => { S.github = g; if (S.view === 'settings' && S.page === 'github') renderSettings(); if (S.view === 'chat' && P.open && P.tab === 'github') drawBody(); });
   hive.on('push:remote', (r) => { S.remote = r; if (S.view === 'settings' && S.page === 'phone') settingsRemoteChanged(); });
   hive.on('push:colab', (c) => { S.colab = c; if (S.view === 'settings' && S.page === 'phone') settingsRemoteChanged(); });
   hive.on('push:brain', () => { if (S.view === 'brain') brainChanged(); });
@@ -427,6 +491,9 @@ function wireGlobal() {
   $('#sideOpen').onclick = () => sideOpen(true);
   $('#nav').onclick = (e) => { const b = e.target.closest('[data-nav]'); if (b) go(b.dataset.nav); };
   $('#threads').onclick = (e) => {
+    if (e.target.closest('#grpBtn')) return saveSettings({ sideGroup: setting('sideGroup') === 'project' ? 'date' : 'project' }).then(renderThreads);
+    const tn = e.target.closest('[data-tnew]');
+    if (tn) { C.ws = tn.dataset.tnew || null; return newChat(); }
     const more = e.target.closest('[data-tmore]');
     if (more) { e.stopPropagation(); return threadMenu(more.dataset.tmore, more); }
     const t = e.target.closest('[data-t]');
@@ -442,7 +509,9 @@ function wireGlobal() {
   document.addEventListener('keydown', (e) => {
     const mod = IS_MAC ? e.metaKey : e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); }
-    else if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
+    else if (mod && (e.key.toLowerCase() === 'k' || (e.shiftKey && e.key.toLowerCase() === 'p'))) { e.preventDefault(); openSearch(); }
+    else if (mod && e.key.toLowerCase() === 'm' && $('#draft')) { e.preventDefault(); voiceToggle(); }
+    else if (mod && e.key === '`' && S.view === 'chat') { e.preventDefault(); openPanel('term', true); }
     else if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); const narrow = innerWidth <= 900; sideOpen(narrow ? !$('#app').classList.contains('side-drawer') : $('#app').classList.contains('side-closed')); }
     else if (mod && e.key === ',') { e.preventDefault(); go('settings'); }
     else if (e.key === 'Escape') { if ($('#modalBack')) closeModal(); else closeMenu(); }

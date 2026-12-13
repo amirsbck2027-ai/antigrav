@@ -1,4 +1,4 @@
-/* global S, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
+/* global S, MOD, memChip, memoryBox, projStep, forecast, cloneDialog, $, $$, esc, icon, call, fail, toast, setting, agent, prov, logo, md, Fx, hive, openMenu, closeMenu, setTitle, openThread, go, ago, dur, fmtN, wsName, askBox, confirmBox, seg, segInd, wireSeg, debounce, windows, untilTxt, openPanel, panelHtml, wirePanel, P, renderThreads */
 // Chat: the message list, the team run card and the composer.
 // Messages are patched in place by id, so streaming never re-draws the page.
 
@@ -43,6 +43,7 @@ function composerHtml(ctx = {}) {
       <div class="c-tools">
         <div class="left">
           <button class="round" id="cAttach" title="Attach files">${icon('plus', 16)}</button>
+          <button class="round mic" id="cMic" title="Speak (${MOD} M)">${icon('mic', 16)}</button>
           ${seg([['solo', 'Solo', 'solo'], ['team', 'Team', 'team']], C.mode, 'sm')}
           <span id="cPick"></span>
         </div>
@@ -57,6 +58,7 @@ function ctxHtml() {
   const t = S.thread;
   const ws = t ? t.workspace : (C.ws || (S.config && S.config.defaultWorkspace));
   let h = `<button class="chip" id="wsBtn" title="${esc(ws)}">${icon('folder', 14)}<span>${esc(wsName(ws))}</span>${icon('down', 12)}</button>`;
+  h += `<button class="chip" id="memBtn" title="Project memory: notes every account reads in this folder">${icon('bookmark', 14)}<span>Memory</span><em id="memCount"></em></button>`;
   if (t) h += `<button class="chip" id="gitBtn">${icon('branch', 14)}<span id="gitTxt">git</span></button>`;
   if (t && t.preview && t.preview.url) h += `<button class="chip on" data-panel="preview">${icon('device', 14)}<span>Preview</span></button>`;
   if (t && t.expo && t.expo.url) h += `<button class="chip on" data-panel="expo">${icon('qr', 14)}<span>Expo Go</span></button>`;
@@ -87,8 +89,16 @@ function underHtml() {
     const p = (x) => (x && x.used != null ? Math.round(x.used) : null);
     const h5 = p(w.h5), d7 = p(w.d7);
     const cls = (v) => (v >= 90 ? 'bad' : v >= (setting('warnPct') || 80) ? 'warn' : '');
-    return `<span class="u">${logo(live.provider, 'xs')}${list.length === 1 ? esc(live.name) : ''}${h5 != null ? `<span class="hide-sm">5h</span><span class="bar"><i class="${cls(h5)}" style="width:${h5}%"></i></span>${h5}%` : ''}${d7 != null ? `<span class="hide-sm">week</span><span class="bar"><i class="${cls(d7)}" style="width:${d7}%"></i></span>${d7}%` : ''}${h5 == null && d7 == null ? '<span>no plan numbers yet</span>' : ''}${w.h5 && w.h5.resetsAt && list.length === 1 ? `<span class="hide-sm">· resets in ${untilTxt(w.h5.resetsAt)}</span>` : ''}</span>`;
+    return `<span class="u">${logo(live.provider, 'xs')}${list.length === 1 ? esc(live.name) : ''}${h5 != null ? `<span class="hide-sm">5h</span><span class="bar"><i class="${cls(h5)}" style="width:${h5}%"></i></span>${h5}%` : ''}${d7 != null ? `<span class="hide-sm">week</span><span class="bar"><i class="${cls(d7)}" style="width:${d7}%"></i></span>${d7}%` : ''}${h5 == null && d7 == null ? '<span>no plan numbers yet</span>' : ''}${fcTxt(w, list.length === 1)}</span>`;
   }).join('');
+}
+
+// The pace line: when the 5-hour window runs out at this rate, else when it resets.
+function fcTxt(w, room) {
+  const f = forecast(w.h5, 5 * 3600e3) || forecast(w.d7, 7 * 86400e3);
+  if (f && f.hit) return `<span class="fc">${icon('warn', 11)}${esc(f.txt)}</span>`;
+  if (room && w.h5 && w.h5.resetsAt) return `<span class="hide-sm">· resets in ${untilTxt(w.h5.resetsAt)}</span>`;
+  return '';
 }
 
 function composerAgentsChanged() {
@@ -195,6 +205,8 @@ function wireComposer(ctx = {}) {
     if (t.closest('#pickTeam')) return teamMenu(t.closest('#pickTeam'));
     if (t.closest('#skillBtn')) return skillMenu(t.closest('#skillBtn'));
     if (t.closest('#wsBtn')) return wsMenu(t.closest('#wsBtn'));
+    if (t.closest('#memBtn')) return memoryBox(S.thread ? S.thread.workspace : C.ws || S.config.defaultWorkspace);
+    if (t.closest('#cMic')) return voiceToggle();
     if (t.closest('#gitBtn')) return gitMenu(t.closest('#gitBtn'));
     const pn = t.closest('[data-panel]');
     if (pn) return openPanel(pn.dataset.panel);
@@ -207,6 +219,65 @@ function wireComposer(ctx = {}) {
   });
   autoGrow(d);
   if (S.thread) gitRefresh();
+  memChip(S.thread ? S.thread.workspace : C.ws || S.config.defaultWorkspace);
+}
+
+// Puts text in the message box, ready to send.
+function setDraft(text) {
+  const d = $('#draft');
+  if (!d) return;
+  d.value = text;
+  d.dispatchEvent(new Event('input'));
+  d.focus();
+  d.setSelectionRange(d.value.length, d.value.length);
+}
+
+// ---------- voice ----------
+const VOICE = { on: false, rec: null };
+function voiceUi(on) {
+  VOICE.on = on;
+  const b = $('#cMic');
+  if (b) { b.classList.toggle('listening', on); b.title = on ? 'Stop listening' : `Speak (${MOD} M)`; }
+  const c = $('#composer');
+  if (c) c.classList.toggle('listening', on);
+}
+function voiceAdd(base, text) {
+  const d = $('#draft');
+  if (!d) return;
+  d.value = base + (base && !/\s$/.test(base) && text ? ' ' : '') + text;
+  autoGrow(d);
+  syncBusy();
+}
+async function voiceToggle() {
+  if (VOICE.on) { voiceUi(false); if (VOICE.rec) { try { VOICE.rec.stop(); } catch {} VOICE.rec = null; } return; }
+  const d = $('#draft');
+  if (!d) return;
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const winNative = hive.tauri && /Win/.test(navigator.platform);
+  if (!winNative && !Rec) return toast('Speech input is not available on this system.', { err: true });
+  voiceUi(true);
+  if (!winNative) {
+    const rec = new Rec();
+    VOICE.rec = rec;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = navigator.language || 'en-US';
+    const base = d.value;
+    rec.onresult = (e) => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; voiceAdd(base, t.trim()); };
+    rec.onerror = (e) => { if (e.error !== 'aborted' && e.error !== 'no-speech') toast(e.error === 'not-allowed' ? 'Microphone access was blocked.' : `Speech input stopped: ${e.error}`, { err: true }); };
+    rec.onend = () => { if (VOICE.rec === rec) { VOICE.rec = null; voiceUi(false); } };
+    try { rec.start(); } catch (er) { voiceUi(false); fail(er); }
+    return;
+  }
+  // Windows: the system speech engine, one phrase at a time until two quiet turns.
+  let quiet = 0;
+  while (VOICE.on && quiet < 2) {
+    const r = await call('voice:once', { lang: navigator.language || 'en-US' }).catch((e) => { fail(e); return null; });
+    if (!r) break;
+    if (!VOICE.on) break;
+    if (r.text) { quiet = 0; const dd = $('#draft'); if (dd) voiceAdd(dd.value, r.text); } else quiet++;
+  }
+  voiceUi(false);
 }
 
 // ---------- pickers ----------
@@ -281,12 +352,14 @@ async function wsMenu(btn) {
     else C.ws = p;
     $('#ctx').innerHTML = ctxHtml();
     if (t) gitRefresh();
+    memChip(p);
   };
   openMenu(btn, [
     { head: 'Working folder' },
     ...recent.map((p) => ({ label: wsName(p), sub: p, icon: 'folder', on: p === cur, fn: () => set(p) })),
     'sep',
     { label: 'Choose folder…', icon: 'plus', fn: async () => set(await hive.pickFolder('Pick the working folder')) },
+    ...(t ? [] : [{ label: 'Clone from GitHub…', icon: 'github', fn: cloneDialog }]),
     ...(cur ? [{ label: 'Open in file explorer', icon: 'external', fn: () => hive.openPath(cur) }] : []),
   ], { up: true });
 }
@@ -298,19 +371,22 @@ async function gitRefresh() {
   S.git = g;
   const el = $('#gitTxt');
   if (el) el.textContent = g && g.repo ? `${g.branch || 'detached'}${g.changed ? ` · ${g.changed} changed` : ''}` : 'No git';
+  const n = $('#chgN');
+  if (n) n.textContent = g && g.changed ? (g.changed > 99 ? '99+' : String(g.changed)) : '';
 }
 function gitMenu(btn) {
   const g = S.git || {};
   const cwd = S.thread && S.thread.workspace;
   if (!g.repo) {
-    return openMenu(btn, [{ label: 'Start git here', icon: 'branch', fn: () => call('git:init', cwd).then(gitRefresh).catch(fail) }, { label: 'Open GitHub page', icon: 'github', fn: () => go('github') }], { up: true });
+    return openMenu(btn, [{ label: 'Start git here', icon: 'branch', fn: () => call('git:init', cwd).then(gitRefresh).catch(fail) }, { label: 'GitHub for this project', icon: 'github', fn: () => openPanel('github') }], { up: true });
   }
   openMenu(btn, [
     { head: g.github || 'Branches' },
     ...(g.branches || []).slice(0, 10).map((b) => ({ label: b, icon: 'branch', on: b === g.branch, fn: () => call('git:checkout', { cwd, branch: b }).then(gitRefresh).catch(fail) })),
     'sep',
     { label: 'New branch…', icon: 'plus', fn: async () => { const b = await askBox('New branch', 'Branch name', '', 'Create'); if (b) call('git:checkout', { cwd, branch: b, create: true }).then(gitRefresh).catch(fail); } },
-    { label: 'Commit and push…', icon: 'upload', fn: () => go('github') },
+    { label: 'See changes and commit', icon: 'diff', fn: () => openPanel('changes') },
+    { label: 'GitHub for this project', icon: 'github', fn: () => openPanel('github') },
   ], { up: true });
 }
 
@@ -356,12 +432,20 @@ async function sendNow() {
     if (busyHere() && S.thread) { call('team:stop', S.thread.id).catch(() => {}); S.thread.messages.filter((m) => m.status === 'running').forEach((m) => call('agent:stop', { id: m.agentId, threadId: S.thread.id }).catch(() => {})); }
     return;
   }
+  const rem = /^\/remember\s+([\s\S]+)/i.exec(text);
+  if (rem) {
+    const cwd = S.thread ? S.thread.workspace : C.ws || S.config.defaultWorkspace;
+    try { await call('memory:add', { cwd, line: rem[1].trim() }); d.value = ''; autoGrow(d); syncBusy(); toast(`Saved to ${wsName(cwd)} memory.`, { icon: 'bookmark' }); memChip(cwd); } catch (e) { fail(e); }
+    return;
+  }
   if (!S.agents.length) { toast('Add an account first.', { err: true }); return go('settings:accounts'); }
   const ids = teamList();
   if (C.mode === 'team' && ids.length < 2) return toast('Pick at least two accounts for team mode.', { err: true });
   let t = S.thread;
   const atts = C.atts.slice();
   const skill = C.skillOff ? '' : C.skill ? C.skill.name : null;
+  if (VOICE.on) voiceToggle();
+  d.placeholder = C.mode === 'team' ? 'Describe what the team should build…' : 'Ask anything, or type / for commands';
   d.value = '';
   C.atts = [];
   C.skill = null; C.skillOff = false;
@@ -396,8 +480,10 @@ const V = { stick: true, els: new Map(), pending: new Set(), raf: 0, shown: new 
 
 function renderChat(t) {
   setTitle(`<b id="tName" title="Rename">${esc(t.title || 'New chat')}</b>`,
-    `<button class="icon-btn" data-panel="preview" title="iPhone preview">${icon('device', 17)}</button>
-     <button class="icon-btn" data-panel="term" title="Terminal">${icon('terminal', 17)}</button>
+    `<button class="icon-btn" data-panel="preview" title="Phone preview">${icon('device', 17)}</button>
+     <button class="icon-btn badged" data-panel="changes" title="Changes in this folder">${icon('diff', 17)}<em id="chgN"></em></button>
+     <button class="icon-btn hide-sm" data-panel="github" title="GitHub for this project">${icon('github', 17)}</button>
+     <button class="icon-btn hide-sm" data-panel="term" title="Terminal">${icon('terminal', 17)}</button>
      <button class="icon-btn" id="chatMore" title="More">${icon('more', 17)}</button>`);
   const main = $('#main');
   main.innerHTML = `<div class="chat"><div class="chat-main">
@@ -434,6 +520,10 @@ function renderChat(t) {
 function chatMore(btn) {
   const t = S.thread;
   openMenu(btn, [
+    { label: 'Terminal', icon: 'terminal', fn: () => openPanel('term') },
+    { label: 'GitHub for this project', icon: 'github', fn: () => openPanel('github') },
+    { label: 'Project memory', icon: 'bookmark', fn: () => memoryBox(t.workspace) },
+    'sep',
     { label: 'Open folder', icon: 'folder', fn: () => hive.openPath(t.workspace) },
     { label: 'Copy chat as text', icon: 'copy', fn: () => hive.copy(t.messages.filter((m) => m.text).map((m) => `${m.role === 'user' ? 'You' : m.agentName || 'AI'}: ${m.text}`).join('\n\n')).then(() => toast('Copied.')) },
     { label: 'Duplicate', icon: 'copy', fn: () => call('thread:duplicate', t.id).then((n) => openThread(n.id)).catch(fail) },
@@ -447,7 +537,7 @@ function chatLinks(auto) {
   const t = S.thread;
   if (!t) return;
   const c = $('#ctx');
-  if (c) { c.innerHTML = ctxHtml(); gitRefresh(); }
+  if (c) { c.innerHTML = ctxHtml(); gitRefresh(); memChip(t.workspace); }
   if (auto && t.preview && t.preview.url && !P.open && innerWidth > 1100 && !P.seen[t.id + t.preview.url]) {
     P.seen[t.id + t.preview.url] = 1;
     openPanel('preview');
@@ -505,7 +595,7 @@ function paint(el, m, first) {
   if (first || !el._frame) {
     el._frame = true;
     el.innerHTML = `${logo(m.provider, 'md')}<div class="m-main" style="min-width:0">
-      <div class="m-head"><b>${esc(m.agentName || 'AI')}</b><span class="meta"></span><span class="acts"><button class="icon-btn sm" data-copy title="Copy">${icon('copy', 14)}</button></span></div>
+      <div class="m-head"><b>${esc(m.agentName || 'AI')}</b><span class="meta"></span><span class="acts"><button class="icon-btn sm" data-remember title="Save a note to project memory">${icon('bookmark', 14)}</button><button class="icon-btn sm" data-copy title="Copy">${icon('copy', 14)}</button></span></div>
       <div class="think"></div><div class="acts-line"></div><div class="steps"></div><div class="m-body md"></div><div class="m-errbox"></div><div class="m-foot"></div></div>`;
     el._p = { meta: $('.meta', el), think: $('.think', el), line: $('.acts-line', el), steps: $('.steps', el), body: $('.m-body', el), err: $('.m-errbox', el), foot: $('.m-foot', el) };
   }
@@ -536,7 +626,8 @@ function paint(el, m, first) {
   const err = m.status === 'error' && (m.error || m.errorDetail) ? `<div class="m-err">${icon('warn', 15)}<div>${esc(m.error || 'Something went wrong.')}${m.errorDetail ? `<div class="faint" style="margin-top:4px;white-space:pre-wrap;font-size:12px">${esc(m.errorDetail.slice(0, 600))}</div>` : ''}</div></div>` : '';
   set(p.err, 'h', err);
   const u = m.usage || {};
-  const foot = running ? '' : [m.ms ? `<span class="pill">${icon('clock', 12)}${dur(m.ms)}</span>` : '', u.input || u.output ? `<span class="pill">${fmtN((u.input || 0) + (u.output || 0))} tokens</span>` : '', m.skill ? `<span class="skill-tag">${icon('book', 11)}${esc(m.skill)}</span>` : '', m.status === 'stopped' ? '<span>stopped</span>' : ''].filter(Boolean).join('');
+  const edited = steps.some((s) => (s.files || []).length || (s.type === 'tool' && /write|edit|patch|create/i.test(s.name || '')));
+  const foot = running ? '' : [edited ? `<button class="pill link-pill" data-panel="changes">${icon('diff', 12)}View changes</button>` : '', m.ms ? `<span class="pill">${icon('clock', 12)}${dur(m.ms)}</span>` : '', u.input || u.output ? `<span class="pill">${fmtN((u.input || 0) + (u.output || 0))} tokens</span>` : '', m.skill ? `<span class="skill-tag">${icon('book', 11)}${esc(m.skill)}</span>` : '', m.status === 'stopped' ? '<span>stopped</span>' : ''].filter(Boolean).join('');
   set(p.foot, 'h', foot);
   p.foot.style.display = foot ? '' : 'none';
 }
@@ -612,6 +703,17 @@ async function msgClick(e) {
   const t = e.target;
   const line = t.closest('.acts-line');
   if (line) { line.classList.toggle('open'); line.nextElementSibling.classList.toggle('open'); return; }
+  const pn = t.closest('[data-panel]');
+  if (pn) return openPanel(pn.dataset.panel);
+  const rb = t.closest('[data-remember]');
+  if (rb) {
+    const m = rb.closest('.m')._m;
+    const sel = String(getSelection() || '').trim();
+    const first = sel || String(m.text || '').split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('```')) || '';
+    const v = await askBox('Save to project memory', `A note every account in ${wsName(S.thread.workspace)} will read`, first.slice(0, 300), 'Save');
+    if (v) call('memory:add', { cwd: S.thread.workspace, line: v }).then(() => { toast('Saved to memory.', { icon: 'bookmark' }); memChip(S.thread.workspace); }).catch(fail);
+    return;
+  }
   const cp = t.closest('[data-copy]');
   if (cp) { const m = cp.closest('.m')._m; hive.copy(m.text || '').then(() => toast('Copied.')); return; }
   const cc = t.closest('[data-codecopy]');

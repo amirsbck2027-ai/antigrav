@@ -321,7 +321,10 @@ impl Ctx {
     fn brain_ctx(&self, a: &Agent) -> String {
         let st = self.hub.st.lock();
         let compact = st.config.s_str("saver") == "max";
-        st.brain.context(&a.name, &a.provider, &Hub::others_working(&st, &a.id), compact)
+        let ws = st.threads.iter().find(|t| t.id == self.thread_id).map(|t| t.workspace.clone()).unwrap_or_default();
+        let mem = crate::memory::prompt_block(&ws);
+        let b = st.brain.context(&a.name, &a.provider, &Hub::others_working(&st, &a.id), compact);
+        if mem.is_empty() { b } else { format!("{b}\n{mem}") }
     }
 
     fn workspace(&self) -> String {

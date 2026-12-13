@@ -106,7 +106,10 @@ pub fn default_settings() -> Map<String, Value> {
         "font": "google",
         "skills": "auto",
         "saver": "smart",
-        "preview": "iphone-16-pro"
+        "preview": "iphone-17-pro",
+        "phoneAlerts": true,
+        "statusBar": true,
+        "sideGroup": "date"
     });
     v.as_object().cloned().unwrap()
 }
@@ -142,9 +145,19 @@ pub fn setting_ok(k: &str, v: &Value) -> bool {
         "saver" => one_of(v, &["off", "smart", "max"]),
         "preview" => v.as_str().map(|s| s.len() < 40).unwrap_or(false),
         "panelW" => num(320.0, 1600.0),
-        "notifyDone" | "shareSetup" | "autoUpdate" | "githubForAgents" | "sideOpen" | "glyphs" | "mascots" | "composerUsage" => v.is_boolean(),
+        "sideGroup" => one_of(v, &["date", "project"]),
+        "theme" => v.is_null() || theme_ok(v),
+        "themes" => v.as_array().map(|a| a.len() <= 12 && a.iter().all(|t| t["name"].as_str().map(|n| !n.is_empty() && n.chars().count() <= 30).unwrap_or(false) && theme_ok(&t["theme"]))).unwrap_or(false),
+        "notifyDone" | "phoneAlerts" | "statusBar" | "shareSetup" | "autoUpdate" | "githubForAgents" | "sideOpen" | "glyphs" | "mascots" | "composerUsage" => v.is_boolean(),
         _ => false,
     }
+}
+
+/// A custom theme: a few colors only, each a #rrggbb value.
+fn theme_ok(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    let hex = |x: &Value| x.as_str().map(|s| s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())).unwrap_or(false);
+    o.len() <= 10 && o.iter().all(|(k, x)| ["accent", "bg", "surface", "text", "g1", "g2", "g3", "g4"].contains(&k.as_str()) && hex(x))
 }
 
 pub fn config_file() -> PathBuf {

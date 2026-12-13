@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SOURCES = Object.fromEntries(
-  ['index.html', 'app.js', 'app.css', 'manifest.json', 'icon.svg', 'icon-180.png', 'icon-512.png', 'logos.js', 'markdown.js'].map((n) => [n, `../app/phone/${n}`]),
+  ['index.html', 'app.js', 'app.css', 'manifest.json', 'icon.svg', 'icon-180.png', 'icon-512.png', 'logos.js', 'markdown.js', 'sw.js'].map((n) => [n, `../app/phone/${n}`]),
 );
 const HEADERS = `/*
   Content-Security-Policy: default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'
