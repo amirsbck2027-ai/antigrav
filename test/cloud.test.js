@@ -15,7 +15,7 @@ if (process.platform === 'win32') { console.log('cloud tests skipped on Windows 
   const { Usage } = require('../src/usage');
   const { Remote } = require('../src/remote');
   const { derive, pieces, open: unseal } = require('../src/relay-client');
-  const { readKey } = require('../src/cloud');
+  const { readKey, sentLogins } = require('../src/cloud');
   const WebSocket = require('ws');
   const { startDevRelay } = await import('../relay/lib/dev.mjs');
 
@@ -53,6 +53,13 @@ if (process.platform === 'win32') { console.log('cloud tests skipped on Windows 
   const k = readKey(key);
   assert.ok(k && k.r === config.remote.relayRoom && k.u === relayUrl, 'the Colab key holds the relay and room');
   assert.ok(rem.status().cloudNotebook.startsWith('https://colab.research.google.com/'), 'notebook link');
+  assert.ok(k.c && k.c.length >= 40, 'the Colab key has its own secret for sent logins');
+  // Send logins: Claude #2 gets its own token from the computer.
+  const sentTok = `sk-ant-oat01-${'x'.repeat(50)}`;
+  const at = await rem.sendVault({ accounts: { a2: { provider: 'claude', token: sentTok }, a9: { provider: 'claude', token: 'not a token' } }, github: '' });
+  assert.ok(at > 0 && rem.status().relay.vaultAt === at, 'the relay saved the logins');
+  const kept = sentLogins({ accounts: { a2: { provider: 'claude', token: sentTok }, a9: { provider: 'claude', token: 'x' }, g1: { provider: 'gemini', google: { refresh_token: 'r' } }, g2: { provider: 'gemini', google: {} } } });
+  assert.deepStrictEqual(Object.keys(kept).sort(), ['a2', 'g1'], 'only well-formed logins are used');
   rem.stopRelay(); // computer goes off
 
   // Hivemind in Colab, with a "claude" CLI on its PATH.
@@ -104,7 +111,9 @@ if (process.platform === 'win32') { console.log('cloud tests skipped on Windows 
     await until(() => got.filter((x) => x.ev === 'msg' && x.data.msg.status === 'done').length > n, 15000, 'reply from the second account');
     const lines = fs.readFileSync(seen, 'utf8').trim().split('\n');
     assert.ok(lines.includes('Claude #1|tok-one|none'), `first account uses the first login: ${lines}`);
-    assert.ok(lines.includes('Claude #2|tok-two|none'), `second account uses the second login: ${lines}`);
+    assert.ok(lines.includes(`Claude #2|${sentTok}|none`), `second account uses the login sent from the computer: ${lines}`);
+    assert.ok(/Got 1 login from your computer/.test(out.join('')), 'Colab said it got the sent login');
+    assert.ok(!frames.some((f) => f.t === 'vault' || f.t === 'vault-at'), 'the phone never gets the logins');
 
     // The computer comes back: Colab steps aside and the computer gets the chat.
     await new Promise((r) => setTimeout(r, 3500)); // Colab leaves its copy on the relay within seconds

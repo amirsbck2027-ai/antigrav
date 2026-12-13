@@ -2866,44 +2866,68 @@ function remoteCardHtml() {
 }
 // Hivemind in Google Colab: runs the AIs while this computer is off, started from the phone.
 function colabRow(r) {
+  const at = r.relay && r.relay.vaultAt;
+  const when = at ? new Date(at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
   return setRow('Run in Colab when this computer is off',
-    'Your phone gets a Run now in Colab button while this computer is off. Copy the key once into the notebook\'s secrets (HIVEMIND_KEY). It uses your Colab credits only while it runs, and stops itself after 10 quiet minutes or when this computer is back.',
-    `<div class="rc-colab"><button class="btn sm" id="rcColabKey">${icon('copy', 13)}Copy Colab key</button><button class="btn sm ghost" id="rcColabLogins">${icon('login', 13)}Logins for Colab</button>${r.cloudNotebook ? `<button class="btn sm ghost" id="rcColabOpen">${icon('globe', 13)}Open notebook</button>` : ''}</div>`);
+    `Copy the key once into the notebook's secrets as HIVEMIND_KEY. Then Send logins finds your AI sign-ins here and sends them to Colab, sealed so only Colab can read them. Colab uses your credits only while it runs.${when ? ` <b>Logins sent ${esc(when)}.</b>` : ''}`,
+    `<div class="rc-colab"><button class="btn sm" id="rcColabKey">${icon('copy', 13)}Copy Colab key</button><button class="btn sm ghost" id="rcColabSend">${icon('upload', 13)}Send logins</button><button class="btn sm ghost" id="rcColabLogins">${icon('login', 13)}Logins</button>${r.cloudNotebook ? `<button class="btn sm ghost" id="rcColabOpen">${icon('globe', 13)}Open notebook</button>` : ''}</div>`).replace('class="set-row"', 'class="set-row col"');
 }
 
-// Each account's Colab secret name. Accounts of one AI are numbered in this list's order, the same
-// order Hivemind in Colab hands out the logins (Gemini and Antigravity share GEMINI_API_KEY).
-function colabSecrets() {
-  const base = { claude: 'CLAUDE_CODE_OAUTH_TOKEN', codex: 'CODEX_AUTH_JSON', gemini: 'GEMINI_API_KEY', antigravity: 'GEMINI_API_KEY' };
-  const n = {};
-  const out = [];
-  for (const a of S.agents) {
-    const b = base[a.provider];
-    if (!b) continue;
-    n[b] = (n[b] || 0) + 1;
-    out.push({ a, secret: n[b] === 1 ? b : `${b}_${n[b]}` });
-  }
-  return out;
+async function colabSendNow(btn) {
+  if (btn) btn.classList.add('busy');
+  let r;
+  try { r = await call('colab:send'); } finally { if (btn) btn.classList.remove('busy'); }
+  if (!r) return;
+  if (r.error) return toast(r.error, true);
+  if (!r.sent) return toast('Nothing to send yet. Make a Claude login from Logins, or sign a Gemini account in with Google.', true);
+  const n = r.count;
+  toast(`Sent ${n} AI login${n === 1 ? '' : 's'}${r.github ? ' and your GitHub sign-in' : ''} to Colab. New sign-ins here are sent by themselves from now on.`);
 }
-function colabLoginsMenu(anchor) {
-  const list = colabSecrets();
-  if (!list.length) return toast('Add a Claude, Codex, Gemini or Antigravity account first.', true);
-  openMenu(anchor, [
-    { label: 'Pick an account. Its Colab secret name is under it.' },
-    ...list.map(({ a, secret }) => ({
-      lead: icon(a.provider === 'codex' ? 'copy' : a.provider === 'claude' ? 'terminal' : 'globe'),
-      html: esc(a.name) + (a.accountLabel ? ` <span class="muted">${esc(a.accountLabel)}</span>` : ''),
-      sub: a.provider === 'codex' ? `Copy login as ${secret}` : a.provider === 'claude' ? `Get a token as ${secret}` : `Google AI Studio key as ${secret}`,
-      info: a.provider !== 'codex' && a.provider !== 'claude',
+
+// What each account sends to Colab. Claude needs a token made once; Gemini and Antigravity send
+// their Google sign-in; Codex stays a Colab secret because two machines sharing it log each other out.
+async function colabLoginsMenu(anchor) {
+  const st = await call('colab:status');
+  if (!st || st.error) return toast((st && st.error) || 'Could not read the logins.', true);
+  if (!st.accounts.length) return toast('Add a Claude, Codex, Gemini or Antigravity account first.', true);
+  const codexN = {};
+  const items = st.accounts.map((a) => {
+    const name = esc(a.name) + (a.label ? ` <span class="muted">${esc(a.label)}</span>` : '');
+    if (a.provider === 'claude') return {
+      lead: icon('terminal'), html: name,
+      sub: st.watching === a.id ? 'Waiting for you to copy the token…' : a.ready ? 'Login made. Press to make a new one' : 'Make a login: sign in, then copy the token',
       run: async () => {
-        let r; try { r = await call('colab:login', a.id); } catch { return; }
-        if (!r) return;
-        if (r.error) return toast(r.error, true);
-        if (r.copied) return toast(`${a.name}'s login copied. In Colab, add it as the secret ${secret}. Anyone with it can use this account.`);
-        if (r.manual) return toast(`Run this in a terminal, then paste the token as ${secret}: ${r.manual}`);
-        toast(`A console opened for ${a.name}. Paste the token it prints as the Colab secret ${secret}.`);
+        const r = await call('colab:claude', a.id);
+        if (!r || r.error) return toast((r && r.error) || 'Could not start it.', true);
+        if (r.manual) return toast(`Run this in a terminal, sign in, then copy the token it prints. Hivemind picks it up: ${r.manual}`);
+        toast(`A console opened for ${a.name}. Sign in, then copy the token it shows. Hivemind sends it to Colab by itself.`);
       },
-    })),
+    };
+    if (a.provider === 'codex') {
+      codexN.n = (codexN.n || 0) + 1;
+      const secret = codexN.n === 1 ? 'CODEX_AUTH_JSON' : `CODEX_AUTH_JSON_${codexN.n}`;
+      return {
+        lead: icon('copy'), html: name, sub: `Stays a Colab secret. Copy its login as ${secret}`,
+        run: async () => {
+          const r = await call('colab:login', a.id);
+          if (!r || r.error) return toast((r && r.error) || 'Could not copy it.', true);
+          toast(`${a.name}'s login copied. In Colab, add it as the secret ${secret}.`);
+        },
+      };
+    }
+    return { lead: icon('globe'), html: name, info: true, sub: a.ready ? 'Google sign-in found. Sent with Send logins' : 'Sign it in with Google in Accounts first' };
+  });
+  openMenu(anchor, [
+    { label: 'What goes to Colab' },
+    ...items,
+    { lead: icon('github'), html: 'GitHub', info: true, sub: st.github ? 'Your GitHub sign-in is sent too, so Colab can save work' : 'Sign in to GitHub here to let Colab save work' },
+    'sep',
+    { lead: icon('upload'), html: 'Send logins now', run: () => colabSendNow() },
+    { lead: icon('trash'), html: 'Remove logins from Colab', run: async () => {
+      if (!(await confirmBox('Remove the logins from Colab?', 'Colab will need its own secrets again. Claude logins made here are forgotten too.'))) return;
+      const r = await call('colab:forget');
+      if (r && !r.error) toast('Logins removed from Colab.');
+    } },
   ]);
 }
 async function drawQr() {
@@ -2969,6 +2993,7 @@ function wireRemote() {
     }
     if (b.id === 'rcColabOpen') call('shell:openExternal', S.remote.cloudNotebook);
     if (b.id === 'rcColabLogins') colabLoginsMenu(b);
+    if (b.id === 'rcColabSend') colabSendNow(b);
     if (b.id === 'rcTun') { const r = await call('remote:tunnel', S.remote.tunnel.state !== 'on'); if (r && !r.error) { S.remote = r; paintRemote(); } else if (r) toast(r.error, true); }
     if (b.id === 'rcGetCf') call('shell:openExternal', 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
     if (b.id === 'rcRotate') {
@@ -3148,6 +3173,13 @@ hive.on('push:expo', ({ threadId, expo }) => {
   if (S.view === 'chat') paintExpo();
 });
 hive.on('push:github', (g) => { S.github = g; rerenderGithub(); });
+hive.on('push:colab', (c) => {
+  if (!c) return;
+  if (c.got) toast(c.error ? `${c.name}'s login is saved, but sending it failed: ${c.error}` : `${c.name}'s login is saved and sent to Colab.`, !!c.error);
+  if (c.timeout) toast('Stopped waiting for the Claude token. Open Logins to try again.', true);
+  if (S.remote && S.remote.relay && c.vaultAt != null) S.remote.relay.vaultAt = c.vaultAt;
+  if (S.view === 'settings' && (c.got || c.vaultAt != null)) paintRemote();
+});
 hive.on('push:remote', (r) => { const was = S.remote; S.remote = r; if (S.view === 'settings' && (!was || was.on !== r.on || was.clients !== r.clients || (was.tunnel || {}).state !== r.tunnel.state || was.urls.length !== r.urls.length)) paintRemote(); paintRemoteDot(); });
 // New messages in the open chat: add them below the others instead of redrawing everything.
 function appendNewMsgs(old, t) {

@@ -1,8 +1,9 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
+const crypto = require('crypto');
 const { Brain } = require('./brain');
 const { Usage } = require('./usage');
 const { Hub, IS_WIN, quoteCmd } = require('./hub');
@@ -198,6 +199,121 @@ function openTerminal(title, cmd, hint, extraEnv = {}) {
   return { ok: false, manual: `${envStr} ${cmd}`.trim() };
 }
 
+// ---- logins sent to Hivemind in Colab ----
+// So the user does not paste each AI login into Colab. Only after they press the button:
+//   Claude: a long-lived token from `claude setup-token`, picked up when they copy it.
+//   Gemini and Antigravity: the account's Google sign-in file, when it signs in with Google
+//     (Google keeps that sign-in valid on both machines).
+//   GitHub: this app's GitHub sign-in, so Colab can clone and save the work.
+// Codex is left out: its sign-in renews itself, and two machines sharing it log each other out.
+// Tokens are kept here encrypted by the system (safeStorage) and go to the relay sealed with a key
+// only Colab has, so neither the relay nor the phone can read them.
+const colab = { watch: null, sessionTokens: {}, lastAuto: 0 };
+const CLAUDE_TOKEN_RE = /sk-ant-oat01-[A-Za-z0-9_-]{20,}(?:\r?\n[A-Za-z0-9_-]+(?=\r?\n|$))*/;
+function colabStore() { return config.colabTokens || (config.colabTokens = {}); }
+function claudeToken(id) {
+  if (colab.sessionTokens[id]) return colab.sessionTokens[id];
+  const b = colabStore()[id];
+  if (!b) return '';
+  try { return safeStorage.decryptString(Buffer.from(b, 'base64')); } catch { return ''; }
+}
+function keepClaudeToken(id, token) {
+  colab.sessionTokens[id] = token;
+  if (safeStorage.isEncryptionAvailable()) { colabStore()[id] = safeStorage.encryptString(token).toString('base64'); saveConfig(); }
+}
+function googleSignIn(a) {
+  if (!['gemini', 'antigravity'].includes(a.provider)) return null;
+  const home = a.useDefaultLogin ? os.homedir() : path.join(dataDir(), 'profiles', a.id);
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(home, '.gemini', 'oauth_creds.json'), 'utf8'));
+    if (!j || typeof j.refresh_token !== 'string' || !j.refresh_token) return null;
+    const keep = {};
+    for (const k of ['access_token', 'refresh_token', 'scope', 'token_type', 'expiry_date']) if (j[k] != null) keep[k] = j[k];
+    return keep;
+  } catch { return null; }
+}
+async function colabPayload() {
+  const accounts = {};
+  for (const a of config.agents) {
+    if (a.provider === 'claude') { const t = claudeToken(a.id); if (t) accounts[a.id] = { provider: 'claude', token: t }; }
+    const g = googleSignIn(a);
+    if (g) accounts[a.id] = { provider: 'gemini', google: g };
+  }
+  let gh = '';
+  try { if (github.state && github.state.signedIn) gh = (await github.token()) || ''; } catch {}
+  return { accounts, github: gh };
+}
+function colabStatus() {
+  const list = config.agents.filter((a) => ['claude', 'codex', 'gemini', 'antigravity'].includes(a.provider)).map((a) => ({
+    id: a.id, name: a.name, label: a.accountLabel || '', provider: a.provider,
+    ready: a.provider === 'claude' ? !!claudeToken(a.id) : a.provider === 'codex' ? false : !!googleSignIn(a),
+  }));
+  return { accounts: list, github: !!(github.state && github.state.signedIn), auto: !!config.colabAuto, watching: colab.watch ? colab.watch.id : '', vaultAt: remote && remote.link ? remote.link.vaultAt : null };
+}
+// Sends what is found now. With nothing to send, the relay's copy is removed.
+async function colabSend() {
+  colab.lastAuto = Date.now();
+  const p = await colabPayload();
+  const empty = !Object.keys(p.accounts).length && !p.github;
+  const at = await remote.sendVault(empty ? null : p);
+  config.colabAuto = !empty;
+  config.colabSig = empty ? '' : crypto.createHash('sha256').update(JSON.stringify(p)).digest('hex');
+  saveConfig();
+  send('push:colab', colabStatus());
+  return { ...colabStatus(), sent: !empty, at, count: Object.keys(p.accounts).length };
+}
+// After the first send, keep Colab's copy current: when the relay has none, or a login changed.
+async function colabKeepFresh(at) {
+  if (!config.colabAuto || Date.now() - colab.lastAuto < 5 * 60 * 1000) return;
+  const p = await colabPayload();
+  const sig = crypto.createHash('sha256').update(JSON.stringify(p)).digest('hex');
+  if (at && sig === config.colabSig) return;
+  colab.lastAuto = Date.now();
+  await colabSend().catch(() => {});
+}
+function stopColabWatch() {
+  if (!colab.watch) return;
+  clearInterval(colab.watch.timer);
+  colab.watch = null;
+}
+// Opens `claude setup-token` for one account and watches the clipboard for the token it prints,
+// for up to 10 minutes. The token is taken off the clipboard once it is saved.
+function colabClaude(id) {
+  const a = config.agents.find((x) => x.id === id && x.provider === 'claude');
+  if (!a) throw new Error('That Claude account is gone.');
+  stopColabWatch();
+  const before = clipboard.readText() || '';
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    if (Date.now() - started > 10 * 60 * 1000) { stopColabWatch(); send('push:colab', { ...colabStatus(), timeout: id }); return; }
+    const text = clipboard.readText() || '';
+    if (text === before) return;
+    const m = CLAUDE_TOKEN_RE.exec(text);
+    if (!m) return;
+    const token = m[0].replace(/\s+/g, '');
+    if (token.length < 60) return;
+    stopColabWatch();
+    keepClaudeToken(id, token);
+    if (clipboard.readText() === text) clipboard.clear();
+    let r = null;
+    try { r = await colabSend(); } catch (e) { r = { error: e.message || String(e) }; }
+    send('push:colab', { ...colabStatus(), got: id, name: a.name, error: r && r.error ? r.error : '' });
+  }, 700);
+  colab.watch = { id, timer };
+  const opened = openConsole(a, 'claude setup-token', 'Sign in, then copy the token it prints. Hivemind picks it up by itself.');
+  send('push:colab', colabStatus());
+  return { ...opened, watching: id };
+}
+function colabForget() {
+  stopColabWatch();
+  config.colabTokens = {};
+  colab.sessionTokens = {};
+  config.colabAuto = false;
+  config.colabSig = '';
+  saveConfig();
+  return remote.sendVault(null).then(() => colabStatus(), () => colabStatus());
+}
+
 // ---- GitHub ----
 async function refreshGithub(force) {
   const st = await github.status(force);
@@ -346,6 +462,11 @@ function registerIpc() {
   h('remote:relay', (arg) => remote.setRelay(arg || {}));
   h('remote:paircode', () => remote.pairCode());
   h('remote:cloudkey', () => ({ key: remote.cloudKey() }));
+  h('colab:status', () => colabStatus());
+  h('colab:send', () => colabSend());
+  h('colab:claude', (id) => colabClaude(id));
+  h('colab:stopWatch', () => { stopColabWatch(); return colabStatus(); });
+  h('colab:forget', () => colabForget());
   // One account's login for a Colab secret. Codex: the account's auth.json goes to the clipboard.
   // Claude: a console opens with that account signed in and runs claude setup-token.
   h('colab:login', (id) => {
@@ -711,6 +832,7 @@ app.whenReady().then(() => {
   remote = new Remote({
     hub, getConfig: () => config, saveConfig, onChange: () => send('push:remote', remote.status()),
     photoDir: path.join(dataDir(), 'attachments'),
+    onVaultAt: (at) => { colabKeepFresh(at).catch(() => {}); send('push:colab', colabStatus()); },
     // The phone's Start button: runs a command an AI suggested in a new terminal of that chat.
     runCommand: (thread, command) => {
       const id = `${thread.id}-p${Date.now().toString(36)}`;

@@ -8,7 +8,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
-const { RelayLink, newRoom, newKey: newRelayKey, newPairCode, pairSeal } = require('./relay-client');
+const { RelayLink, newRoom, newKey: newRelayKey, newPairCode, pairSeal, sealVault, openVault } = require('./relay-client');
 
 // The relay every copy of Hivemind uses unless the user pastes their own. Set once in
 // package.json ("hivemind": { "relayUrl": "https://..." }) before a release.
@@ -107,8 +107,12 @@ class Remote {
   // kind 'cloud': this is Hivemind in Colab standing in while the computer is off.
   // onSnapshot(snap) sees the relay's last snapshot when the relay hands it over; onYield() runs when
   // the computer comes back and the cloud copy must step aside.
-  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield, runCommand, photoDir }) {
+  // onLogins(logins) (Colab only) gets the logins the computer sent; onVaultAt(at) (computer only)
+  // hears when the relay last saved them, 0 when it has none.
+  constructor({ hub, getConfig, saveConfig, onChange, builtInRelay, kind, onSnapshot, onYield, runCommand, photoDir, onLogins, onVaultAt }) {
     this.hub = hub;
+    this.onLogins = onLogins || (() => {});
+    this.onVaultAt = onVaultAt || (() => {});
     this.photoDir = photoDir || path.join(os.homedir(), '.hivemind', 'phone-photos');
     this.runCommand = runCommand || null; // (thread, command) -> starts it in a terminal of that chat
     this.kind = kind === 'cloud' ? 'cloud' : 'pc';
@@ -171,6 +175,14 @@ class Remote {
       kind: this.kind,
       onCache: (snap) => this.gotSnapshot(snap),
       onYield: () => this.onYield(),
+      onVaultAt: (at) => this.onVaultAt(at),
+      onVault: (d) => {
+        const c = this.cfg();
+        if (!c.colabSecret) return;
+        let v = null;
+        try { v = openVault(c.colabSecret, c.relayRoom, d); } catch { return; } // sealed for another Colab key
+        if (v && v.v === 1) this.onLogins(v);
+      },
       queuedSeen: (id) => !!(this.cfg().queuedIds || {})[id],
       markQueued: (id) => {
         const c = this.cfg();
@@ -235,11 +247,22 @@ class Remote {
 
   // What Hivemind in Colab needs to stand in for this computer: the relay address and this room's key.
   // The user pastes it into a Colab secret; anyone with it can act as this computer, like the QR code.
+  // c is a secret only this computer and Colab know: it seals the logins sent to Colab.
   cloudKey() {
     const r = this.cfg();
     const url = this.relayUrl(r);
     if (!url) throw new Error('Turn on the Hivemind relay first.');
-    return Buffer.from(JSON.stringify({ v: 1, u: url, r: r.relayRoom, k: r.relayKey })).toString('base64url');
+    if (!r.colabSecret) { r.colabSecret = newRelayKey(); this.saveConfig(); }
+    return Buffer.from(JSON.stringify({ v: 1, u: url, r: r.relayRoom, k: r.relayKey, c: r.colabSecret })).toString('base64url');
+  }
+
+  // Leaves the AI logins on the relay, sealed for Colab only. null removes them.
+  async sendVault(logins) {
+    const r = this.cfg();
+    if (!this.link || this.link.state !== 'on') throw new Error('Turn on the Hivemind relay first, and wait until it says Connected.');
+    if (logins === null) return this.link.pushVault(null);
+    if (!r.colabSecret) { r.colabSecret = newRelayKey(); this.saveConfig(); }
+    return this.link.pushVault(sealVault(r.colabSecret, r.relayRoom, { v: 1, at: Date.now(), ...logins }));
   }
 
   pushCache(l = this.link) {
@@ -301,7 +324,7 @@ class Remote {
     if (on && l && l.state === 'on') urls.unshift({ kind: 'relay', name: 'Anywhere (relay)', url: this.relayUrl(r), pair: this.relayPair() });
     return {
       on, port: r.port, urls, error: this.error, clients: this.clients.size + (l ? l.phoneCount : 0), lastSeen: this.lastSeen,
-      relay: { on: this.relayOn(r), url: r.relayUrl || '', builtIn: this.builtInRelay || '', state: l ? l.state : 'off', error: l ? l.error : '', phones: l ? l.phoneCount : 0 },
+      relay: { on: this.relayOn(r), url: r.relayUrl || '', builtIn: this.builtInRelay || '', state: l ? l.state : 'off', error: l ? l.error : '', phones: l ? l.phoneCount : 0, vaultAt: l ? l.vaultAt : null },
       tunnel: { ...this.tunnel }, cloudflared: this.cloudflared || null, cloudNotebook: (this.cloudInfo() || {}).notebook || '',
     };
   }
@@ -345,6 +368,7 @@ class Remote {
     r.key = newKey();
     r.relayRoom = newRoom();
     r.relayKey = newRelayKey();
+    r.colabSecret = newRelayKey();
     this.saveConfig();
     if (this.link) this.startRelay();
     for (const c of this.clients) { try { c.end(); } catch {} }

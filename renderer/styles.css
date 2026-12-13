@@ -2072,3 +2072,6 @@ td .who .n { white-space: nowrap; }
 [data-theme="prism"] .btn:active:not(:disabled), [data-theme="prism"] .icon-btn:active, [data-theme="prism"] .new-chat:active, [data-theme="prism"] .send:active { transform: scale(.96); }
 [data-theme="prism"] .main > .enter, [data-theme="prism"] .main > *:first-child.enter { animation: calmIn .16s ease both; }
 [data-theme="prism"] .spot::before, [data-theme="prism"] .spot::after { display: none; }
+
+/* Colab row: the text runs full width, its buttons sit under it */
+.set-row.col .set-c, .set-row.col .rc-colab { justify-content: flex-start; }

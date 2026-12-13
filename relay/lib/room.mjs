@@ -20,6 +20,9 @@ export const MAX_FRAME = 256 * 1024;
 // the computer's last snapshot (so the phone can show chats), and messages to run when it is back.
 export const MAX_CACHE = 200 * 1024;
 export const MAX_QUEUE = 40;
+// A third sealed thing: the AI logins the computer sends for Hivemind in Colab. It is sealed with a
+// key that only the computer and the Colab key know (not the phone's), and handed only to Colab.
+export const MAX_VAULT = 32 * 1024;
 const MAX_QUEUE_BYTES = 600 * 1024;
 const QUEUE_DAYS = 7;
 const QID_RE = /^[A-Za-z0-9_-]{4,40}$/;
@@ -89,6 +92,10 @@ export class Room {
     if (q.role === 'host') {
       sendTo([ws], { t: 'sys', you: id, phones: env.sockets('phone').map((s) => env.info(s).id) });
       sendTo(env.sockets('phone'), { t: 'sys', host: true, cloud: q.kind === 'cloud' });
+      // Colab gets its logins before anything it might have to run. The computer only hears whether they are there.
+      const vault = await env.get('vault');
+      if (q.kind === 'cloud') { if (vault && vault.d) sendTo([ws], { t: 'vault', d: vault.d, at: vault.at }); }
+      else sendTo([ws], { t: 'vault-at', at: vault && vault.d ? vault.at : 0 });
       // The last snapshot, so a host that was away (or a cloud stand-in) can pick up chats it missed.
       const cache = await env.get('cache');
       if (cache && cache.d) sendTo([ws], { t: 'cache', d: cache.d, at: cache.at });
@@ -132,6 +139,14 @@ export class Room {
     if (m.t === 'cache' && me.role === 'host') {
       if (sealed(m.d) && text.length <= MAX_CACHE) await env.put('cache', { d: m.d, at: Date.now() });
       return;
+    }
+    // Logins for Colab: only the real computer writes them (or clears them with d: null).
+    if (m.t === 'vault' && me.role === 'host' && me.kind !== 'cloud') {
+      if (m.d === null) { await env.put('vault', null); return sendTo([ws], { t: 'vault-at', at: 0 }); }
+      if (!sealed(m.d) || text.length > MAX_VAULT) return sendTo([ws], { t: 'vault-at', at: 0, error: 'too big' });
+      const at = Date.now();
+      await env.put('vault', { d: m.d, at });
+      return sendTo([ws], { t: 'vault-at', at });
     }
     if (m.t !== 'msg' || !m.d || typeof m.d !== 'object') return;
     // Only routing fields are added; the encrypted body passes through untouched.

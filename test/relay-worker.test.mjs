@@ -189,6 +189,37 @@ assert.strictEqual(await worker.fetch(new Request(url({ room }), { headers: { Up
   assert.strictEqual((await pairOp('take', {}, store, 1000 + 11 * 60 * 1000)).res.status, 404);
 }
 
+// Logins for Colab: only the real computer writes them, only a cloud host gets them, before anything else.
+{
+  const c2 = fakeCtx();
+  const o2 = new RelayRoom(c2);
+  const room2 = 'V'.repeat(22);
+  const pcRes = await o2.fetch(new Request(url({ room: room2, role: 'host', token: hostTok, phone: await sha(phoneTok) })));
+  const pc = server(pcRes);
+  assert.ok(pc.sent.some((m) => m.t === 'vault-at' && m.at === 0), 'computer hears there are no logins yet');
+  const sealedV = { iv: 'a'.repeat(16), ct: 'b'.repeat(200) };
+  await o2.webSocketMessage(pc, JSON.stringify({ t: 'vault', d: sealedV }));
+  const saved = pc.sent.filter((m) => m.t === 'vault-at').pop();
+  assert.ok(saved.at > 0, 'relay says when it saved them');
+  await o2.webSocketMessage(pc, JSON.stringify({ t: 'vault', d: { iv: 'a', ct: 'x'.repeat(40000) } }));
+  assert.ok(pc.sent.pop().error, 'too big is refused');
+  const phRes = await o2.fetch(new Request(url({ room: room2, role: 'phone', token: phoneTok })));
+  const ph2 = server(phRes);
+  await o2.webSocketMessage(ph2, JSON.stringify({ t: 'vault', d: { iv: 'z', ct: 'z' } }));
+  assert.deepStrictEqual(c2.store.get('vault').d, sealedV, 'a phone cannot change them');
+  assert.ok(!ph2.sent.some((m) => m.t === 'vault' || m.t === 'vault-at'), 'a phone never gets them');
+  await o2.webSocketMessage(pc, JSON.stringify({ t: 'cache', d: { iv: 'c', ct: 'c' } }));
+  pc.closed = [1000];
+  await o2.webSocketClose(pc, 1000);
+  const clRes = await o2.fetch(new Request(url({ room: room2, role: 'host', token: hostTok, phone: await sha(phoneTok), kind: 'cloud' })));
+  const cl = server(clRes);
+  const types = cl.sent.map((m) => m.t);
+  assert.ok(types.indexOf('vault') >= 0 && types.indexOf('vault') < types.indexOf('cache'), `Colab gets the logins before the snapshot: ${types}`);
+  assert.deepStrictEqual(cl.sent.find((m) => m.t === 'vault').d, sealedV);
+  await o2.webSocketMessage(cl, JSON.stringify({ t: 'vault', d: null }));
+  assert.ok(c2.store.get('vault').d, 'Colab cannot remove them');
+}
+
 ph.closed = [1000];
 await obj.alarm();
 assert.strictEqual(ctx.store.size, 0, 'unused room forgotten');

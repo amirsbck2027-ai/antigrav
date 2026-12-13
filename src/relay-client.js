@@ -69,6 +69,16 @@ function pieces(encKey, room, text) {
   return out;
 }
 
+// ---- logins for Colab ----
+// Sealed with a key made from the Colab key's own secret, so the phones (which only know the room
+// key) cannot open them, and the relay cannot either.
+const VAULT_SALT = 'hivemind-colab-vault-v1';
+function vaultKey(secret) {
+  return Buffer.from(crypto.hkdfSync('sha256', unb64(secret), Buffer.from(VAULT_SALT), Buffer.from('hv-vault'), 32));
+}
+const sealVault = (secret, room, obj) => seal(vaultKey(secret), `${VAULT_SALT}|${room}`, JSON.stringify(obj));
+const openVault = (secret, room, d) => JSON.parse(open(vaultKey(secret), `${VAULT_SALT}|${room}`, d));
+
 const newRoom = () => crypto.randomBytes(16).toString('base64url');
 const newKey = () => crypto.randomBytes(32).toString('base64url');
 
@@ -77,8 +87,11 @@ class RelayLink {
   // queuedSeen(id) -> true if that held message already ran; markQueued(id) remembers it.
   // kind 'cloud': a stand-in host (Hivemind in Colab). onCache(snapshot) gets the relay's last
   // snapshot when this host joins; onYield() runs when the real computer comes back.
-  constructor({ url, room, key, route, onChange, onOpen, queuedSeen, markQueued, kind, onCache, onYield }) {
+  constructor({ url, room, key, route, onChange, onOpen, queuedSeen, markQueued, kind, onCache, onYield, onVault, onVaultAt }) {
     this.kind = kind === 'cloud' ? 'cloud' : 'pc';
+    this.onVault = onVault || (() => {});
+    this.onVaultAt = onVaultAt || (() => {});
+    this.vaultAt = null; // when the relay last got logins for Colab (0: none); null until it says
     this.onCache = onCache || (() => {});
     this.onYield = onYield || (() => {});
     this.url = String(url || '').replace(/\/+$/, '');
@@ -212,6 +225,18 @@ class RelayLink {
     return true;
   }
 
+  // Logins for Colab, already sealed with sealVault, or null to remove them from the relay.
+  // Resolves with the time the relay saved them (0 when removed).
+  pushVault(d) {
+    return new Promise((resolve, reject) => {
+      if (this.state !== 'on' || !this.ws) return reject(new Error('The relay is not connected right now.'));
+      const done = (fn, v) => { clearTimeout(timer); this.vaultWait = null; fn(v); };
+      const timer = setTimeout(() => done(reject, new Error('The relay did not save the logins. It may need the latest version: deploy the relay again.')), 8000);
+      this.vaultWait = (m) => (m.error ? done(reject, new Error('The logins are too big for the relay.')) : done(resolve, m.at || 0));
+      this.raw({ t: 'vault', d });
+    });
+  }
+
   sendMsg(obj, to) {
     for (const d of pieces(this.keys.enc, this.room, JSON.stringify(obj))) this.raw(to ? { t: 'msg', d, to } : { t: 'msg', d });
   }
@@ -250,6 +275,13 @@ class RelayLink {
       this.onChange();
       return;
     }
+    if (m.t === 'vault-at') {
+      this.vaultAt = +m.at || 0;
+      if (this.vaultWait) this.vaultWait(m);
+      try { this.onVaultAt(this.vaultAt); } catch {}
+      return;
+    }
+    if (m.t === 'vault' && m.d && this.kind === 'cloud') { try { this.onVault(m.d, m.at); } catch {} return; }
     if (m.t === 'cache' && m.d) {
       let snap = null;
       try { snap = JSON.parse(open(this.keys.enc, this.room, m.d)); } catch {} // sealed with our key, or not ours
@@ -313,4 +345,4 @@ class RelayLink {
   }
 }
 
-module.exports = { CACHE_MAX, RelayLink, derive, seal, open, pieces, newRoom, newKey, newPairCode, pairKeys, pairSeal, pairOpen };
+module.exports = { CACHE_MAX, RelayLink, derive, seal, open, sealVault, openVault, pieces, newRoom, newKey, newPairCode, pairKeys, pairSeal, pairOpen };
