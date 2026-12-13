@@ -115,7 +115,7 @@ document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) 
 
 // ---------- theme ----------
 const THEMES = [
-  { id: 'prism', name: 'Obsidian Prism', desc: 'Deep black, aurora glow', bg: '#070708', side: '#0b0b0d', accent: '#2f71e3' },
+  { id: 'prism', name: 'Black', desc: 'Plain black, blue accent', bg: '#070708', side: '#0b0b0d', accent: '#2f71e3' },
   { id: 'space', name: 'Antigravity', desc: 'Near black, cool blue', bg: '#0d0e11', side: '#090a0c', accent: '#8ab4f8' },
   { id: 'warm', name: 'Claude', desc: 'Warm grey, clay orange', bg: '#1f1e1c', side: '#181816', accent: '#d97757' },
 ];
@@ -160,9 +160,14 @@ function renderSide() {
     ['brain', 'brain', 'Brain', '', false],
     ['accounts', 'accounts', 'Accounts', S.agents.length ? String(S.agents.length) : '', false],
   ];
-  $('#nav').innerHTML = nav.map(([v, ic, label, count, live]) =>
+  // Status arrives several times a second while accounts work: only touch what changed.
+  const navH = nav.map(([v, ic, label, count, live]) =>
     `<button class="nav-item ${S.view === v ? 'on' : ''}" data-view="${v}"><span class="nv-ic">${icon(ic)}</span><span class="nv-l">${label}</span>${count ? `<span class="count ${live ? 'live' : ''}">${count}</span>` : ''}</button>`).join('');
-  $('#threads').innerHTML = threadsHtml();
+  const nv = $('#nav');
+  if (nv._h !== navH) { nv.innerHTML = navH; nv._h = navH; }
+  const th = $('#threads');
+  const thH = threadsHtml();
+  if (th._h !== thH) { th.innerHTML = thH; th._h = thH; }
   moveNavInd();
   renderFoot();
 }
@@ -1072,7 +1077,7 @@ function composerBoxHtml(t) {
   const a = agentById(S.pick);
   const team = isTeam(t);
   const busyHere = team ? teamRunning(t) : !!a && workingIn(a, t.id);
-  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Message ${a.name}…` : 'How can I help you today?';
+  const ph = !S.agents.length ? 'Add an account to start' : team ? 'Describe what the team should build…' : isWeb(a) ? `Message ${a.name}…` : `Message ${a ? a.name : 'an account'}…`;
   const mode = MODES[modeOf(t)] || MODES.auto_edit;
   return `<div class="composer ${busyHere ? 'busy' : ''} ${team ? 'team' : ''}" id="composer">
     <span class="c-edge"></span><div class="slash-pop" id="slashPop"></div>
@@ -1092,7 +1097,7 @@ function composerBoxHtml(t) {
 
 function composerHtml(t) {
   return `<div class="cwrap" id="cwrap"><div class="ctx-row"><div class="ctx-chips" id="ctxChips">${ctxChipsHtml(t)}</div><span class="grow"></span>
-    ${setting('mascots') !== false ? Prism.mascots() : ''}</div>${composerBoxHtml(t)}</div>`;
+    </div>${composerBoxHtml(t)}</div>`;
 }
 
 // ---------- welcome stats card ----------
@@ -1129,10 +1134,7 @@ function statsBody() {
     const lv = !x.tok ? 0 : Math.min(4, 1 + Math.floor((x.tok / max) * 3.999));
     return `<i class="l${lv}" title="${esc(shortDay(x.day))}: ${fmtTok(x.tok)} tokens"></i>`;
   }).join('');
-  const books = d.tokens / 200000;
-  const fun = !d.tokens ? 'No tokens counted yet. Send a message and the numbers start here.'
-    : books >= 1 ? `You've used ~${Math.round(books).toLocaleString()}× the tokens in The Three-Body Problem.`
-      : `You've used about ${Math.max(1, Math.round(books * 100))}% of the tokens in The Three-Body Problem.`;
+  const fun = !d.tokens ? 'No tokens counted yet.' : '';
   return `${statsFilters(d)}<div class="s-grid">
       ${tile('Sessions', d.sessions.toLocaleString())}
       ${tile('Messages', d.messages.toLocaleString())}
@@ -1142,7 +1144,7 @@ function statsBody() {
       ${tile('Favorite model', esc(d.favorite || '—'), d.favorite ? '' : 'No runs yet')}
     </div>
     <div class="heat">${cells}</div>
-    <div class="s-fun">${esc(fun)}</div>
+    ${fun ? `<div class="s-fun">${esc(fun)}</div>` : ''}
     <div class="s-foot">Counts chats saved in Hivemind on this PC, across all ${S.agents.length} linked ${S.agents.length === 1 ? 'account' : 'accounts'}.</div>`;
 }
 function modelsHtml(d) {
@@ -1259,9 +1261,8 @@ function renderChat() {
   cpWire();
   wireTop();
   if (empty) {
-    const words = (team ? `What should the team build, ${userName()}?` : `What's up next, ${userName()}?`).split(' ');
     main().innerHTML = `<div class="chat-split"><div class="welcome ${team ? 'team' : ''}"><div class="w-top"><div class="col wide">
-      <h1 class="greet"><span class="mark">${icon(team ? 'team' : 'logo', 22)}</span>${words.map((w, i) => `<span class="w" style="--i:${i}">${esc(w)}</span>`).join(' ')}</h1>
+      <h1 class="greet">${team ? 'What should the team build?' : 'What do you want to work on?'}</h1>
       <div class="scard" id="scard">${statsShell()}</div></div></div>
       <div class="composer-area"><div class="col"><div id="expoSlot">${expoHtml(t)}</div>${composerHtml(t)}<div class="status-line" id="usageLine"></div></div></div></div><aside class="cpanel" id="cpanel"></aside></div>`;
     main().onclick = async (e) => {
@@ -2094,7 +2095,7 @@ let twLast = 0;
 function twStart() { if (!twRaf) twRaf = requestAnimationFrame(twTick); }
 function twTick(now) {
   twRaf = 0;
-  if (now - twLast < 30) return twStart();
+  if (now - twLast < 45) return twStart();
   twLast = now;
   let more = false;
   for (const id of Object.keys(TW)) {
@@ -2103,6 +2104,7 @@ function twTick(now) {
     const text = m.text || '';
     const full = text.length;
     let n = TW[id];
+    if (full - n > 2500 || full > 12000) n = TW[id] = full; // a long burst: show it at once, typing it would lag
     if (n < full) {
       const step = Math.max(3, Math.ceil((full - n) / 9));
       let k = Math.min(full, n + step);
@@ -2131,18 +2133,9 @@ function twTick(now) {
 // Live "12s" counters for running work.
 setInterval(() => { for (const el of $$('[data-since]')) el.textContent = ago(+el.dataset.since); }, 1000);
 
-// ---------- backdrop: glyph field and aurora ----------
-let glyphCtl = null;
-let glyphKey = '';
-function startGlyphs(force) {
-  const st = (S.config && S.config.settings) || {};
-  const motion = REDUCED && (st.motion || 'standard') === 'standard' ? 'off' : st.motion || 'standard';
-  const key = `${st.glyphs !== false}|${motion}|${document.documentElement.dataset.theme}|${st.accent}`;
-  if (!force && key === glyphKey) return;
-  glyphKey = key;
-  glyphCtl = Prism.glyphs($('#glyphs'), { motion, on: st.glyphs !== false });
-}
-function restartSky() { startGlyphs(true); }
+// The moving backdrop (glyph field and aurora) is gone: the app keeps a plain background.
+function startGlyphs() {}
+function restartSky() {}
 // "Follow model": the accent takes the color of the account you are talking to.
 function applyAccent() {
   const r = document.documentElement;
@@ -2707,20 +2700,16 @@ function renderSettings() {
             <div class="themes">${THEMES.map((t) => `<button class="theme-card ${theme === t.id ? 'on' : ''}" data-theme-pick="${t.id}">
               <div class="sw" style="background:${t.bg}"><span class="bar" style="background:${t.side}"></span><i></i><u></u><b style="background:${t.accent}"></b></div>
               <div class="nm">${t.name}</div><div class="ds">${t.desc}</div></button>`).join('')}</div></div>
-          ${setRow('Your name', 'Used in the greeting.', `<input class="set-in" id="sName" maxlength="40" value="${esc(setting('userName') || '')}" placeholder="${esc((S.sys && S.sys.user) || 'Your name')}">`)}
+          ${setRow('Your name', 'Shown at the bottom of the sidebar.', `<input class="set-in" id="sName" maxlength="40" value="${esc(setting('userName') || '')}" placeholder="${esc((S.sys && S.sys.user) || 'Your name')}">`)}
           ${setRow('Contrast', '', segCtl('contrast', [['default', 'Default'], ['strong', 'Strong']]))}
           ${setRow('Font', '', segCtl('font', [['google', 'Google Sans'], ['system', 'System'], ['mono', 'Mono']]))}
           ${setRow('Text size', '', segCtl('fontSize', [[12.5, 'Small'], [13.5, 'Default'], [14.5, 'Large'], [15.5, 'Larger']]))}
           ${setRow('Density', 'Compact fits more on screen.', segCtl('density', [['comfortable', 'Comfortable'], ['compact', 'Compact']]))}
           ${setRow('Conversation steps', 'Verbose opens every step an agent took.', segCtl('steps', [['default', 'Default'], ['verbose', 'Verbose']]))}
         </div>
-        <h4 class="set-sub">Prism</h4><div class="set-card">
+        <h4 class="set-sub">Look</h4><div class="set-card">
           ${setRow('Accent tone', 'Active controls, focus rings and charts. Follow model takes the color of the account you are talking to.', segCtl('accent', ACCENTS.map(([k, l, c]) => [k, `<i class="dot" style="background:${c}"></i>${l}`]), true))}
           ${setRow('Corner radius', 'Composer, cards and popovers.', segCtl('radius', [['sharp', 'Sharp'], ['balanced', 'Balanced'], ['soft', 'Soft']]))}
-          ${setRow('Ambient glow', 'Strength of the aurora and the edge glow on the text box.', segCtl('glow', [[0, '0%'], [35, '35%'], [70, '70%'], [100, '100%']]))}
-          ${setRow('Dark horizon', 'Brightness and reach of the aurora behind the chat.', segCtl('horizon', [['subtle', 'Subtle'], ['balanced', 'Balanced'], ['vivid', 'Vivid']]))}
-          ${setRow('Glyph field', 'Drifting code glyphs behind the chat.', toggleCtl('glyphs'))}
-          ${setRow('Mascots', 'Ember and Iris sit on the text box, bounce while agents work and send hearts.', toggleCtl('mascots'))}
           ${setRow('Motion level', 'Springs, streaming text and scene animations.', segCtl('motion', [['off', 'Off'], ['subtle', 'Subtle'], ['standard', 'Standard'], ['ultra', 'Ultra']]))}
         </div></section>
         <section id="sec-github"><h3>GitHub</h3><div class="set-card">
@@ -2817,8 +2806,8 @@ function paintRemoteDot() {
 const RC_KINDS = { relay: ['Anywhere', 'globe'], lan: ['Same Wi-Fi', 'wifi'], vpn: ['Tailscale / VPN', 'shield'], tunnel: ['Cloudflare', 'globe'] };
 function relayRow(r) {
   const x = r.relay || {};
-  const text = !x.on ? (x.builtIn ? 'Reach this computer from any network. Messages are encrypted on both ends; the relay cannot read them.' : 'Reach this computer from any network through your own relay. Paste its address, then scan the QR code again. Messages are encrypted on both ends; the relay cannot read them.')
-    : x.state === 'on' ? `<span class="rc-live ${x.phones ? 'on' : ''}"><i></i>${x.phones ? `Connected · ${x.phones} phone${x.phones > 1 ? 's' : ''}` : 'Connected · the QR code now works anywhere'}</span>`
+  const text = !x.on ? (x.builtIn ? 'Reach this computer from any network. Messages are encrypted on both ends; the relay cannot read them.' : 'Reach this computer from any network through your own relay. Paste its address, then pair your phone again. Messages are encrypted on both ends; the relay cannot read them.')
+    : x.state === 'on' ? `<span class="rc-live ${x.phones ? 'on' : ''}"><i></i>${x.phones ? `Connected · ${x.phones} phone${x.phones > 1 ? 's' : ''}` : 'Connected · pairing now works from anywhere'}</span>`
     : x.error ? esc(x.error) : 'Connecting…';
   return `${setRow('Hivemind relay', text, `<button class="switch ${x.on ? 'on' : ''}" id="rcRelay" role="switch" aria-checked="${!!x.on}"><i></i></button>`)}
     <div class="rc-relay"><input class="set-in" id="rcRelayUrl" placeholder="${x.builtIn ? 'Own relay address (optional, leave empty for the built-in one)' : 'https://hivemind-relay.you.workers.dev'}" value="${esc(x.url || '')}" spellcheck="false"></div>`;
@@ -2835,7 +2824,7 @@ const rcPick = () => { const r = S.remote || { urls: [] }; return r.urls.find((u
 function remoteCardHtml() {
   const r = S.remote || { on: false, urls: [] };
   if (!r.on) {
-    return `${setRow('Control Hivemind from your phone', 'Chat, start team runs, watch agents work and stop them from any phone browser. The phone pairs once with a QR code.', '<button class="switch" id="rcTog" role="switch" aria-checked="false"><i></i></button>')}
+    return `${setRow('Control Hivemind from your phone', 'Chat, start team runs, watch agents work and stop them from any phone browser. The phone pairs once with a short code.', '<button class="switch" id="rcTog" role="switch" aria-checked="false"><i></i></button>')}
       ${r.error ? `<div class="rc-err">${icon('alert', 14)}${esc(r.error)}</div>` : ''}`;
   }
   const pick = rcPick();
@@ -3003,7 +2992,7 @@ function applySettings() {
   r.dataset.contrast = st.contrast || 'default';
   r.dataset.font = st.font || 'google';
   r.dataset.motion = st.motion || 'standard';
-  r.style.setProperty('--glow', String((st.glow ?? 100) / 100));
+  r.style.setProperty('--glow', '0');
   r.classList.toggle('calm', st.motion === 'off' || !!st.reduceMotion);
   if ((st.sideOpen === false) !== document.body.classList.contains('side-off')) sideClass(st.sideOpen !== false);
   r.dataset.os = IS_MAC ? 'mac' : 'other';
@@ -3018,7 +3007,7 @@ function paletteItems() {
   const items = [
     { g: 'Actions', ic: 'plus', t: 'New chat', k: `${MOD} N`, run: () => newChat() },
     { g: 'Actions', ic: 'team', t: 'New team chat', hint: 'Several accounts on one task', k: `${MOD} ⇧ N`, run: () => newChat(null, true) },
-    { g: 'Actions', ic: 'phone', t: 'Control from phone', hint: 'Pair a phone with a QR code', run: openRemote },
+    { g: 'Actions', ic: 'phone', t: 'Control from phone', hint: 'Pair a phone with a short code', run: openRemote },
     { g: 'Actions', ic: 'note', t: 'New brain note', run: newNote },
     { g: 'Actions', ic: 'refresh', t: 'Refresh plan limits', run: async () => { await call('usage:refresh'); toast('Plan limits updated.'); } },
     { g: 'Actions', ic: 'accounts', t: 'Add account', run: () => { go('accounts'); editAgent(); } },

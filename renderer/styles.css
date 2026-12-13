@@ -1894,3 +1894,97 @@ body[data-scene="chat"] .glyphs { opacity: .16; }
 .expo-tx span { color: var(--muted); font-size: 12.5px; }
 .expo-tx code { font-size: 12px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .expo-btns { display: flex; gap: 6px; margin-top: 4px; }
+
+/* ---------- plain look ----------
+   Last on purpose: flat surfaces, one accent colour, no glows, gradient text, blur or moving shine.
+   Earlier rules stay for layout; this block only takes the decoration back off. */
+:root .side { background: var(--side); }
+:root .side::before, :root .side::after { display: none; }
+:root .side-top .mark { filter: none; }
+:root .wordmark, :root .side-top .wordmark, :root .page-head h1, :root [data-view="brain"] .page-head h1, :root .a-head .n {
+  background: none; -webkit-background-clip: border-box; background-clip: border-box; color: var(--text); }
+:root .new-chat { background: var(--raised); border: 1px solid var(--line-2); box-shadow: none; animation: none; }
+:root .new-chat:hover { background: var(--raised-2); }
+:root .new-chat::after { display: none; }
+:root .new-chat .plus { background: var(--accent); box-shadow: none; }
+:root .nav-ind { background: var(--raised-2); box-shadow: none; }
+:root .nav-ind::before { box-shadow: none; }
+:root .nav-item .nv-ic { background: none; border-color: transparent; }
+:root .nav-item:hover .nv-ic { transform: none; }
+:root .nav-item.on .nv-ic { background: none; color: var(--text); box-shadow: none; }
+:root .thread:hover { background: var(--hover); }
+:root .thread.on { background: var(--raised-2); box-shadow: none; }
+:root .thread.on::before { background: var(--accent); box-shadow: none; }
+:root .thread .busy { box-shadow: none; }
+:root .side-label::after, :root .side-accs::before { background: var(--line); }
+:root .side-foot .me-av { background: var(--raised-2); color: var(--text); box-shadow: none; }
+:root .gear-btn.on { box-shadow: none; }
+
+:root .card, :root .stat, :root .panel, :root .notice, :root .set-card, :root .gh-card, :root .list-panel, :root .scard, :root .team-card, :root .steps, :root .set-nav, :root .modal, :root .term {
+  background: var(--raised); backdrop-filter: none; box-shadow: none; }
+:root .card::after { display: none; }
+:root .card:hover { box-shadow: none; }
+:root .btn.primary { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+:root .stat.live .st-ic { box-shadow: none; }
+:root .meter .fill, :root .q-bar span, :root .switch.on { background: var(--accent); box-shadow: none; }
+:root .heat .l4 { box-shadow: none; }
+:root .set-nav button.on, :root .pm-row.on { background: var(--raised-2); box-shadow: none; }
+:root .theme-card.on { box-shadow: 0 0 0 2px var(--accent); }
+:root .prov.on { box-shadow: none; }
+:root .search-btn, :root .topbar.lined, :root .g-search, :root .g-toggles, :root .g-zoom, :root .g-legend span, :root .g-side { backdrop-filter: none; box-shadow: none; }
+:root .topbar.lined { background: var(--bg); }
+:root .spot::after, :root .rip { display: none; }
+
+/* composer */
+:root .composer, :root [data-theme] .composer { background: var(--raised); backdrop-filter: none; box-shadow: none; }
+:root .composer:focus-within, :root [data-theme] .composer:focus-within { border-color: var(--line-2); box-shadow: none; }
+:root .c-edge, :root .composer::after { display: none; }
+:root .ctx { background: var(--raised); backdrop-filter: none; }
+:root .mode-seg .ms-ind, :root .mode-seg.is-team .ms-ind { background: var(--raised-2); box-shadow: none; }
+:root .pm-effort { background: var(--raised-2); border-color: var(--line); }
+:root .pe-fill { background: var(--accent); box-shadow: none; }
+:root .pe-fill::after { display: none; }
+:root .eb i.on, :root .ed i.cur { box-shadow: none; }
+
+/* messages */
+:root .u-msg { background: var(--raised-2); border-color: var(--line); box-shadow: none; backdrop-filter: none; }
+:root .a-msg::before, :root .a-msg.running::before { background: var(--line-2); animation: none; }
+:root .a-av .logo { box-shadow: none; }
+:root .a-msg.running .a-av::before { display: none; }
+:root .a-msg .a-av::after { display: none; }
+:root .body.streaming > :last-child::after, :root .body.typing > :last-child::after, :root .body.typing > ul:last-child > li:last-child::after, :root .body.typing > ol:last-child > li:last-child::after {
+  width: 2px; background: var(--muted); box-shadow: none; }
+:root details.step.live::after { display: none; }
+:root .dots i { box-shadow: none; }
+:root .tf-lead.busy { animation: none; box-shadow: none; }
+:root .tc-flow.live .tf-bus i { display: none; }
+:root .m-file { background: var(--raised); }
+:root .m-file .fx, :root .m-file .fx[data-ext] { background: var(--raised-2); color: var(--muted); box-shadow: none; }
+@keyframes msgIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes msgInR { from { opacity: 0; } to { opacity: 1; } }
+
+/* side panel, git, brain */
+:root .chat-split.cp-on .cpanel { background: var(--side); backdrop-filter: none; }
+:root .cp-grip::after { box-shadow: none; }
+:root .cp-chip.on { box-shadow: none; }
+:root .cp-term, :root .cp-out { background: var(--term-bg); }
+:root .cp-in:focus-within { box-shadow: none; }
+:root .cp-orb { background: var(--raised-2); color: var(--muted); box-shadow: none; }
+:root .cpg-card.cpg-repo { background: var(--raised); }
+:root .cpg-ic, :root .gh-hero-ic, :root .gh-repo-ic { background: var(--raised-2); }
+:root .gh-hero { background: var(--raised); }
+:root .cpg-c:first-child i { box-shadow: none; }
+:root .graph-wrap { background: #050507; border-color: var(--line-2); }
+:root .graph-wrap::before, :root .graph-wrap::after { display: none; }
+:root .g-legend i { box-shadow: none; }
+:root .welcome h1 .w { animation: none; }
+
+/* plain look: smaller windows */
+:root .graph-wrap { box-shadow: none; }
+:root .g-legend i { box-shadow: none; }
+@media (max-width: 1100px) {
+  .set-wrap { grid-template-columns: 1fr; }
+  .set-nav { display: none; }
+  .gh-card { flex-wrap: wrap; }
+}
+td .who .n { white-space: nowrap; }

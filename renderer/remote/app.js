@@ -164,7 +164,7 @@
           S.online = S.hostOnline;
           if (typeof m.queued === 'number') setQueued(m.queued);
           if (m.host) { S.offlineMsg = ''; hello(); }
-          else if (was !== false) { useCache(); if (was === true) toast('Your computer went offline. You can still read and leave messages.'); }
+          else if (was !== false) { useCache(); }
           paintStatus();
           return;
         }
@@ -284,14 +284,15 @@
   }
 
   // Online / offline pill in the header.
-  function statusHtml() {
-    if (offline()) return `<span class="pill off">${icon('moon', 12)}<span>Computer off</span></span>`;
+  // On the home page the banner already says the computer is off, so the pill stays out of it.
+  function statusHtml(home) {
+    if (offline()) return home ? '' : '<span class="pill off"><i></i><span>Offline</span></span>';
     if (S.online && S.cloud) return '<span class="pill on cloud"><i></i><span>Colab</span></span>';
     if (S.online) return '<span class="pill on"><i></i><span>Live</span></span>';
     return '<span class="pill wait"><i></i><span>Connecting</span></span>';
   }
   function paintStatus() {
-    for (const el of $$('[data-status]')) el.innerHTML = statusHtml();
+    for (const el of $$('[data-status]')) el.innerHTML = statusHtml(el.dataset.status === 'home');
     const b = $('#offBanner');
     if (b) b.outerHTML = bannerHtml();
     if (S.view === 'chat') composerState();
@@ -303,22 +304,22 @@
   }
   function bannerHtml() {
     if (S.online && S.cloud) {
-      return `<div id="offBanner" class="banner cloud"><span class="b-ic">${icon('cloud', 18)}</span><div class="b-t"><b>Running in Google Colab</b>
-        <small>Your computer is off, so Colab is doing the work. It stops by itself after a few quiet minutes, or when your computer is back.</small></div></div>`;
+      return `<div id="offBanner" class="banner cloud"><span class="b-ic">${icon('cloud', 16)}</span><div class="b-t"><b>Running on Google Colab</b>
+        <small>Your computer is off, so Colab does the work. It stops on its own when idle. Chats it doesn't hold open once your computer is back on.</small></div></div>`;
     }
     if (!offline()) return '<div id="offBanner" hidden></div>';
     const at = S.cache && S.cache.at;
     const colab = colabLink();
-    return `<div id="offBanner" class="banner"><span class="b-ic">${icon('moon', 18)}</span><div class="b-t"><b>Your computer is off</b>
-      <small>${at ? `Showing what it left ${agoLong(at)}.` : 'It has not left a copy of your chats yet.'} Messages you send now run when it is back${S.queued ? ` · <b>${S.queued} waiting</b>` : ''}.</small>
-      ${colab ? `<a class="b-go" href="${esc(colab)}" target="_blank" rel="noopener">${icon('cloud', 14)}<span>Run now in Colab</span></a><small class="b-note">Opens your notebook. Press Run all there; it stops itself when idle.</small>` : ''}</div></div>`;
+    return `<div id="offBanner" class="banner"><span class="b-ic">${icon('moon', 16)}</span><div class="b-t"><b>Computer off</b>
+      <small>${at ? `Chats saved ${agoLong(at)}.` : 'No saved copy of your chats yet.'} Messages you send run when it's back${S.queued ? ` · <b>${S.queued} waiting</b>` : ''}.</small>
+      ${colab ? `<a class="b-go" href="${esc(colab)}" target="_blank" rel="noopener">${icon('cloud', 14)}<span>Run on Colab</span></a><small class="b-note">Opens your notebook. Press Run all there.</small>` : ''}</div></div>`;
   }
 
   // ---------- views ----------
   function render() {
     if (S.unpaired) {
       if (S.codePair) return renderCodePair();
-      app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Pair this phone</h1>
+      app.innerHTML = `<div class="pair"><div class="p-logo"><img src="/icon.svg" alt=""></div><h1>Pair this phone</h1>
         <p>Open Hivemind on your computer, go to <b>Settings → Phone remote</b>, and scan the QR code.</p></div>`;
       if (S.codePair === undefined) {
         S.codePair = false;
@@ -329,20 +330,15 @@
     }
     if (S.view === 'chat' && S.thread) return renderChat();
     if (S.offlineMsg && !S.agents.length) {
-      app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Waiting for your computer</h1><p>${esc(S.offlineMsg)}</p></div>`;
+      app.innerHTML = `<div class="pair"><div class="p-logo"><img src="/icon.svg" alt=""></div><h1>Can't reach your computer</h1><p>${esc(S.offlineMsg)}</p></div>`;
       return;
     }
-    const hour = new Date().getHours();
-    const hi = hour < 5 ? 'Up late' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
-    const working = S.agents.filter((a) => a.state === 'working').length;
-    const where = esc(S.host || 'your computer');
     app.innerHTML = `<div class="home" id="home">
-      ${bannerHtml()}
       <header class="hero">
-        <div class="hero-top"><span class="brand"><span class="mark">${icon('logo', 16)}</span>Hivemind</span><span data-status>${statusHtml()}</span></div>
-        <h1>${hi}</h1>
-        <p class="lede">${offline() ? `${where} is resting. Your chats are still here.` : working ? `${working} account${working > 1 ? 's are' : ' is'} working on ${where}.` : `Everything on ${where} is ready.`}</p>
+        <div class="hero-top"><span class="brand"><span class="mark"><img src="/icon.svg" alt=""></span>Hivemind</span><span data-status="home">${statusHtml(true)}</span></div>
       </header>
+      ${bannerHtml()}
+      <div class="sec-h"><span>Accounts</span></div>
       <section class="agents" id="agents"></section>
       <section id="pending"></section>
       <div class="sec-h"><span>Chats</span><span class="count">${S.threads.length || ''}</span></div>
@@ -358,7 +354,7 @@
   // Pair by typing the code from the computer. Works inside an app added to the home screen,
   // which keeps its own storage and so never sees a QR code scanned in the browser.
   function renderCodePair() {
-    app.innerHTML = `<div class="pair"><div class="p-logo">${icon('logo', 34)}</div><h1>Pair this phone</h1>
+    app.innerHTML = `<div class="pair"><div class="p-logo"><img src="/icon.svg" alt=""></div><h1>Pair this phone</h1>
       <p>In Hivemind on your computer, open <b>Settings → Phone remote</b> and press <b>Get code</b>. Type it here.</p>
       <form id="codeForm" class="code-form"><input id="codeIn" class="code-in" placeholder="XXXX-XXXX" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go">
         <button class="done" id="codeGo">Pair</button></form>
@@ -406,7 +402,7 @@
     localStorage.setItem('relay', JSON.stringify({ room: c.r, key: c.k }));
   }
 
-  const stateText = (a) => (offline() ? 'Waiting for your computer' : a.state === 'working' ? a.lastLine || 'Working…' : a.state === 'limited' ? 'At plan limit' : 'Ready');
+  const stateText = (a) => (offline() ? 'Offline' : a.state === 'working' ? a.lastLine || 'Working…' : a.state === 'limited' ? 'At plan limit' : 'Ready');
   function renderAgents() {
     const el = $('#agents');
     if (!el) { if (S.view === 'chat') composerState(); return; }
@@ -420,7 +416,7 @@
     if (!el) return;
     const list = S.pendingList;
     el.innerHTML = list.length ? `<div class="sec-h"><span>Waiting to run</span><span class="count">${list.length}</span></div>
-      <div class="pend">${list.map((p) => `<div class="pd">${icon('clock', 14)}<span class="pd-t"><b>${esc(p.title || 'New chat')}</b><small>${esc(p.text.slice(0, 90))}</small></span><span class="th-ago">${ago(p.at)}</span></div>`).join('')}</div>` : '';
+      <div class="list pend">${list.map((p) => `<div class="pd">${icon('clock', 14)}<span class="pd-t"><b>${esc(p.title || 'New chat')}</b><small>${esc(p.text.slice(0, 90))}</small></span><span class="th-ago">${ago(p.at)}</span></div>`).join('')}</div>` : '';
   }
 
   function renderList() {
@@ -428,16 +424,27 @@
     if (!el) return;
     el.innerHTML = S.threads.map((t, i) => {
       const a = agent(t.agentId);
-      const saved = !offline() || (S.cache && S.cache.threads && S.cache.threads[t.id]);
+      const saved = !t.away && (!offline() || (S.cache && S.cache.threads && S.cache.threads[t.id]));
+      const sub = t.away ? 'On your computer' : !saved ? 'Not saved on this phone' : t.team ? 'Team chat' : (a || {}).name || '';
       return `<button class="th ${t.running && !offline() ? 'run' : ''} ${saved ? '' : 'dim'}" data-id="${t.id}" style="--i:${i};--c:${(a && a.color) || '#7aa2ff'}">
         <span class="th-ic">${t.team ? icon('team', 16) : a ? logo(a.provider, 'sm') : icon('chat', 16)}</span>
-        <span class="th-t"><b>${esc(t.title)}</b><small>${t.running && !offline() ? '<span class="shim">Working…</span>' : esc(t.team ? 'Team chat' : (a || {}).name || '')}</small></span>
+        <span class="th-t"><b>${esc(plainTitle(t.title))}</b><small>${t.running && !offline() ? 'Working…' : esc(sub)}</small></span>
         <span class="th-ago">${ago(t.updated)}</span></button>`;
-    }).join('') || `<div class="empty-card">${icon('spark', 22)}<b>No chats yet</b><small>Start one and your accounts get to work on your computer.</small></div>`;
+    }).join('') || `<div class="empty-card"><b>No chats yet</b><small>Tap New chat to start one.</small></div>`;
     $$('.th', el).forEach((b) => (b.onclick = () => { vib(); openChat(b.dataset.id); }));
   }
 
+  // Old titles can still hold markdown; show them as plain words.
+  function plainTitle(t) {
+    const s = String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>~]+/g, '').replace(/\s+/g, ' ').trim();
+    return s || 'Chat';
+  }
+
   async function openChat(id) {
+    const known = id && S.threads.find((t) => t.id === id);
+    if (known && (known.away || (offline() && !(S.cache && S.cache.threads && S.cache.threads[id])))) {
+      return toast(known.away ? 'This chat is on your computer. It opens here once your computer is back.' : 'This chat was not saved on your phone. It opens once your computer is back.');
+    }
     S.view = 'chat';
     if (!id) {
       S.thread = { id: null, title: 'New chat', messages: [] };
@@ -466,7 +473,7 @@
     const a = agent(S.pick);
     app.innerHTML = `<div class="chat">
       <header class="top chat-top"><button class="ib" id="backBtn" aria-label="Back">${icon('back', 18)}</button>
-        <div class="ct"><b>${esc(t.title || 'New chat')}</b><small id="ctSub"></small></div><span data-status>${statusHtml()}</span></header>
+        <div class="ct"><b>${esc(t.title ? plainTitle(t.title) : 'New chat')}</b><small id="ctSub"></small></div><span data-status>${statusHtml()}</span></header>
       <main class="msgs" id="msgs">${t.loading ? '<div class="skel"></div><div class="skel s2"></div><div class="skel s3"></div>' : ''}</main>
       <footer class="composer" id="composer">
         <div id="expoSlot"></div>
@@ -682,11 +689,12 @@
       const live = document.querySelector(`#msgs [data-id="${CSS.escape(id)}"] .md`);
       if (!live || now == null) { typing.delete(id); return; }
       let n = typed.get(id) || 0;
+      if (now.length - n > 2000) n = now.length; // a long burst: show it at once
       if (n >= now.length) { live.innerHTML = window.md(now); typing.delete(id); return; }
-      n = Math.min(now.length, n + Math.max(2, Math.ceil((now.length - n) / 14)));
+      n = Math.min(now.length, n + Math.max(6, Math.ceil((now.length - n) / 8)));
       typed.set(id, n);
       live.innerHTML = window.md(now.slice(0, n)) + (n < now.length ? '<span class="caret"></span>' : '');
-      setTimeout(() => requestAnimationFrame(step), 16);
+      setTimeout(() => requestAnimationFrame(step), 60);
     };
     requestAnimationFrame(step);
   }
@@ -740,7 +748,7 @@
     const done = m.tasks.filter((t) => t.status === 'done').length;
     const pct = m.tasks.length ? Math.round((done / m.tasks.length) * 100) : m.status === 'planning' ? 8 : 100;
     return `<div class="m team ${m.status}" data-id="${m.id}"><div class="tc">
-      <div class="tc-h"><span class="orb ${live ? 'live' : ''}">${icon('team', 15)}</span><div><b>Team run</b><small>Lead ${esc(m.leadName)} · ${esc(live ? teamLine(m) : m.status)}</small></div></div>
+      <div class="tc-h"><span class="orb ${live ? 'live' : ''}">${icon('team', 15)}</span><div><b>Team run</b><small>Lead ${esc(m.leadName)} · ${esc(live ? teamLine(m) : ({ done: 'Done', error: 'Stopped', stopped: 'Stopped' })[m.status] || m.status)}</small></div></div>
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="tasks">${m.tasks.map((t) => `<div class="tk ${t.status}" style="--c:${t.color}"><i class="d"></i><span class="tt">${t.fix ? 'Fix · ' : t.check ? 'Check · ' : ''}${esc(t.title)}</span><span class="tw">${esc(t.agentName)}</span></div>`).join('') || '<div class="tk pending"><i class="d"></i><span class="tt shim">Lead is splitting the work…</span></div>'}</div>
       ${m.events && m.events.length ? `<div class="evs">${m.events.slice(-3).map((e) => `<div>${esc(e.text)}</div>`).join('')}</div>` : ''}

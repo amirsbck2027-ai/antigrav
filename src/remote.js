@@ -36,9 +36,10 @@ const SHARED = path.join(__dirname, '..', 'renderer');
 const FILES = {
   '/': [UI_DIR, 'index.html'], '/app.js': [UI_DIR, 'app.js'], '/app.css': [UI_DIR, 'app.css'],
   '/manifest.json': [UI_DIR, 'manifest.json'], '/icon.svg': [UI_DIR, 'icon.svg'],
+  '/icon-180.png': [UI_DIR, 'icon-180.png'], '/icon-512.png': [UI_DIR, 'icon-512.png'],
   '/logos.js': [SHARED, 'logos.js'], '/markdown.js': [SHARED, 'markdown.js'],
 };
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const COOKIE = 'hv_key';
 const MAX_BODY = 64 * 1024;
 
@@ -111,7 +112,7 @@ class Remote {
     this.kind = kind === 'cloud' ? 'cloud' : 'pc';
     this.onSnapshot = onSnapshot || (() => {});
     this.onYield = onYield || (() => {});
-    this.known = { repos: {}, cloud: null }; // carried in every snapshot, so neither host forgets them
+    this.known = { repos: {}, cloud: null, threads: [] }; // carried in every snapshot, so neither host forgets them
     this.builtInRelay = builtInRelay === undefined ? BUILT_IN_RELAY : String(builtInRelay || '').replace(/\/+$/, '');
     this.getConfig = getConfig;
     this.saveConfig = saveConfig;
@@ -202,6 +203,12 @@ class Remote {
     if (!snap || snap.v !== 1) return;
     if (snap.repos && typeof snap.repos === 'object') for (const [k, v] of Object.entries(snap.repos)) if (typeof v === 'string' && /^https:\/\/github\.com\//.test(v)) this.known.repos[k] = v;
     if (snap.cloud && typeof snap.cloud.notebook === 'string' && this.kind === 'cloud') this.known.cloud = { notebook: snap.cloud.notebook };
+    // Colab only holds the chats it was handed. Keep the computer's full list, so the phone still
+    // lists every chat (and Colab's own snapshot does not shrink it to those few).
+    if (this.kind === 'cloud' && snap.state && Array.isArray(snap.state.threads)) {
+      this.known.threads = snap.state.threads.filter((t) => t && typeof t.id === 'string').slice(0, 200)
+        .map((t) => ({ id: t.id, title: String(t.title || 'Chat').slice(0, 120), updated: +t.updated || 0, workspace: String(t.workspace || ''), pinned: !!t.pinned, agentId: t.agentId || null, team: !!t.team, running: false, away: !this.hub.thread(t.id) || !!t.away }));
+    }
     try { this.onSnapshot(snap); } catch {}
     if (this.hub.mergeThreads(snap.threads)) this.cacheSoon(5000);
   }
@@ -568,7 +575,10 @@ class Remote {
   }
 
   threads() {
-    return this.hub.threadList().filter((t) => !t.empty).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 60);
+    const own = this.hub.threadList().filter((t) => !t.empty);
+    const ids = new Set(own.map((t) => t.id));
+    const away = this.kind === 'cloud' ? this.known.threads.filter((t) => !ids.has(t.id)).map((t) => ({ ...t, away: true })) : [];
+    return own.concat(away).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 200);
   }
 
   agents() {

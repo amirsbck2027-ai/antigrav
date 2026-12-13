@@ -487,4 +487,34 @@ function getProvider(id) {
   return PROVIDERS[id] || custom;
 }
 
-module.exports = { PROVIDERS, getProvider, LIMIT_RE, short, cleanOutput, friendlyError, toolDetail };
+// Steps saved by older versions can hold a raw tool name and its JSON input
+// ("read_file {\"Path\":…}"). Show them like new ones: "Read _layout.tsx".
+function tidyStep(s) {
+  if (!s || s.type === 'command' || typeof s.name !== 'string') return s;
+  let { name, detail } = s;
+  if (AGY_TOOLS[name.toLowerCase()]) name = AGY_TOOLS[name.toLowerCase()];
+  if (typeof detail === 'string' && /^\s*[{[]/.test(detail)) {
+    try { detail = toolDetail(JSON.parse(detail)) || ''; } catch { detail = toolDetail({ v: detail.replace(/^[{\s"]+[A-Za-z_]+"?\s*:\s*"?/, '').replace(/["}\s]+$/, '').replace(/\\\\/g, '\\') }) || ''; }
+  }
+  return name === s.name && detail === s.detail ? s : { ...s, name, detail };
+}
+
+// A chat's name from its first message: plain words, no markdown, and not the
+// "You are a senior engineer…" line that many prompts open with.
+function titleFrom(text) {
+  const plain = String(text || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`#>~|]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const parts = plain.split(/(?<=[.!?])\s+/).map((x) => x.trim()).filter(Boolean);
+  const lead = /^(you are|you're|act as|as an? |hi\b|hey\b|hello\b|please\b|i want you)/i;
+  const pick = parts.find((x) => !lead.test(x)) || parts[0] || plain || 'New chat';
+  const one = pick.replace(/[.!?]+$/, '');
+  if (one.length <= 48) return one;
+  const cut = one.slice(0, 48);
+  return `${cut.slice(0, cut.lastIndexOf(' ') > 24 ? cut.lastIndexOf(' ') : 48)}…`;
+}
+
+module.exports = { PROVIDERS, getProvider, LIMIT_RE, short, cleanOutput, friendlyError, toolDetail, tidyStep, titleFrom };

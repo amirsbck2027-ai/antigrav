@@ -3,7 +3,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const EventEmitter = require('events');
-const { getProvider, LIMIT_RE, short, cleanOutput, friendlyError } = require('./providers');
+const { getProvider, LIMIT_RE, short, cleanOutput, friendlyError, tidyStep, titleFrom } = require('./providers');
 const { readJson, writeJson, uid } = require('./store');
 const { syncShared, scan, expandSlash } = require('./abilities');
 const { Team } = require('./team');
@@ -76,7 +76,11 @@ class Hub extends EventEmitter {
     this.wsPath = (p) => p;
     // Anything left "running" from a crash is not running now.
     for (const t of this.threads) {
+      // Names made by older versions from the raw first message: tidy them, unless you renamed the chat.
+      const first = t.messages.find((m) => m.role === 'user');
+      if (first && t.title === short(String(first.text || '').replace(/\s+/g, ' '), 48)) t.title = titleFrom(first.text);
       for (const m of t.messages) {
+        if (Array.isArray(m.steps)) m.steps = m.steps.map(tidyStep);
         if (m.status === 'running') m.status = 'error', m.error = 'App closed during run';
         if (m.role === 'team' && !['done', 'error', 'stopped'].includes(m.status)) {
           m.status = 'stopped';
@@ -299,7 +303,7 @@ class Hub extends EventEmitter {
 
     const userMsg = { id: uid('m_'), role: 'user', text, t: Date.now(), to: agentId, toName: agent.name, attachments: files };
     thread.messages.push(userMsg);
-    if (thread.title === 'New chat') thread.title = short(text.replace(/\s+/g, ' '), 48);
+    if (thread.title === 'New chat') thread.title = titleFrom(text);
     const prevAgent = thread.agentId;
     thread.agentId = agentId;
     thread.updated = Date.now();

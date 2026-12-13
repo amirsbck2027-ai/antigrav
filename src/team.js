@@ -6,7 +6,7 @@
 //     other's files.
 //  3. The lead reviews: it checks the pieces fit, fixes small gaps, and reports back.
 
-const { getProvider, short } = require('./providers');
+const { getProvider, short, titleFrom } = require('./providers');
 const { uid } = require('./store');
 const { stamp } = require('./brain');
 const { teamEta } = require('./links');
@@ -209,7 +209,7 @@ class Team {
       tasks: [], note: null, error: '', round: 0, events: [],
     };
     thread.messages.push(userMsg, team);
-    if (thread.title === 'New chat') thread.title = short(text.replace(/\s+/g, ' '), 48);
+    if (thread.title === 'New chat') thread.title = titleFrom(text);
     thread.agentId = lead.id;
     thread.team = { agentIds: members.map((a) => a.id), leadId: lead.id };
     thread.updated = Date.now();
@@ -496,7 +496,7 @@ class Team {
         members.map((a) => JSON.stringify(a.name)).join(', '),
         'Only add that block when real work is left. Otherwise do not add it.',
       ] : []),
-      'When nothing is left, give the user a short final summary: what was built, who did what, and anything left to do.',
+      'When nothing is left, end with the result only: 1 to 3 short lines on what now works and anything left for the user. Do not list who did what, the tasks, files or commands.',
     ].join('\n');
   }
 

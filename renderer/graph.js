@@ -179,7 +179,6 @@
     function draw(now) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
-      backdrop(now);
       const f = focus();
       const near = f ? adj.get(f.id) : null;
       const lit = (n) => !f || n === f || near.has(n.id);
@@ -193,13 +192,9 @@
         const ax = sx(l.s.x); const ay = sy(l.s.y); const bx = sx(l.t.x); const by = sy(l.t.y);
         l.mx = (ax + bx) / 2 - (by - ay) * 0.12;
         l.my = (ay + by) / 2 + (bx - ax) * 0.12;
-        if (dim) { ctx.strokeStyle = colors.muted; ctx.globalAlpha = 0.03; } else if (rich || on) {
-          const g = ctx.createLinearGradient(ax, ay, bx, by);
-          g.addColorStop(0, on && f.type === 'agent' ? f.c : l.s.c);
-          g.addColorStop(1, on && f.type === 'agent' ? f.c : l.t.c);
-          ctx.strokeStyle = g;
-          ctx.globalAlpha = on ? 0.95 : l.kind === 'wrote' ? 0.3 : 0.24;
-        } else { ctx.strokeStyle = colors.muted; ctx.globalAlpha = 0.2; }
+        if (dim) { ctx.strokeStyle = colors.muted; ctx.globalAlpha = 0.03; } else if (on) {
+          ctx.strokeStyle = f.c; ctx.globalAlpha = 0.9;
+        } else { ctx.strokeStyle = colors.muted; ctx.globalAlpha = 0.35; }
         ctx.lineWidth = on ? base * 1.6 : base;
         ctx.beginPath();
         ctx.moveTo(ax, ay);
@@ -208,7 +203,7 @@
       }
 
       // sparks: a few drift along random links all the time, many along the focused note's links
-      if (!REDUCED && links.length) {
+      if (false) {
         if (f) {
           if (particles.filter((q) => q.focus).length < 46 && Math.random() < 0.6) {
             const ls = links.filter((l) => l.s === f || l.t === f);
@@ -261,7 +256,7 @@
         const pulse = REDUCED ? 0.5 : (Math.sin(now / 700 + n.born) + 1) / 2;
         const hot = n.type === 'agent' || n === f || (filter && matches(n)) || n.deg >= 4;
         // halo
-        if (n.type !== 'ghost') {
+        if (false) {
           ctx.globalCompositeOperation = 'lighter';
           const hr = r * (hot ? 4.2 + pulse * 1.2 : 3);
           const g = ctx.createRadialGradient(x, y, 0, x, y, hr);
@@ -283,11 +278,7 @@
           ctx.stroke();
           ctx.setLineDash([]);
         } else {
-          const g = ctx.createRadialGradient(x - r * 0.38, y - r * 0.42, r * 0.08, x, y, r);
-          g.addColorStop(0, 'rgba(255,255,255,0.95)');
-          g.addColorStop(0.32, n.c);
-          g.addColorStop(1, rgba(n.c, 0.78));
-          ctx.fillStyle = g;
+          ctx.fillStyle = n.c;
           ctx.beginPath();
           ctx.arc(x, y, r, 0, 6.29);
           ctx.fill();
@@ -295,14 +286,11 @@
         if (n.type === 'agent' && !dim) {
           ctx.strokeStyle = n.c;
           ctx.lineWidth = 1.6;
-          for (let k = 0; k < 3; k++) {
-            const a0 = spin * 1.6 + (k * Math.PI * 2) / 3;
-            ctx.globalAlpha = 0.85;
-            ctx.beginPath();
-            ctx.arc(x, y, r + 5, a0, a0 + 1.3);
-            ctx.stroke();
-          }
-        } else if (n.deg >= 4 && n.type !== 'ghost' && !dim && view.s > 0.45) {
+          ctx.globalAlpha = 0.7;
+          ctx.beginPath();
+          ctx.arc(x, y, r + 4, 0, 6.29);
+          ctx.stroke();
+        } else if (false && n.deg >= 4 && n.type !== 'ghost' && !dim && view.s > 0.45) {
           ctx.strokeStyle = n.c;
           ctx.lineWidth = 0.8;
           ctx.globalAlpha = 0.35;
@@ -322,7 +310,7 @@
           ctx.strokeStyle = n.c;
           ctx.lineWidth = 1.5;
           for (let k = 0; k < 2; k++) {
-            const p = REDUCED ? 0.3 : ((now / 1500 + k / 2) % 1);
+            const p = 0.15 + k * 0.25;
             ctx.globalAlpha = 0.8 * (1 - p);
             ctx.beginPath();
             ctx.arc(x, y, r + 3 + p * 20, 0, 6.29);
@@ -360,12 +348,15 @@
       ctx.globalAlpha = 1;
     }
 
+    let poked = 0; let drawn = 0;
+    for (const ev of ['pointermove', 'pointerdown', 'pointerup', 'wheel', 'mouseleave']) cv.addEventListener(ev, () => { poked = performance.now(); }, { passive: true });
     function loop(now) {
       if (dead || !cv.isConnected) { dead = true; ro.disconnect(); return; }
       if (alpha > 0.002) { tick(); if (alpha > 0.3) tick(); }
       // Frame everything once the layout has mostly settled.
       if (!fitted && alpha < 0.12 && api) { fitted = true; api.fit(); }
-      draw(now);
+      // Redraw at full speed only while the layout moves or the user is using the graph.
+      if (alpha > 0.002 || now - poked < 1500 || now - drawn > 250) { draw(now); drawn = now; }
       requestAnimationFrame(loop);
     }
 

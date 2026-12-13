@@ -8,6 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const SOURCES = {
   'index.html': '../renderer/remote/index.html', 'app.js': '../renderer/remote/app.js', 'app.css': '../renderer/remote/app.css',
   'manifest.json': '../renderer/remote/manifest.json', 'icon.svg': '../renderer/remote/icon.svg',
+  'icon-180.png': '../renderer/remote/icon-180.png', 'icon-512.png': '../renderer/remote/icon-512.png',
   'logos.js': '../renderer/logos.js', 'markdown.js': '../renderer/markdown.js',
 };
 const HEADERS = `/*
