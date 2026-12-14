@@ -843,6 +843,7 @@
   }
 
   // Model and thinking time per account, like the desktop: saved on this phone.
+  const EFF_TIER = { none: 0, minimal: 1, low: 1, medium: 2, high: 3, xhigh: 4, max: 5, ultra: 5, persistent: 5 };
   const EFF = { none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' };
   const savePicks = () => { localStorage.setItem('pickModel', JSON.stringify(S.model)); localStorage.setItem('pickEffort', JSON.stringify(S.effort)); };
   const pickModels = (a) => (a && a.models && a.models.list) || [];
@@ -882,7 +883,7 @@
   function effSlider(a, effs, e) {
     const i = Math.max(0, effs.indexOf(e || effDef(a, effs)));
     const pct = (k) => (effs.length > 1 ? (k / (effs.length - 1)) * 100 : 100);
-    return `<div class="ef-card"><div class="ef-top"><b class="ef-name">${esc(e ? EFF[e] || e : 'Auto')}</b>${e ? '<button class="ef-auto" data-effort="">Auto</button>' : `<small>Model default · ${esc(EFF[effDef(a, effs)] || '')}</small>`}</div>
+    return `<div class="ef-card" data-tier="${e ? EFF_TIER[e] || 2 : 0}"><div class="ef-top"><b class="ef-name">${esc(e ? EFF[e] || e : 'Auto')}</b>${e ? '<button class="ef-auto" data-effort="">Auto</button>' : `<small>Model default · ${esc(EFF[effDef(a, effs)] || '')}</small>`}</div>
       <div class="ef-track ${e ? '' : 'auto'}" data-n="${effs.length}" style="--p:${pct(i)}%"><div class="ef-rail"><div class="ef-fill"></div>${effs.map((_, k) => `<i class="ef-dot ${k <= i ? 'in' : ''}" style="left:${pct(k)}%"></i>`).join('')}<div class="ef-knob"></div></div></div>
       <div class="ef-ends"><span>Faster</span><span>Smarter</span></div></div>`;
   }
@@ -901,6 +902,18 @@
       tr.style.setProperty('--p', `${effs.length > 1 ? (k / (effs.length - 1)) * 100 : 100}%`);
       $$('.ef-dot', tr).forEach((d, n) => d.classList.toggle('in', n <= k));
       $('.ef-name', root).textContent = EFF[effs[k]] || effs[k];
+      const card = $('.ef-card', root);
+      const was = +card.dataset.tier;
+      card.dataset.tier = EFF_TIER[effs[k]] || 2;
+      // Reaching the top level throws a ring of sparks off the knob.
+      if (card.dataset.tier === '5' && was < 5) {
+        const kn = $('.ef-knob', tr);
+        const sp = document.createElement('div');
+        sp.className = 'ef-sparks';
+        sp.innerHTML = Array.from({ length: 12 }, (_, n) => { const a = (n / 12) * Math.PI * 2; return `<i style="--x:${(Math.cos(a) * 30).toFixed(1)}px;--y:${(Math.sin(a) * 30).toFixed(1)}px;--c:${['#0a84ff', '#bf5af2', '#ff453a', '#ffd60a', '#30d158'][n % 5]}"></i>`; }).join('');
+        kn.appendChild(sp);
+        setTimeout(() => sp.parentNode && sp.parentNode.removeChild(sp), 800);
+      }
     };
     tr.onpointerdown = (e) => {
       e.preventDefault();

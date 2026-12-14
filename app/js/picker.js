@@ -189,13 +189,18 @@ function mpBody(a, ml, more) {
 // ---------- thinking effort: a chip in the composer that opens a slider ----------
 // The chip reads "Thinking effort" on Auto, else the level. The pop-up has the level name on
 // top (tap it for the full list) and a slider with one stop per level the model takes.
+// Higher levels heat up: the fill warms from blue to violet, the top level turns into a moving
+// rainbow with a spinning border, rainbow letters and a burst of sparks when you reach it.
+const effTier = (e) => (e && EFFORT[e] ? Math.min(5, Math.max(1, EFFORT[e][2])) : 0);
+const rainbow = (txt) => [...txt].map((c, k) => `<span class="ch" style="--k:${k}">${c === ' ' ? '&nbsp;' : esc(c)}</span>`).join('');
 function effortChipHtml() {
   if (C.mode === 'team' || !S.agents.length) return '';
   const a = curAgent();
   if (!a) return '';
   if (!effortsFor(a).length) return '';
   const e = validEffort(a);
-  return `<button class="think-chip ${e ? 'on' : ''}" id="pickEffort" title="Thinking effort" aria-haspopup="dialog">${e ? `${barsHtml(EFFORT[e] ? EFFORT[e][2] : 2)}<span>${esc(effortName(e))}</span>` : '<span>Thinking effort</span>'}${icon('down', 12, 'chev')}</button>`;
+  const tier = effTier(e);
+  return `<button class="think-chip ${e ? 'on' : ''}" data-tier="${tier}" id="pickEffort" title="Thinking effort" aria-haspopup="dialog">${e ? `${barsHtml(EFFORT[e] ? EFFORT[e][2] : 2)}<span class="tc-name">${tier >= 5 ? rainbow(effortName(e)) : esc(effortName(e))}</span>` : '<span>Thinking effort</span>'}${icon('down', 12, 'chev')}</button>`;
 }
 const barsHtml = (lvl) => `<span class="bars" data-l="${lvl}"><i></i><i></i><i></i><i></i><i></i></span>`;
 
@@ -219,6 +224,26 @@ function efKey(e) {
   if (e.key === 'Home') { e.preventDefault(); efEl._go(0, true); }
   if (e.key === 'End') { e.preventDefault(); efEl._go(1e9, true); }
   if (e.key === 'Enter') { e.preventDefault(); efClose(); }
+}
+// A ring of sparks thrown out from the knob.
+function efSparks(track) {
+  if (document.documentElement.dataset.motion === 'off') return;
+  const knob = $('.ef-knob', track);
+  if (!knob) return;
+  const tr = track.getBoundingClientRect();
+  const kr = knob.getBoundingClientRect();
+  const wrap = document.createElement('div');
+  wrap.className = 'ef-sparks';
+  wrap.style.left = `${kr.left - tr.left + kr.width / 2}px`;
+  wrap.style.top = `${kr.top - tr.top + kr.height / 2}px`;
+  const colors = ['#4285F4', '#A274F5', '#EA4335', '#FBBC04', '#34A853', '#ffffff'];
+  wrap.innerHTML = Array.from({ length: 14 }, (_, k) => {
+    const ang = (k / 14) * Math.PI * 2 + Math.random() * 0.4;
+    const d = 22 + Math.random() * 18;
+    return `<i style="--x:${(Math.cos(ang) * d).toFixed(1)}px;--y:${(Math.sin(ang) * d).toFixed(1)}px;--c:${colors[k % colors.length]};--d:${(Math.random() * 80) | 0}ms"></i>`;
+  }).join('');
+  track.appendChild(wrap);
+  setTimeout(() => wrap.parentNode && wrap.parentNode.removeChild(wrap), 900);
 }
 
 function effortMenu(btn) {
@@ -245,21 +270,24 @@ function effortMenu(btn) {
     const r = chip.getBoundingClientRect();
     const w = box.offsetWidth;
     box.style.left = `${Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8))}px`;
-    box.style.top = `${Math.max(8, r.top - box.offsetHeight - 10)}px`;
+    box.style.top = `${Math.max(8, r.top - box.offsetHeight - 8)}px`;
   };
+  const nameHtml = (txt, tier) => `<span class="ef-word">${tier >= 5 ? rainbow(txt) : esc(txt)}</span>${icon('right', 12)}`;
   const slider = () => {
     const cur = validEffort(a);
-    return `<button class="ef-name" data-list title="All levels">${esc(cur ? effortName(list[i]) : 'Auto')}${icon('right', 13)}</button>
+    const tier = cur ? effTier(list[i]) : 0;
+    box.dataset.tier = tier;
+    return `<button class="ef-name" data-list title="All levels">${nameHtml(cur ? effortName(list[i]) : 'Auto', tier)}</button>
       <div class="ef-sub">${esc(cur ? (EFFORT[list[i]] || ['', ''])[1] : `Model default · ${effortName(def)}`)}</div>
       <div class="ef-track ${cur ? '' : 'auto'}" role="slider" tabindex="0" aria-label="Thinking effort" aria-valuemin="0" aria-valuemax="${list.length - 1}" aria-valuenow="${i}" aria-valuetext="${esc(effortName(list[i]))}" style="--p:${pctOf(i)}%">
         <div class="ef-rail"><div class="ef-fill"></div>${list.map((_, k) => `<i class="ef-dot ${k <= i ? 'in' : ''}" style="left:${pctOf(k)}%"></i>`).join('')}<div class="ef-knob"></div></div>
-      </div>
-      <div class="ef-ends"><span>Faster</span><span>Smarter</span></div>`;
+      </div>`;
   };
   const listView = () => {
     const cur = validEffort(a);
-    const row = (e, name, sub, on, lvl) => `<button class="ef-row ${on ? 'on' : ''}" data-e="${e}">${barsHtml(lvl)}<div class="grow"><b>${esc(name)}</b><span>${esc(sub)}</span></div><span class="tick">${on ? icon('check', 15) : ''}</span></button>`;
-    return `<button class="ef-name back" data-back>${icon('left', 13)}<span>Thinking effort · ${esc(m.name)}</span></button>
+    box.dataset.tier = effTier(cur);
+    const row = (e, name, sub, on, lvl) => `<button class="ef-row ${on ? 'on' : ''}" data-e="${e}" data-tier="${effTier(e)}">${barsHtml(lvl)}<div class="grow"><b>${effTier(e) >= 5 ? rainbow(name) : esc(name)}</b><span>${esc(sub)}</span></div><span class="tick">${on ? icon('check', 14) : ''}</span></button>`;
+    return `<button class="ef-name back" data-back>${icon('left', 12)}<span>${esc(m.name)}</span></button>
       <div class="ef-rows">${row('', 'Auto', `Model default (${effortName(def)})`, !cur, 0)}${list.map((e) => row(e, effortName(e) + (e === def ? ' · default' : ''), EFFORT[e] ? EFFORT[e][1] : '', cur === e, EFFORT[e] ? EFFORT[e][2] : 2)).join('')}</div>`;
   };
   const draw = () => {
@@ -269,23 +297,35 @@ function effortMenu(btn) {
     if (!box._list) wire();
   };
   // Moves the knob without rebuilding the slider, so a drag stays smooth.
-  const show = () => {
+  const show = (dir) => {
     const tr = $('.ef-track', box);
     if (!tr) return;
+    const tier = effTier(list[i]);
+    const was = +box.dataset.tier || 0;
+    box.dataset.tier = tier;
     tr.style.setProperty('--p', `${pctOf(i)}%`);
     tr.classList.remove('auto');
     tr.setAttribute('aria-valuenow', i);
     tr.setAttribute('aria-valuetext', effortName(list[i]));
     $$('.ef-dot', tr).forEach((d, k) => d.classList.toggle('in', k <= i));
-    $('.ef-name', box).innerHTML = `${esc(effortName(list[i]))}${icon('right', 13)}`;
+    const nm = $('.ef-name', box);
+    nm.innerHTML = nameHtml(effortName(list[i]), tier);
+    nm.dataset.dir = dir > 0 ? 'up' : 'down';
     $('.ef-sub', box).textContent = (EFFORT[list[i]] || ['', ''])[1];
+    const k = $('.ef-knob', tr);
+    k.classList.remove('bump');
+    void k.offsetWidth;
+    k.classList.add('bump');
+    if (tier >= 5 && was < 5) efSparks(tr);
   };
   box._go = (k, save) => {
     const n = Math.max(0, Math.min(list.length - 1, k));
-    const moved = n !== i || !validEffort(a);
+    const auto = !validEffort(a);
+    if (n === i && !auto) return;
+    const dir = n - i;
     i = n;
-    show();
-    if (save && moved) pick(list[i]);
+    show(dir);
+    if (save) pick(list[i]);
   };
   box._step = (d) => box._go(i + d, true);
   function wire() {

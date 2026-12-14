@@ -303,6 +303,25 @@ function setTitle(html, acts = '') {
   $('#tTitle').innerHTML = html;
   $('#tActs').innerHTML = acts;
 }
+// Page changes glide: the old page fades and drifts out while the new one rises in.
+// Only the main area moves; sidebar and title bar switch at once. Falls back to a plain fade.
+const VT_ORDER = { home: 0, chat: 1, brain: 2, settings: 3 };
+function swapView(kind, render) {
+  const root = document.documentElement;
+  const still = root.dataset.motion === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const main = $('#main');
+  if (!document.startViewTransition || still || document.hidden) {
+    main.classList.remove('view-enter');
+    void main.offsetWidth;
+    if (kind && !still) main.classList.add('view-enter');
+    return render();
+  }
+  if (!kind) return render();
+  root.dataset.vt = kind;
+  const t = document.startViewTransition(() => render());
+  t.finished.finally(() => { if (root.dataset.vt === kind) delete root.dataset.vt; });
+  return t.updateCallbackDone;
+}
 async function go(view, arg) {
   if (view.startsWith('settings:')) { arg = view.split(':')[1]; view = 'settings'; }
   closeMenu();
@@ -315,14 +334,11 @@ async function go(view, arg) {
   renderFoot();
   mpClose();
   mpRender();
-  const main = $('#main');
-  main.classList.remove('view-enter');
-  void main.offsetWidth;
-  if (prev !== view) main.classList.add('view-enter');
-  if (view === 'home') return renderHome();
-  if (view === 'settings') { if (arg) S.page = arg; return renderSettings(); }
   if (view === 'github') return go('settings:github');
-  if (view === 'brain') return renderBrain();
+  const kind = prev === view ? '' : (VT_ORDER[view] ?? 0) >= (VT_ORDER[prev] ?? 0) ? 'fwd' : 'back';
+  if (view === 'home') return swapView(kind, renderHome);
+  if (view === 'settings') { if (arg) S.page = arg; return swapView(kind, renderSettings); }
+  if (view === 'brain') return swapView(kind, renderBrain);
 }
 async function openThread(id) {
   if (innerWidth <= 900) sideOpen(false);
@@ -337,8 +353,7 @@ async function openThread(id) {
   renderNav();
   renderThreads();
   renderFoot();
-  if (!same) { const main = $('#main'); main.classList.remove('view-enter'); void main.offsetWidth; main.classList.add('view-enter'); }
-  renderChat(t);
+  swapView(same ? '' : 'swap', () => renderChat(t));
 }
 // A fresh chat page. The thread is made when the first message goes out.
 function newChat() { go('home'); setTimeout(() => { const d = $('#draft'); if (d) d.focus(); }, 40); }

@@ -503,3 +503,18 @@ html.android .ef-fill { background: #8ab4f8; }
 .think span { background: linear-gradient(90deg, var(--dim) 0%, var(--dim) 40%, var(--text) 50%, var(--dim) 60%, var(--dim) 100%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shine 1.8s linear infinite; }
 @keyframes shine { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 @media (prefers-reduced-motion: reduce) { .think span { animation: none; color: var(--dim); } }
+
+/* Effort heat: violet glow at Extra high, a moving rainbow and sparks at the top level. */
+.ef-card { position: relative; isolation: isolate; transition: box-shadow .4s; }
+.ef-card[data-tier="4"] .ef-fill { background: linear-gradient(90deg, #0a84ff, #8e6cf6, #bf5af2, #8e6cf6, #0a84ff); background-size: 200% 100%; animation: efflow 3s linear infinite; }
+.ef-card[data-tier="4"] .ef-knob { box-shadow: 0 3px 10px rgba(0, 0, 0, .4), 0 0 14px 3px rgba(191, 90, 242, .5); }
+.ef-card[data-tier="5"] { box-shadow: 0 0 30px -8px rgba(255, 69, 58, .45); }
+.ef-card[data-tier="5"] .ef-fill { background: linear-gradient(90deg, #0a84ff, #bf5af2, #ff453a, #ffd60a, #30d158, #0a84ff); background-size: 200% 100%; animation: efflow 1.6s linear infinite; }
+.ef-card[data-tier="5"] .ef-name { background: linear-gradient(90deg, #8ab4f8, #c58af9, #f28b82, #fdd663, #81c995, #8ab4f8); background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: efflow 2.4s linear infinite; }
+.ef-card[data-tier="5"] .ef-knob { animation: knobglow 1.4s ease-in-out infinite; }
+@keyframes efflow { to { background-position: -200% 0; } }
+@keyframes knobglow { 50% { box-shadow: 0 3px 10px rgba(0, 0, 0, .4), 0 0 22px 7px rgba(255, 214, 10, .5); } }
+.ef-sparks { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; }
+.ef-sparks i { position: absolute; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c); animation: spark .7s cubic-bezier(.15, .7, .3, 1) both; }
+@keyframes spark { from { transform: translate(0, 0) scale(1.2); opacity: 1; } to { transform: translate(var(--x), var(--y)) scale(0); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .ef-card .ef-fill, .ef-card .ef-name, .ef-card .ef-knob { animation: none !important; } }

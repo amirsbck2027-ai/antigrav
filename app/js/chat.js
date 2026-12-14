@@ -696,7 +696,84 @@ function teamHtml(m) {
     <div class="run-head"><div class="lead">${logo(lead.provider, 'md')}<div><div class="goal">${esc(m.direct ? m.leadName + ' answered' : m.goal || 'Team run')}</div><div class="sub">${m.round ? `Fix round ${m.round} · ` : ''}${sub}</div></div></div>
       ${live ? `<button class="btn sm ghost" data-stopteam>${icon('stop', 12)}Stop</button>` : ''}</div>
     <div class="run-prog"><i style="width:${pct}%"></i></div>
-    ${rows ? `<div class="tasks">${rows}</div>` : ''}${sum}${foot}</div>`;
+    ${teamFlow(m)}${rows ? `<div class="tasks">${rows}</div>` : ''}${sum}${foot}</div>`;
+}
+
+// A live map of the team run: the lead's plan, each task in the column its dependencies put it
+// in, and the lead's check at the end. Lines light up and flow as work moves along them.
+// When each node or line first finished, so its draw-in keeps playing smoothly across re-renders.
+const FLOW_SEEN = new Map();
+function flowFresh(m, key) {
+  if (!FLOW_SEEN.has(key)) FLOW_SEEN.set(key, m.status === 'done' && Date.now() - (m.ended || 0) > 4000 ? 0 : Date.now());
+  const age = Date.now() - FLOW_SEEN.get(key);
+  return age < 650 ? ` new" style="--ad:-${age}ms` : '';
+}
+function teamFlow(m) {
+  const tasks = m.tasks || [];
+  if (!tasks.length) return '';
+  const byId = Object.fromEntries(tasks.map((t) => [String(t.id), t]));
+  const depth = {};
+  const dep = (t, seen = new Set()) => {
+    const k = String(t.id);
+    if (depth[k] != null) return depth[k];
+    if (seen.has(k)) return 0;
+    seen.add(k);
+    const ups = (t.after || []).map((x) => byId[String(x)]).filter(Boolean);
+    depth[k] = ups.length ? 1 + Math.max(...ups.map((u) => dep(u, seen))) : 0;
+    return depth[k];
+  };
+  tasks.forEach((t) => dep(t));
+  const cols = [];
+  tasks.forEach((t) => { const d = depth[String(t.id)]; (cols[d] = cols[d] || []).push(t); });
+  const st = m.status;
+  const leadSt = st === 'planning' ? 'running' : 'done';
+  const checkSt = st === 'reviewing' ? 'running' : st === 'done' ? 'done' : ['error', 'stopped'].includes(st) && tasks.every((t) => t.status === 'done') ? 'error' : 'pending';
+  const GX = 74, GY = 38, R = 13, PAD = 20;
+  const rows = Math.max(...cols.map((c) => c.length));
+  const H = PAD * 2 + (rows - 1) * GY;
+  const W = PAD * 2 + (cols.length + 1) * GX;
+  const mid = H / 2;
+  const pos = {};
+  pos.lead = [PAD, mid];
+  cols.forEach((c, ci) => c.forEach((t, ri) => { pos[String(t.id)] = [PAD + (ci + 1) * GX, mid + (ri - (c.length - 1) / 2) * GY]; }));
+  pos.check = [PAD + (cols.length + 1) * GX, mid];
+  const stOf = (k) => (k === 'lead' ? leadSt : k === 'check' ? checkSt : (byId[k] || {}).status || 'pending');
+  const edges = [];
+  tasks.forEach((t) => {
+    const ups = (t.after || []).map(String).filter((x) => byId[x]);
+    (ups.length ? ups : ['lead']).forEach((u) => edges.push([u, String(t.id)]));
+  });
+  const hasDown = new Set(edges.map((e) => e[0]));
+  tasks.forEach((t) => { if (!hasDown.has(String(t.id))) edges.push([String(t.id), 'check']); });
+  // Keep the flowing dashes in step across re-renders.
+  const ph = `animation-delay:-${Date.now() % 900}ms`;
+  const path = ([a, b]) => {
+    const [x1, y1] = pos[a], [x2, y2] = pos[b];
+    const dx = (x2 - x1) / 2;
+    return `M${x1 + R} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2 - R} ${y2}`;
+  };
+  const eh = edges.map((e) => {
+    const a = stOf(e[0]), b = stOf(e[1]);
+    let cls = a === 'done' && b === 'done' ? 'lit' : a === 'done' && b === 'running' ? 'flow' : a === 'done' ? 'ready' : '';
+    // Draw-in plays once, the first time a line lights up.
+    const key = `${m.id}|${e[0]}>${e[1]}`;
+    if (cls === 'lit') cls += flowFresh(m, key);
+    return `<path class="fe ${cls}" d="${path(e)}" ${cls === 'flow' ? `style="${ph}"` : ''}/>`;
+  }).join('');
+  const node = (k, label, title, s, prov) => {
+    const [x, y] = pos[k];
+    const key = `${m.id}|${k}`;
+    const fresh = s === 'done' ? flowFresh(m, key) : '';
+    const mark = s === 'done' ? '<path class="fn-tick" d="M-4.5 0.5l3 3 6-6.5"/>' : s === 'error' || s === 'stopped' ? '<path class="fn-x" d="M-3.5 -3.5l7 7M3.5 -3.5l-7 7"/>' : `<text y="4">${esc(label)}</text>`;
+    return `<g class="fn ${s}${fresh}" transform="translate(${x} ${y})" ${k !== 'lead' && k !== 'check' ? `data-part="${esc(k)}"` : ''}><title>${esc(title)}</title>${s === 'running' ? `<circle class="fn-halo" r="${R + 2}" style="${ph}"/>` : ''}<circle class="fn-base" r="${R}"/><circle class="fn-c" r="${R}"/>${mark}${prov ? `<circle class="fn-who" cx="${R - 3}" cy="${-R + 3}" r="3.5" style="fill:${esc(prov)}"/>` : ''}</g>`;
+  };
+  const color = (t) => (agent(t.agentId) || {}).color || '';
+  const nh = [
+    node('lead', 'P', `Plan · ${m.leadName || 'lead'}`, leadSt, ''),
+    ...tasks.map((t) => node(String(t.id), `${t.id}`.slice(0, 3), `#${t.id} ${t.title} · ${t.agentName || ''} · ${t.status}`, t.status || 'pending', color(t))),
+    node('check', '✓', `Check · ${m.leadName || 'lead'}`, checkSt, ''),
+  ].join('');
+  return `<div class="flow"><svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Team progress">${eh}${nh}</svg></div>`;
 }
 
 // ---------- clicks inside messages ----------
@@ -730,7 +807,7 @@ async function msgClick(e) {
   if (t.closest('[data-stopteam]')) return call('team:stop', S.thread.id).catch(fail);
   const sa = t.closest('[data-showall]');
   if (sa) return toggleWork(sa.dataset.showall, '*');
-  const row = t.closest('.m-team .task[data-part]');
+  const row = t.closest('.m-team .task[data-part], .m-team .fn[data-part]');
   if (row) return toggleWork(row.closest('.m').dataset.id, row.dataset.part);
   const f = t.closest('[data-openfile]');
   if (f) {

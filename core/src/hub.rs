@@ -36,6 +36,8 @@ pub struct Run {
     pub stderr: String,
     pub raw: String,
     pub got_done: bool,
+    /// Where the text block being streamed live starts in the message text.
+    pub live_from: Option<usize>,
     pub done_error: Option<String>,
     pub spawn_error: Option<String>,
     pub stopped: bool,
@@ -648,6 +650,7 @@ impl Hub {
                     stderr: String::new(),
                     raw: String::new(),
                     got_done: false,
+                    live_from: None,
                     done_error: None,
                     spawn_error: None,
                     stopped: false,
@@ -831,9 +834,28 @@ impl Hub {
                     Self::with_msg(&mut st, thread_id, msg_id, |m| m.model = Some(model));
                 }
             }
+            Ev::Live(piece) => {
+                let from = st.runs.get(msg_id).and_then(|r| r.live_from);
+                let start = Self::with_msg(&mut st, thread_id, msg_id, |m| {
+                    let start = from.unwrap_or(m.text.len());
+                    if from.is_none() && !m.text.is_empty() {
+                        m.text.push_str("\n\n");
+                    }
+                    m.text.push_str(&piece);
+                    start
+                });
+                if let (Some(r), Some(start)) = (st.runs.get_mut(msg_id), start) {
+                    r.live_from = Some(start);
+                }
+            }
             Ev::Text { text, delta } => {
                 let last = short(text.trim().lines().last().unwrap_or(""), 140);
+                // The whole block replaces what was streamed of it.
+                let from = st.runs.get_mut(msg_id).and_then(|r| r.live_from.take());
                 Self::with_msg(&mut st, thread_id, msg_id, |m| {
+                    if let Some(i) = from.filter(|i| *i <= m.text.len() && m.text.is_char_boundary(*i)) {
+                        m.text.truncate(i);
+                    }
                     if delta {
                         m.text.push_str(&text);
                     } else {

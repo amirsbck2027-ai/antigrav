@@ -18,6 +18,8 @@ pub static LIMIT_RE: Lazy<Regex> = Lazy::new(|| {
 pub enum Ev {
     Session { id: String, model: String },
     Text { text: String, delta: bool },
+    /// A piece of text still being written; the whole block follows as Text and replaces it.
+    Live(String),
     Thinking(String),
     Command { id: String, command: String },
     Tool { id: String, name: String, detail: String, touched: Vec<String> },
@@ -180,7 +182,7 @@ pub fn build_args(a: &Agent, o: &BuildOpts) -> Vec<String> {
     match a.provider.as_str() {
         "claude" => {
             let mode = match a.approval.as_str() { "safe" => "default", "full" => "bypassPermissions", _ => "acceptEdits" };
-            push(&mut args, &["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", mode]);
+            push(&mut args, &["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", mode]);
             if o.github && a.approval != "full" {
                 let tools = if a.approval == "safe" {
                     "Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(gh pr view:*),Bash(gh issue view:*)"
@@ -336,6 +338,13 @@ pub fn parse_line(provider: &str, o: &Value) -> Vec<Ev> {
     match provider {
         "claude" => match typ.as_str() {
             "system" if s(o, "subtype") == "init" => ev.push(Ev::Session { id: s(o, "session_id"), model: s(o, "model") }),
+            // Word-by-word text while Claude writes (--include-partial-messages).
+            "stream_event" => {
+                if o.pointer("/event/delta/type").and_then(|x| x.as_str()) == Some("text_delta") {
+                    let t = o.pointer("/event/delta/text").and_then(|x| x.as_str()).unwrap_or("");
+                    if !t.is_empty() { ev.push(Ev::Live(t.into())); }
+                }
+            }
             "assistant" => {
                 for c in o.pointer("/message/content").and_then(|c| c.as_array()).into_iter().flatten() {
                     match s(c, "type").as_str() {
@@ -603,5 +612,12 @@ mod tests {
     fn claude_result() {
         let v: Value = serde_json::from_str(r#"{"type":"result","session_id":"s1","usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":3}}"#).unwrap();
         match &parse_line("claude", &v)[0] { Ev::Done { usage: Some((i, o, c)), .. } => assert_eq!((*i, *o, *c), (13, 5, 3)), _ => panic!() }
+    }
+    #[test]
+    fn claude_live_text() {
+        let v: Value = serde_json::from_str(r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}"#).unwrap();
+        match &parse_line("claude", &v)[..] { [Ev::Live(t)] => assert_eq!(t, "Hel"), _ => panic!() }
+        let th: Value = serde_json::from_str(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"x"}}}"#).unwrap();
+        assert!(parse_line("claude", &th).is_empty());
     }
 }

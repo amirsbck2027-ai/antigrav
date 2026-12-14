@@ -1011,36 +1011,69 @@ b.ad { color: var(--ok); font-weight: 500; } b.dl { color: var(--bad); font-weig
 @keyframes menuout { to { opacity: 0; transform: translateY(2px) scale(.98); } }
 
 /* ---------- thinking effort slider ---------- */
-.ef-pop { --ef-fill: #3a82f7; position: fixed; z-index: 100; width: 300px; max-width: calc(100vw - 16px); padding: 14px 16px 12px; border-radius: 22px; background: rgba(24, 24, 28, .98); border: 1px solid var(--line-2); box-shadow: 0 24px 60px -14px rgba(0, 0, 0, .85), 0 0 0 1px rgba(0, 0, 0, .35); backdrop-filter: blur(24px); animation: efin .18s var(--spring); transform-origin: 50% 100%; }
+/* Tiers: 0 Auto, 1–2 calm blue, 3 warmer, 4 violet glow, 5 the top level: moving rainbow. */
+.ef-pop { --ef-fill: #3a82f7; --ef-glow: rgba(58, 130, 247, 0); position: fixed; z-index: 100; width: 232px; max-width: calc(100vw - 16px); padding: 10px 12px 12px; border-radius: 18px; background: rgba(24, 24, 28, .98); border: 1px solid var(--line-2); box-shadow: 0 20px 50px -14px rgba(0, 0, 0, .85), 0 0 0 1px rgba(0, 0, 0, .35), 0 0 40px -6px var(--ef-glow); backdrop-filter: blur(24px); animation: efin .26s var(--spring); transform-origin: 50% 100%; transition: box-shadow .4s; isolation: isolate; }
 .ef-pop.out { animation: popout .14s var(--ease) forwards; }
-@keyframes efin { from { opacity: 0; transform: translateY(6px) scale(.97); } }
-.ef-name { display: flex; align-items: center; gap: 4px; margin: 0 auto; padding: 5px 10px 5px 12px; border-radius: 10px; background: var(--raised-2); color: var(--text); font: 500 17px/1.2 var(--font-d); transition: background .12s; }
+.ef-pop[data-tier="3"] { --ef-fill: linear-gradient(90deg, #3a82f7, #6f7cf6, #3a82f7); --ef-glow: rgba(111, 124, 246, .18); }
+.ef-pop[data-tier="4"] { --ef-fill: linear-gradient(90deg, #3a82f7, #8f6cf6, #b665f0, #8f6cf6, #3a82f7); --ef-glow: rgba(162, 116, 245, .32); }
+.ef-pop[data-tier="5"] { --ef-fill: linear-gradient(90deg, #4285F4, #A274F5, #EA4335, #FBBC04, #34A853, #4285F4); --ef-glow: rgba(234, 67, 53, .28); border-color: transparent; }
+/* A turning rainbow border at the top level. */
+.ef-pop[data-tier="5"]::before { content: ''; position: absolute; inset: -1px; z-index: -1; border-radius: inherit; padding: 1.5px; background: var(--g-conic); -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); animation: spinvar 3s linear infinite; }
+@keyframes efin { from { opacity: 0; transform: translateY(8px) scale(.94); } }
+.ef-name { display: flex; align-items: center; gap: 3px; margin: 0 auto; padding: 3px 8px 3px 10px; border-radius: 9px; background: var(--raised-2); color: var(--text); font: 600 14px/1.25 var(--font-d); transition: background .12s; overflow: hidden; }
 .ef-name:hover { background: var(--raised-3); }
 .ef-name .ic { color: var(--muted); }
-.ef-name.back { margin: 0 0 6px; font-size: 13px; padding: 5px 10px 5px 6px; background: none; color: var(--text-2); }
+.ef-word { display: inline-block; animation: wordup .28s var(--spring); }
+.ef-name[data-dir="down"] .ef-word { animation-name: worddown; }
+@keyframes wordup { from { opacity: 0; transform: translateY(70%); } }
+@keyframes worddown { from { opacity: 0; transform: translateY(-70%); } }
+.ef-name.back { margin: 0 0 4px; font-size: 12.5px; font-weight: 500; padding: 4px 8px 4px 4px; background: none; color: var(--text-2); }
 .ef-name.back:hover { background: var(--raised-2); }
-.ef-sub { text-align: center; margin: 6px 0 12px; font-size: 12px; color: var(--muted); min-height: 1.4em; }
-.ef-track { position: relative; height: 40px; padding: 0 3px; border-radius: 20px; background: var(--raised-3); cursor: pointer; touch-action: none; outline: none; }
-.ef-track:focus-visible { box-shadow: 0 0 0 2px var(--ef-fill); }
+.ef-sub { text-align: center; margin: 4px 0 9px; font-size: 11px; color: var(--muted); min-height: 1.4em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Rainbow letters that ripple, for the top level (popup, list and composer chip). */
+.ch { display: inline-block; background: linear-gradient(90deg, #8ab4f8, #c58af9, #f28b82, #fdd663, #81c995, #8ab4f8); background-size: 600% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: chwave 1.6s ease-in-out infinite, chhue 3s linear infinite; animation-delay: calc(var(--k) * 70ms), calc(var(--k) * -120ms); }
+@keyframes chwave { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-2px); } }
+@keyframes chhue { to { background-position: 600% 0; } }
+.ef-track { position: relative; height: 30px; border-radius: 15px; background: var(--raised-3); cursor: pointer; touch-action: none; outline: none; }
+.ef-track:focus-visible { box-shadow: 0 0 0 1px var(--line-3); }
 /* The rail is inset by the knob's radius, so the stops sit under its centre. */
-.ef-rail { position: absolute; inset: 0 20px; }
-.ef-fill { position: absolute; left: -17px; top: 3px; bottom: 3px; width: calc(var(--p) + 34px); border-radius: 17px; background: var(--ef-fill); transition: width .18s var(--ease), opacity .18s; }
-.ef-dot { position: absolute; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px; border-radius: 50%; background: var(--faint); transition: background .18s; }
-.ef-dot.in { background: rgba(255, 255, 255, .55); }
-.ef-knob { position: absolute; top: 50%; left: var(--p); width: 38px; height: 38px; margin: -19px 0 0 -19px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .35), 0 0 0 .5px rgba(0, 0, 0, .15); transition: left .18s var(--ease), transform .12s var(--ease); }
+.ef-rail { position: absolute; inset: 0 15px; }
+.ef-fill { position: absolute; left: -12px; top: 3px; bottom: 3px; width: calc(var(--p) + 24px); border-radius: 12px; background: var(--ef-fill); background-size: 200% 100%; transition: width .22s var(--spring), opacity .18s; overflow: hidden; }
+.ef-pop[data-tier="4"] .ef-fill { animation: efflow 3s linear infinite; }
+.ef-pop[data-tier="5"] .ef-fill { animation: efflow 1.6s linear infinite; box-shadow: 0 0 14px rgba(234, 67, 53, .45); }
+/* A glint running along the fill. */
+.ef-pop[data-tier="4"] .ef-fill::after, .ef-pop[data-tier="5"] .ef-fill::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .45) 50%, transparent 70%); background-size: 250% 100%; animation: glint 1.8s ease-in-out infinite; }
+@keyframes efflow { to { background-position: -200% 0; } }
+@keyframes glint { from { background-position: 150% 0; } to { background-position: -100% 0; } }
+.ef-dot { position: absolute; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: var(--faint); transition: background .18s, transform .2s var(--spring); }
+.ef-dot.in { background: rgba(255, 255, 255, .6); }
+.ef-knob { position: absolute; top: 50%; left: var(--p); width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .35), 0 0 0 .5px rgba(0, 0, 0, .15); transition: left .22s var(--spring), box-shadow .3s; }
+.ef-knob.bump { animation: knobbump .32s var(--spring); }
+@keyframes knobbump { 40% { transform: scale(1.18); } }
+.ef-pop[data-tier="4"] .ef-knob { box-shadow: 0 2px 6px rgba(0, 0, 0, .35), 0 0 12px 2px rgba(162, 116, 245, .55); }
+.ef-pop[data-tier="5"] .ef-knob { box-shadow: 0 2px 6px rgba(0, 0, 0, .35), 0 0 16px 4px rgba(253, 214, 99, .55); animation: knobglow 1.4s ease-in-out infinite; }
+.ef-pop[data-tier="5"] .ef-knob.bump { animation: knobbump .32s var(--spring), knobglow 1.4s ease-in-out .32s infinite; }
+@keyframes knobglow { 50% { box-shadow: 0 2px 6px rgba(0, 0, 0, .35), 0 0 22px 7px rgba(242, 139, 130, .55); } }
 .ef-track.drag .ef-fill, .ef-track.drag .ef-knob { transition: transform .12s var(--ease); }
-.ef-track.drag .ef-knob, .ef-track:active .ef-knob { transform: scale(1.06); }
+.ef-track.drag .ef-knob { transform: scale(1.08); }
 .ef-track.auto .ef-fill { opacity: .45; }
-.ef-ends { display: flex; justify-content: space-between; margin: 8px 4px 0; font-size: 11px; color: var(--faint); }
-.ef-rows { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow: auto; }
-.ef-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; text-align: left; color: var(--text-2); }
+.ef-sparks { position: absolute; width: 0; height: 0; pointer-events: none; z-index: 2; }
+.ef-sparks i { position: absolute; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: var(--c); box-shadow: 0 0 6px var(--c); animation: spark .7s cubic-bezier(.15, .7, .3, 1) var(--d) both; }
+@keyframes spark { 0% { transform: translate(0, 0) scale(1.2); opacity: 1; } 100% { transform: translate(var(--x), var(--y)) scale(0); opacity: 0; } }
+.ef-rows { display: flex; flex-direction: column; gap: 1px; max-height: 50vh; overflow: auto; }
+.ef-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 10px; text-align: left; color: var(--text-2); }
 .ef-row:hover, .ef-row:focus-visible { background: var(--raised-2); color: var(--text); }
 .ef-row.on { color: var(--text); }
-.ef-row b { display: block; font-weight: 500; font-size: 13px; }
-.ef-row span:not(.bars):not(.tick) { display: block; font-size: 11.5px; color: var(--muted); }
-.ef-row .tick { width: 16px; color: var(--ef-fill); }
-.think-chip { border-radius: 20px; }
-@media (prefers-reduced-motion: reduce) { .ef-pop, .ef-fill, .ef-knob { animation: none; transition: none; } }
+.ef-row b { display: block; font-weight: 500; font-size: 12.5px; }
+.ef-row span:not(.bars):not(.tick):not(.ch) { display: block; font-size: 11px; color: var(--muted); }
+.ef-row .tick { width: 15px; color: #3a82f7; }
+.think-chip { border-radius: 20px; position: relative; isolation: isolate; }
+/* The composer chip carries the heat too. */
+.think-chip[data-tier="4"] { border-color: rgba(162, 116, 245, .45); box-shadow: 0 0 14px -4px rgba(162, 116, 245, .6); }
+.think-chip[data-tier="5"] { border-color: transparent; }
+.think-chip[data-tier="5"]::before { content: ''; position: absolute; inset: -1px; z-index: -1; border-radius: inherit; padding: 1px; background: var(--g-conic); -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); animation: spinvar 3s linear infinite; }
+.think-chip[data-tier="5"] .bars { color: #fdd663; }
+@media (prefers-reduced-motion: reduce) { .ef-pop, .ef-fill, .ef-knob, .ef-word, .ch, .ef-pop::before, .think-chip::before { animation: none !important; transition: none; } }
 
 /* ---------- life: thinking, streaming, finishing ---------- */
 /* "Thinking" with a light sweeping through it, and a live timer. */
@@ -1078,3 +1111,50 @@ b.ad { color: var(--ok); font-weight: 500; } b.dl { color: var(--bad); font-weig
 .hello .w { display: inline-block; animation: wordin .7s var(--ease) both; animation-delay: calc(var(--i) * 90ms); }
 .hello-sub { animation: wordin .7s var(--ease) both; animation-delay: .3s; }
 @keyframes wordin { from { opacity: 0; transform: translateY(12px); filter: blur(6px); } }
+
+/* ---------- page changes (View Transitions) ---------- */
+#main { view-transition-name: main; }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+::view-transition-group(main) { animation-duration: .32s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
+::view-transition-old(main) { animation: vtout .2s cubic-bezier(.4, 0, 1, 1) both; }
+::view-transition-new(main) { animation: vtin .34s cubic-bezier(.2, .8, .2, 1) .04s both; }
+:root[data-vt="back"]::view-transition-old(main) { animation-name: vtoutback; }
+:root[data-vt="back"]::view-transition-new(main) { animation-name: vtinback; }
+:root[data-vt="swap"]::view-transition-old(main) { animation: vtfade .16s ease both; }
+:root[data-vt="swap"]::view-transition-new(main) { animation: vtswap .3s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes vtout { to { opacity: 0; transform: translateY(-10px) scale(.985); filter: blur(3px); } }
+@keyframes vtin { from { opacity: 0; transform: translateY(16px) scale(.99); filter: blur(4px); } }
+@keyframes vtoutback { to { opacity: 0; transform: translateY(10px) scale(.985); filter: blur(3px); } }
+@keyframes vtinback { from { opacity: 0; transform: translateY(-14px) scale(.99); filter: blur(4px); } }
+@keyframes vtfade { to { opacity: 0; } }
+@keyframes vtswap { from { opacity: 0; transform: translateX(14px); } }
+
+/* ---------- team flow map ---------- */
+.flow { padding: 8px 14px 2px; overflow-x: auto; display: flex; justify-content: center; }
+.flow svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.fe { fill: none; stroke: var(--line-3); stroke-width: 1.5; transition: stroke .4s; }
+.fe.ready { stroke: rgba(255, 255, 255, .28); stroke-dasharray: 2 4; }
+.fe.flow { stroke: var(--blue); stroke-width: 2; stroke-dasharray: 6 6; animation: flowdash .9s linear infinite; filter: drop-shadow(0 0 3px rgba(66, 133, 244, .7)); }
+.fe.lit { stroke: var(--ok); stroke-opacity: .7; }
+.fe.lit.new { stroke-dasharray: 200; animation: litdraw .6s var(--ease) var(--ad, 0s) both; }
+@keyframes flowdash { to { stroke-dashoffset: -12; } }
+@keyframes litdraw { from { stroke-dashoffset: 200; } }
+.fn { cursor: pointer; }
+.fn text { font: 600 10px var(--font); fill: var(--muted); text-anchor: middle; pointer-events: none; }
+.fn-c { fill: #16161a; stroke: var(--line-3); stroke-width: 1.5; transition: fill .3s, stroke .3s; }
+.fn:hover .fn-c { stroke: var(--text-2); }
+.fn.running .fn-c { stroke: var(--blue); fill: rgba(66, 133, 244, .14); }
+.fn.running text { fill: var(--text); }
+.fn-halo { fill: none; stroke: var(--blue); stroke-width: 2; transform-box: fill-box; transform-origin: center; animation: halo 1.4s ease-out infinite; }
+@keyframes halo { from { opacity: .7; transform: scale(1); } to { opacity: 0; transform: scale(1.7); } }
+.fn.done .fn-c { fill: rgba(74, 211, 138, .16); stroke: rgba(74, 211, 138, .55); }
+.fn-tick { fill: none; stroke: var(--ok); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.fn.new .fn-tick { stroke-dasharray: 16; animation: tickdraw .45s var(--ease) var(--ad, 0s) both; }
+.fn.new .fn-c { animation: nodepop .5s var(--spring) var(--ad, 0s); transform-box: fill-box; transform-origin: center; }
+@keyframes nodepop { 40% { transform: scale(1.25); } }
+@keyframes tickdraw { from { stroke-dashoffset: 16; } }
+.fn.error .fn-c, .fn.stopped .fn-c { fill: rgba(242, 113, 107, .14); stroke: rgba(242, 113, 107, .55); }
+.fn-x { stroke: var(--bad); stroke-width: 1.8; stroke-linecap: round; }
+.fn-who { stroke: #0d0d10; stroke-width: 1.5; }
+@media (prefers-reduced-motion: reduce) { .fe.flow, .fn-halo { animation: none; } }
+.fn-base { fill: #0e0e11; }
