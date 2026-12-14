@@ -101,7 +101,7 @@ pub fn label(id: &str) -> &'static str {
 }
 
 pub fn supports_resume(id: &str) -> bool {
-    matches!(id, "claude" | "antigravity")
+    matches!(id, "claude" | "antigravity" | "codex")
 }
 pub fn plain_text(id: &str) -> bool {
     matches!(id, "copilot" | "custom")
@@ -171,6 +171,27 @@ pub struct BuildOpts<'a> {
     /// Drift's standing rules. Claude gets them as part of its system prompt (cached, and
     /// read as instructions rather than as part of the user's message).
     pub system: Option<&'a str>,
+    /// Gemini: a policy file that lets it run the usual dev commands on its own.
+    pub policy_file: Option<&'a str>,
+}
+
+/// Commands an agent may run on its own in the default (Edits) mode: read, build, test,
+/// package and git tools. Shared by the Gemini policy.
+pub const DEV_COMMANDS: [&str; 52] = [
+    "ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "tree", "pwd", "which", "echo", "diff", "git", "gh", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "node", "deno", "tsc",
+    "python", "python3", "py", "pip", "pip3", "uv", "pytest", "cargo", "rustc", "go", "make", "cmake", "dotnet", "gradle", "./gradlew", "mvn", "flutter", "dart", "swift", "xcodebuild",
+    "expo", "eslint", "prettier", "ruff", "black", "mkdir", "touch", "cp",
+];
+const READ_COMMANDS: [&str; 18] = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "find", "tree", "pwd", "which", "diff", "git status", "git log", "git diff", "git show", "gh pr view", "gh issue view"];
+
+/// The Gemini policy for one approval mode: dev commands and web tools allowed in auto_edit,
+/// read-only ones in default (Safe). Headless Gemini refuses anything a rule does not allow.
+pub fn gemini_policy(approval: &str) -> String {
+    let list = |xs: &[&str]| xs.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+    let (cmds, mode) = if approval == "safe" { (list(&READ_COMMANDS), "default") } else { (list(&DEV_COMMANDS), "autoEdit") };
+    format!(
+        "# Written by Drift for each run.\n[[rule]]\ntoolName = \"run_shell_command\"\ncommandPrefix = [{cmds}]\ndecision = \"allow\"\npriority = 500\nmodes = [\"{mode}\"]\n\n[[rule]]\ntoolName = [\"google_web_search\", \"web_fetch\"]\ndecision = \"allow\"\npriority = 500\nmodes = [\"{mode}\"]\n"
+    )
 }
 
 /// What Claude may run on its own in the default (auto edit) mode. In print mode a command
@@ -205,21 +226,33 @@ pub fn build_args(a: &Agent, o: &BuildOpts) -> Vec<String> {
             if let Some(r) = o.resume { args.push("--resume".into()); args.push(r.into()); }
         }
         "codex" => {
-            push(&mut args, &["exec", "--json", "--skip-git-repo-check"]);
+            // `exec resume <id>` keeps Codex's own memory of the chat, like the Codex app.
+            push(&mut args, &["exec"]);
+            if o.resume.is_some() { args.push("resume".into()); }
+            push(&mut args, &["--json", "--skip-git-repo-check"]);
+            // The sandbox goes through -c: `exec resume` has no --sandbox flag, and newer
+            // Codex dropped --full-auto (it now fails with "unexpected argument").
             match a.approval.as_str() {
-                "safe" => push(&mut args, &["--sandbox", "read-only"]),
+                "safe" => push(&mut args, &["-c", "sandbox_mode=\"read-only\""]),
                 "full" => push(&mut args, &["--dangerously-bypass-approvals-and-sandbox"]),
                 _ => {
-                    push(&mut args, &["--full-auto"]);
+                    push(&mut args, &["-c", "sandbox_mode=\"workspace-write\"", "-c", "approval_policy=\"never\""]);
                     if o.github { push(&mut args, &["-c", "sandbox_workspace_write.network_access=true"]); }
                 }
+            }
+            // Drift's rules as developer instructions: read as instructions, not as the user's words.
+            if let Some(sys) = o.system.filter(|s| !s.is_empty()) {
+                args.push("-c".into());
+                args.push(format!("developer_instructions={}", serde_json::to_string(sys).unwrap_or_default()));
             }
             if !a.model.is_empty() { args.push("-m".into()); args.push(a.model.clone()); }
             if effort_ok(o.effort, &["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]) {
                 args.push("-c".into());
                 args.push(format!("model_reasoning_effort=\"{}\"", o.effort));
             }
-            for img in o.images { args.push("-i".into()); args.push(img.clone()); }
+            // --image=<file>: the short form takes many values and would swallow what follows.
+            for img in o.images { args.push(format!("--image={img}")); }
+            if let Some(r) = o.resume { args.push(r.into()); }
             args.push("-".into());
         }
         "antigravity" => {
@@ -233,6 +266,7 @@ pub fn build_args(a: &Agent, o: &BuildOpts) -> Vec<String> {
             if !a.plain_output { push(&mut args, &["--output-format", "stream-json"]); }
             let mode = match a.approval.as_str() { "safe" => "default", "full" => "yolo", _ => "auto_edit" };
             push(&mut args, &["--approval-mode", mode]);
+            if let Some(p) = o.policy_file.filter(|_| a.approval != "full") { args.push("--policy".into()); args.push(p.into()); }
             if !a.model.is_empty() { args.push("-m".into()); args.push(a.model.clone()); }
         }
         "copilot" => {
@@ -627,5 +661,44 @@ mod tests {
         match &parse_line("claude", &v)[..] { [Ev::Live(t)] => assert_eq!(t, "Hel"), _ => panic!() }
         let th: Value = serde_json::from_str(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"x"}}}"#).unwrap();
         assert!(parse_line("claude", &th).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod arg_tests {
+    use super::*;
+    use crate::config::Agent;
+
+    fn agent(p: &str, approval: &str) -> Agent {
+        Agent { provider: p.into(), approval: approval.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn codex_resume_and_rules() {
+        let imgs = vec!["/x/a.png".to_string()];
+        let o = BuildOpts { resume: Some("th-1"), effort: "high", images: &imgs, github: false, prompt_file: None, system: Some("Rule \"one\"\nline two"), policy_file: None };
+        let a = build_args(&agent("codex", "auto_edit"), &o);
+        assert_eq!(&a[..2], &["exec", "resume"]);
+        assert!(!a.iter().any(|x| x == "--full-auto"));
+        assert!(a.contains(&"sandbox_mode=\"workspace-write\"".to_string()));
+        assert!(a.contains(&"developer_instructions=\"Rule \\\"one\\\"\\nline two\"".to_string()));
+        assert!(a.contains(&"--image=/x/a.png".to_string()));
+        assert_eq!(&a[a.len() - 2..], &["th-1", "-"]);
+        if std::env::var("DRIFT_PRINT_ARGS").is_ok() {
+            let fresh = build_args(&agent("codex", "auto_edit"), &BuildOpts { resume: None, ..o });
+            println!("CODEX_ARGS {}", serde_json::to_string(&fresh).unwrap());
+            println!("CODEX_RESUME_ARGS {}", serde_json::to_string(&a).unwrap());
+            let g = build_args(&agent("gemini", "auto_edit"), &BuildOpts { resume: None, effort: "", images: &[], github: false, prompt_file: None, system: None, policy_file: Some("/tmp/p.toml") });
+            println!("GEMINI_ARGS {}", serde_json::to_string(&g).unwrap());
+            println!("GEMINI_POLICY {}", serde_json::to_string(&gemini_policy("auto_edit")).unwrap());
+        }
+    }
+
+    #[test]
+    fn gemini_policy_modes() {
+        let p = gemini_policy("auto_edit");
+        assert!(p.contains("\"npm\"") && p.contains("modes = [\"autoEdit\"]") && p.contains("web_fetch"));
+        let s = gemini_policy("safe");
+        assert!(s.contains("\"git status\"") && !s.contains("\"npm\"") && s.contains("modes = [\"default\"]"));
     }
 }

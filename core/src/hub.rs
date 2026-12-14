@@ -596,7 +596,7 @@ impl Hub {
             let gh = !st.gh_token.is_empty() && st.config.s_bool("githubForAgents");
             // Claude takes the standing rules in its system prompt, every turn: they are cached
             // there and read as instructions, and the user's turn stays just the request.
-            let as_system = provider == "claude";
+            let as_system = provider == "claude" || provider == "codex";
             if as_system {
                 notes = vec![WORK_NOTE.into(), SERVER_NOTE.into(), FINISH_NOTE.into()];
                 if !s.is_empty() {
@@ -633,8 +633,19 @@ impl Hub {
                 None
             };
             let pf = prompt_file.as_ref().map(|p| p.to_string_lossy().to_string());
-            let args = prov::build_args(&run_agent, &prov::BuildOpts { resume: o.resume.as_deref(), effort: &o.effort, images: &o.images, github: gh, prompt_file: pf.as_deref(), system: system.as_deref() });
+            // Gemini runs headless, where a tool no rule allows is refused: give it the dev tools.
+            let policy = if provider == "gemini" {
+                let f = profile.join("drift-policy.toml");
+                std::fs::write(&f, prov::gemini_policy(&run_agent.approval)).ok().map(|_| f.to_string_lossy().to_string())
+            } else {
+                None
+            };
+            let args = prov::build_args(&run_agent, &prov::BuildOpts { resume: o.resume.as_deref(), effort: &o.effort, images: &o.images, github: gh, prompt_file: pf.as_deref(), system: system.as_deref(), policy_file: policy.as_deref() });
             let mut env: Vec<(String, String)> = prov::profile_env(&agent, &profile);
+            if provider == "gemini" {
+                // Headless Gemini exits in an untrusted folder; the user picked this one.
+                env.push(("GEMINI_CLI_TRUST_WORKSPACE".into(), "true".into()));
+            }
             for (k, v) in &agent.cloud_env {
                 if let Some(v) = v.as_str() {
                     env.push((k.clone(), v.into()));
