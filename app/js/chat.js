@@ -571,7 +571,7 @@ function paint(el, m, first) {
   el.classList.toggle('running', running);
   el.classList.toggle('in-team', !!(m.team && m.team.teamId));
   const tm = m.team && m.team.taskTitle ? `#${esc(m.team.taskId || '')} ${esc(m.team.taskTitle)}` : m.team && m.team.phase === 'plan' ? 'planning' : m.team && m.team.phase === 'review' ? 'review' : '';
-  set(p.meta, 'h', [tm, m.model ? (modelInfo(agent(m.agentId), m.model) || { name: prettyModel(m.model) }).name : '', m.effort ? effortName(m.effort) : '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
+  set(p.meta, 'h', [tm, m.model ? (modelInfo(agent(m.agentId), m.model) || { name: prettyModel(m.model) }).name : '', m.effort ? effortName(m.effort) + (m.autoEffort ? ' (auto)' : '') : '', running ? '' : ago(m.t)].filter(Boolean).map(esc).join(' · '));
   const th = running && m.thinking && !m.text ? esc(m.thinking.slice(-400)) : '';
   set(p.think, 'h', th);
   p.think.style.display = th ? '' : 'none';

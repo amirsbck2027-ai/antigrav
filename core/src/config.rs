@@ -106,6 +106,7 @@ pub fn default_settings() -> Map<String, Value> {
         "font": "google",
         "skills": "auto",
         "saver": "smart",
+        "autoEffort": true,
         "preview": "iphone-17-pro",
         "phoneAlerts": true,
         "statusBar": true,
@@ -149,7 +150,7 @@ pub fn setting_ok(k: &str, v: &Value) -> bool {
         "skipVersion" => v.as_str().map(|s| s.len() < 40).unwrap_or(false),
         "theme" => v.is_null() || theme_ok(v),
         "themes" => v.as_array().map(|a| a.len() <= 12 && a.iter().all(|t| t["name"].as_str().map(|n| !n.is_empty() && n.chars().count() <= 30).unwrap_or(false) && theme_ok(&t["theme"]))).unwrap_or(false),
-        "notifyDone" | "phoneAlerts" | "statusBar" | "shareSetup" | "autoUpdate" | "githubForAgents" | "sideOpen" | "glyphs" | "mascots" | "composerUsage" => v.is_boolean(),
+        "autoEffort" | "notifyDone" | "phoneAlerts" | "statusBar" | "shareSetup" | "autoUpdate" | "githubForAgents" | "sideOpen" | "glyphs" | "mascots" | "composerUsage" => v.is_boolean(),
         _ => false,
     }
 }

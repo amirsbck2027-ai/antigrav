@@ -15,6 +15,7 @@ pub mod remote;
 pub mod secret;
 pub mod shells;
 pub mod skills;
+pub mod smart;
 pub mod stats;
 pub mod team;
 pub mod usage;

@@ -381,16 +381,22 @@ impl Hub {
         let saver = Self::saver(st);
         let compact = saver == "max" || (saver == "smart" && resume.is_some());
         let brain = st.brain.context(&agent.name, &agent.provider, &Self::others_working(st, &agent.id), compact);
-        let print = fingerprint(&brain);
-        let seen = thread.extra.get("brainSeen").and_then(|m| m.get(&agent.id)).and_then(|v| v.as_str()) == Some(print.as_str());
-        let mut parts = vec![if resume.is_some() && saver != "off" && seen {
-            "=== DRIFT SHARED BRAIN: unchanged since your last turn (same rules, same BRAIN: lines) ===".to_string()
-        } else {
-            brain
-        }];
         let mem = crate::memory::prompt_block(&thread.workspace);
-        if !mem.is_empty() {
-            parts.push(mem);
+        let print = fingerprint(&format!("{brain}\n{mem}"));
+        let seen = thread.extra.get("brainSeen").and_then(|m| m.get(&agent.id)).and_then(|v| v.as_str()) == Some(print.as_str());
+        let mut parts = if resume.is_some() && saver != "off" && seen {
+            vec!["=== DRIFT SHARED BRAIN and PROJECT MEMORY: unchanged since your last turn (same rules, same BRAIN: lines) ===".to_string()]
+        } else if mem.is_empty() {
+            vec![brain]
+        } else {
+            vec![brain, mem]
+        };
+        // A fresh session gets a map of the folder, so it does not spend tool calls finding its way.
+        if resume.is_none() {
+            let map = crate::smart::repo_map(&thread.workspace);
+            if !map.is_empty() {
+                parts.push(map);
+            }
         }
         let prior = &thread.messages[..thread.messages.len().saturating_sub(1)];
         let (keep, cap) = if saver == "max" { (6, 1200) } else { (12, 2500) };
@@ -496,8 +502,20 @@ impl Hub {
             msg.handover = Some(st.config.agent(&p).map(|x| x.name.clone()).unwrap_or_else(|| "another agent".into()));
         }
         msg.skill = skill.as_ref().map(|s| s.name.clone());
-        if !a.effort.is_empty() {
-            msg.effort = Some(a.effort.clone());
+        // On Auto, easy asks think less and hard ones more, within what the model takes.
+        let mut effort = a.effort.clone();
+        if effort.is_empty() && st.config.settings.get("autoEffort").and_then(|v| v.as_bool()).unwrap_or(true) {
+            let cat = crate::efforts::catalog(&agent, &profile);
+            let model = if a.model.is_empty() { agent.model.clone() } else { a.model.clone() };
+            let list = cat["models"].as_array().and_then(|l| l.iter().find(|m| m["id"] == model.as_str())).map(|m| &m["efforts"]).unwrap_or(&cat["efforts"]);
+            let allowed: Vec<String> = list.as_array().into_iter().flatten().filter_map(|e| e.as_str().map(String::from)).collect();
+            if let Some(g) = crate::smart::guess_effort(&a.text, &allowed) {
+                effort = g;
+                msg.extra.insert("autoEffort".into(), json!(true));
+            }
+        }
+        if !effort.is_empty() {
+            msg.effort = Some(effort.clone());
         }
         let msg_id = msg.id.clone();
         let t = &mut st.threads[ti];
@@ -525,7 +543,7 @@ impl Hub {
         drop(st);
         let approval = if ["safe", "auto_edit", "full"].contains(&a.approval.as_str()) { a.approval } else { String::new() };
         let images = files.iter().filter(|f| is_img(f)).cloned().collect();
-        self.start_run(&agent, &thread.id, &msg_id, prompt, RunOpts { resume, model: a.model, effort: a.effort, approval, images, task: a.text });
+        self.start_run(&agent, &thread.id, &msg_id, prompt, RunOpts { resume, model: a.model, effort, approval, images, task: a.text });
         Ok(json!({ "ok": true, "msgId": msg_id, "skill": skill.map(|s| s.name) }))
     }
 

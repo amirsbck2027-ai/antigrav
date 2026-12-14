@@ -231,6 +231,7 @@ function accountForm(a) {
 function usageHtml(st) {
   return card('Token saver', [
     row('Saver', 'Smart trims context when a chat resumes. Max keeps every prompt lean.', segSet('saver', [['off', 'Off'], ['smart', 'Smart'], ['max', 'Max']], st.saver)),
+    row('Auto thinking', 'On Auto, easy asks think less and hard ones think more.', sw('autoEffort', st.autoEffort !== false)),
     row('Reply style', 'Short replies cost far less output.', segSet('caveman', [['off', 'Normal'], ['lite', 'Lite'], ['full', 'Short'], ['ultra', 'Ultra']], st.caveman)),
     row('Usage under the composer', 'Live 5-hour and weekly bars while you type.', sw('composerUsage', st.composerUsage !== false)),
   ].join(''), 'What each mode does, per message:') + `<div class="saver-grid">
