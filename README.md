@@ -24,6 +24,7 @@ Drift is a Rust app (Tauri 2). The window is a small web UI; everything else (ru
 - **Command palette.** `Ctrl K` finds chats and runs actions: panels, accounts, themes, settings. Start with `>` to run a terminal command in the chat's folder.
 - **Voice.** The mic in the composer (`Ctrl M`) types what you say. Windows uses its own speech engine.
 - **Usage forecast.** Bars show where the 5-hour and weekly windows will be at your current pace, and warn before you hit a limit.
+- **Motion.** "Thinking" shimmers with a live timer, a ring turns around the account's logo while it works, a soft caret follows incoming text, and a finished reply pops its logo, lifts its footer in and counts its tokens up. The greeting rises in word by word. Settings → Appearance → Motion turns it down or off.
 - **Themes.** Presets and a colour editor in Settings → Appearance. Save, copy and paste themes.
 - **Phone.** Scan a QR code and use Drift from your phone: on the same Wi-Fi, or from anywhere through an end-to-end encrypted relay. It looks native: Liquid Glass on iPhone, Material on Android. Turn on alerts and the phone gets a notification when a chat finishes, even with the page closed (iPhone: add it to the Home Screen first).
 - **Colab.** Run your accounts on a free Google Colab machine while your computer is off. Settings → Phone and Colab walks you through it in four steps.

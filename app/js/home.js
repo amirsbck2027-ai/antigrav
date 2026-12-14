@@ -7,7 +7,10 @@ function greeting() {
   const h = new Date().getHours();
   const name = (setting('userName') || '').trim();
   const part = h < 5 ? 'Up late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-  return `${part}${name ? `, <span class="grad">${esc(name)}</span>` : ''}`;
+  // Each word rises in on its own beat.
+  const words = part.split(' ').map((w, i, all) => `<span class="w" style="--i:${i}">${esc(w)}${name && i === all.length - 1 ? ',' : ''}</span>`);
+  if (name) words.push(`<span class="w grad" style="--i:${words.length}">${esc(name)}</span>`);
+  return words.join(' ');
 }
 
 function renderHome() {

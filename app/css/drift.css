@@ -1041,3 +1041,40 @@ b.ad { color: var(--ok); font-weight: 500; } b.dl { color: var(--bad); font-weig
 .ef-row .tick { width: 16px; color: var(--ef-fill); }
 .think-chip { border-radius: 20px; }
 @media (prefers-reduced-motion: reduce) { .ef-pop, .ef-fill, .ef-knob { animation: none; transition: none; } }
+
+/* ---------- life: thinking, streaming, finishing ---------- */
+/* "Thinking" with a light sweeping through it, and a live timer. */
+.typing { gap: 8px; align-items: baseline; padding: 6px 0; font-size: 13px; }
+.shine { background: linear-gradient(90deg, var(--muted) 0%, var(--muted) 40%, var(--text) 50%, var(--muted) 60%, var(--muted) 100%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shine 1.8s linear infinite; font-weight: 500; }
+.t-sec { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+@keyframes shine { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+.m.running .acts-line .now { background: linear-gradient(90deg, var(--text-2) 0%, var(--text-2) 40%, #fff 50%, var(--text-2) 60%, var(--text-2) 100%); background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shine 2.2s linear infinite; }
+
+/* A turning ring around the account's logo while it works. */
+.m-ai.running > .logo::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; padding: 2px; background: conic-gradient(from 0deg, transparent 0 45%, var(--lc, var(--blue)) 80%, #fff 92%, transparent); -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); animation: spin 1.1s linear infinite; }
+.m-ai.running > .logo { animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 14px -2px color-mix(in srgb, var(--lc, var(--blue)) 55%, transparent); } }
+
+/* A soft caret at the end of text that is still coming in. */
+.m-body.live > :last-child::after { content: ''; display: inline-block; width: 7px; height: 1.05em; margin-left: 3px; vertical-align: -.15em; border-radius: 2px; background: var(--text-2); animation: caret 1s ease-in-out infinite; }
+.m-body.live > pre:last-child::after, .m-body.live > ul:last-child::after, .m-body.live > ol:last-child::after { display: none; }
+@keyframes caret { 50% { opacity: .2; } }
+
+/* When a reply finishes: the logo pops, the footer rises in pill by pill. */
+.m.done-in > .logo { animation: donepop .5s var(--spring); }
+.m.done-in .m-foot > * { animation: footin .45s var(--ease) both; }
+.m.done-in .m-foot > :nth-child(2) { animation-delay: .06s; }
+.m.done-in .m-foot > :nth-child(3) { animation-delay: .12s; }
+.m.done-in .m-foot > :nth-child(4) { animation-delay: .18s; }
+@keyframes donepop { 40% { transform: scale(1.18); } }
+@keyframes footin { from { opacity: 0; transform: translateY(6px); } }
+
+/* The send button wakes up when there is something to send. */
+.send:not([disabled]) { animation: sendpop .35s var(--spring); }
+.send.stop { animation: none; }
+@keyframes sendpop { from { transform: scale(.7); } }
+
+/* The greeting rises in word by word. */
+.hello .w { display: inline-block; animation: wordin .7s var(--ease) both; animation-delay: calc(var(--i) * 90ms); }
+.hello-sub { animation: wordin .7s var(--ease) both; animation-delay: .3s; }
+@keyframes wordin { from { opacity: 0; transform: translateY(12px); filter: blur(6px); } }

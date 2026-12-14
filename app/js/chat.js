@@ -591,7 +591,11 @@ function paint(el, m, first) {
     p.body._t = txt;
     p.body.innerHTML = txt ? md(txt) : '';
   }
-  if (!txt && running && !steps.length && !th) p.body.innerHTML = '<span class="typing"><i></i><i></i><i></i></span>', p.body._t = null;
+  if (!txt && running && !steps.length && !th) p.body.innerHTML = `<span class="typing"><span class="shine">Thinking</span><span class="t-sec" data-t0="${m.t || Date.now()}"></span></span>`, p.body._t = null;
+  p.body.classList.toggle('live', running && !!txt);
+  // The moment a reply finishes: footer pills rise in, the token count runs up.
+  const justDone = el._wasRun && !running;
+  el._wasRun = running;
   const err = m.status === 'error' && (m.error || m.errorDetail) ? `<div class="m-err">${icon('warn', 15)}<div>${esc(m.error || 'Something went wrong.')}${m.errorDetail ? `<div class="faint" style="margin-top:4px;white-space:pre-wrap;font-size:12px">${esc(m.errorDetail.slice(0, 600))}</div>` : ''}</div></div>` : '';
   set(p.err, 'h', err);
   const u = m.usage || {};
@@ -599,7 +603,34 @@ function paint(el, m, first) {
   const foot = running ? '' : [edited ? `<button class="pill link-pill" data-panel="changes">${icon('diff', 12)}View changes</button>` : '', m.ms ? `<span class="pill">${icon('clock', 12)}${dur(m.ms)}</span>` : '', u.input || u.output ? `<span class="pill">${fmtN((u.input || 0) + (u.output || 0))} tokens</span>` : '', m.skill ? `<span class="skill-tag">${icon('book', 11)}${esc(m.skill)}</span>` : '', m.status === 'stopped' ? '<span>stopped</span>' : ''].filter(Boolean).join('');
   set(p.foot, 'h', foot);
   p.foot.style.display = foot ? '' : 'none';
+  if (justDone && m.status === 'done') {
+    el.classList.remove('done-in');
+    void el.offsetWidth;
+    el.classList.add('done-in');
+    setTimeout(() => el.classList.remove('done-in'), 1400);
+    const tok = [...p.foot.querySelectorAll('.pill')].find((x) => /tokens$/.test(x.textContent));
+    if (tok) countUp(tok, (u.input || 0) + (u.output || 0));
+  }
 }
+// Runs a number up to its value, so a finished reply's token count lands with a little motion.
+function countUp(el, n) {
+  if (document.documentElement.dataset.motion === 'off' || n < 10) return;
+  const t0 = performance.now();
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / 700);
+    el.textContent = `${fmtN(Math.round(n * (1 - Math.pow(1 - k, 3))))} tokens`;
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+// One clock for every "Thinking · 4s" on screen.
+setInterval(() => {
+  for (const s of document.querySelectorAll('.t-sec[data-t0]')) {
+    const sec = Math.max(0, Math.round((Date.now() - +s.dataset.t0) / 1000));
+    const txt = sec < 1 ? '' : sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
+    if (s.textContent !== txt) s.textContent = txt;
+  }
+}, 1000);
 function set(el, k, v) { if (el['_' + k] !== v) { el['_' + k] = v; el.innerHTML = v; } }
 
 function stepSummary(steps, running) {
