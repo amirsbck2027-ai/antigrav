@@ -168,7 +168,16 @@ pub struct BuildOpts<'a> {
     pub images: &'a [String],
     pub github: bool,
     pub prompt_file: Option<&'a str>,
+    /// Drift's standing rules. Claude gets them as part of its system prompt (cached, and
+    /// read as instructions rather than as part of the user's message).
+    pub system: Option<&'a str>,
 }
+
+/// What Claude may run on its own in the default (auto edit) mode. In print mode a command
+/// that is not allowed is refused outright, so without this list Claude could edit files but
+/// never build, test or look around, which is the biggest gap to the Claude Code app.
+pub const CLAUDE_AUTO_TOOLS: &str = "WebSearch,WebFetch,Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(grep:*),Bash(rg:*),Bash(find:*),Bash(tree:*),Bash(pwd),Bash(which:*),Bash(echo:*),Bash(diff:*),Bash(git:*),Bash(gh:*),Bash(npm:*),Bash(npx:*),Bash(pnpm:*),Bash(yarn:*),Bash(bun:*),Bash(bunx:*),Bash(node:*),Bash(deno:*),Bash(tsc:*),Bash(python:*),Bash(python3:*),Bash(py:*),Bash(pip:*),Bash(pip3:*),Bash(uv:*),Bash(pytest:*),Bash(cargo:*),Bash(rustc:*),Bash(go:*),Bash(make:*),Bash(cmake:*),Bash(dotnet:*),Bash(gradle:*),Bash(./gradlew:*),Bash(mvn:*),Bash(flutter:*),Bash(dart:*),Bash(swift:*),Bash(xcodebuild:*),Bash(expo:*),Bash(eslint:*),Bash(prettier:*),Bash(ruff:*),Bash(black:*),Bash(mkdir:*),Bash(touch:*),Bash(cp:*),Bash(mv:*)";
+const CLAUDE_SAFE_TOOLS: &str = "WebSearch,WebFetch,Bash(ls:*),Bash(cat:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(grep:*),Bash(rg:*),Bash(find:*),Bash(tree:*),Bash(pwd),Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(gh pr view:*),Bash(gh issue view:*)";
 
 /// Args go straight to the program (no shell), so they need no extra quotes.
 fn win_q(s: &str) -> String {
@@ -183,14 +192,13 @@ pub fn build_args(a: &Agent, o: &BuildOpts) -> Vec<String> {
         "claude" => {
             let mode = match a.approval.as_str() { "safe" => "default", "full" => "bypassPermissions", _ => "acceptEdits" };
             push(&mut args, &["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", mode]);
-            if o.github && a.approval != "full" {
-                let tools = if a.approval == "safe" {
-                    "Bash(git status:*),Bash(git log:*),Bash(git diff:*),Bash(gh pr view:*),Bash(gh issue view:*)"
-                } else {
-                    "Bash(git:*),Bash(gh:*)"
-                };
+            if a.approval != "full" {
                 args.push("--allowedTools".into());
-                args.push(win_q(tools));
+                args.push(win_q(if a.approval == "safe" { CLAUDE_SAFE_TOOLS } else { CLAUDE_AUTO_TOOLS }));
+            }
+            if let Some(sys) = o.system.filter(|s| !s.is_empty()) {
+                args.push("--append-system-prompt".into());
+                args.push(sys.into());
             }
             if !a.model.is_empty() { args.push("--model".into()); args.push(a.model.clone()); }
             if effort_ok(o.effort, &["low", "medium", "high", "xhigh", "max"]) { args.push("--effort".into()); args.push(o.effort.into()); }

@@ -81,7 +81,7 @@ pub struct Hub {
 pub const CAVEMAN_LITE: &str = "Reply style: brief. No filler, no pleasantries, no repeating the question. Keep every fact.";
 pub const CAVEMAN_FULL: &str = "Reply style: caveman. Short words, short sentences, drop filler and most articles. Keep every fact. Code, commands, paths, file contents, commit messages and error text stay normal and exact.";
 pub const CAVEMAN_ULTRA: &str = "Reply style: ultra caveman. Fewest words that keep the facts. Fragments fine. At most 3 short bullets of prose. Code, commands, paths, file contents, commit messages and error text stay normal and exact.";
-const FINISH_NOTE: &str = "=== End your reply with the result only, in 1 to 3 short lines. The user already sees every step, so no recap of files read or commands run, no closing summary, no offers of more help. Longer only for what the user asked to see (code, a plan, a list). ===";
+const FINISH_NOTE: &str = "=== Answer the way you would in your own app. A question gets a complete, well-reasoned answer. After doing work, end with a short result: what changed and anything the user must do. The user already sees every step, so skip a recap of files read or commands run, and skip offers of more help. ===";
 const SERVER_NOTE: &str = "=== Dev servers: never run a command that keeps running (npx expo start, npm run dev, npm start, a watch mode) yourself; it blocks you. Put it alone in a code block whose language is drift-run, e.g.\n```drift-run\nnpx expo start --web\n```\nThe user gets a Run button that starts it in this chat's terminal, and the app shows the preview (iPhone viewer for web builds, Expo Go QR code for exp:// links). ===";
 
 const WORK_NOTE: &str = "=== How to work: read the files you will change before editing them. Keep changes small and in the code's own style. After a change, run the project's build, tests or linter if it has them, and fix what fails. Never say something works unless you checked it. If the request is unclear, take the most likely reading and say which in one line. Do not re-read files you already have. ===";
@@ -387,7 +387,7 @@ impl Hub {
         let print = fingerprint(&format!("{brain}\n{mem}"));
         let seen = thread.extra.get("brainSeen").and_then(|m| m.get(&agent.id)).and_then(|v| v.as_str()) == Some(print.as_str());
         let mut parts = if resume.is_some() && saver != "off" && seen {
-            vec!["=== DRIFT SHARED BRAIN and PROJECT MEMORY: unchanged since your last turn (same rules, same BRAIN: lines) ===".to_string()]
+            vec!["=== DRIFT SHARED NOTES and PROJECT MEMORY: unchanged since your last turn (same rules, same BRAIN: lines) ===".to_string()]
         } else if mem.is_empty() {
             vec![brain]
         } else {
@@ -594,8 +594,21 @@ impl Hub {
                 notes.push(SERVER_NOTE.into());
             }
             let gh = !st.gh_token.is_empty() && st.config.s_bool("githubForAgents");
-            let mut prompt = format!("{}\n\n{prompt}", notes.join("\n"));
-            if gh && !(resumed && saver != "off") {
+            // Claude takes the standing rules in its system prompt, every turn: they are cached
+            // there and read as instructions, and the user's turn stays just the request.
+            let as_system = provider == "claude";
+            if as_system {
+                notes = vec![WORK_NOTE.into(), SERVER_NOTE.into(), FINISH_NOTE.into()];
+                if !s.is_empty() {
+                    notes.push(format!("=== {s} ==="));
+                }
+                if gh {
+                    notes.push(github_note(&st.gh_login, &st.config.s_str("githubPush")));
+                }
+            }
+            let system = if as_system { Some(notes.join("\n\n")) } else { None };
+            let mut prompt = if as_system { prompt } else { format!("{}\n\n{prompt}", notes.join("\n")) };
+            if !as_system && gh && !(resumed && saver != "off") {
                 prompt = format!("{}\n\n{prompt}", github_note(&st.gh_login, &st.config.s_str("githubPush")));
             }
             let mut run_agent = agent.clone();
@@ -620,7 +633,7 @@ impl Hub {
                 None
             };
             let pf = prompt_file.as_ref().map(|p| p.to_string_lossy().to_string());
-            let args = prov::build_args(&run_agent, &prov::BuildOpts { resume: o.resume.as_deref(), effort: &o.effort, images: &o.images, github: gh, prompt_file: pf.as_deref() });
+            let args = prov::build_args(&run_agent, &prov::BuildOpts { resume: o.resume.as_deref(), effort: &o.effort, images: &o.images, github: gh, prompt_file: pf.as_deref(), system: system.as_deref() });
             let mut env: Vec<(String, String)> = prov::profile_env(&agent, &profile);
             for (k, v) in &agent.cloud_env {
                 if let Some(v) = v.as_str() {

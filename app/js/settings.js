@@ -64,7 +64,7 @@ function pageHtml(p) {
       row('Default folder', `<code>${esc(S.config.defaultWorkspace)}</code>`, `<button class="btn sm" id="pickWs">${icon('folder', 14)}Change</button>`),
       row('Send with', 'The other key adds a new line.', segSet('sendKey', [['enter', 'Enter'], ['mod-enter', `${MOD} Enter`]], st.sendKey)),
       row('Notify when done', 'A desktop notice when an answer finishes.', sw('notifyDone', st.notifyDone !== false)),
-      row('Default permissions', 'For new accounts. Safe asks before edits; Full runs anything.', segSet('defaultApproval', [['safe', 'Safe'], ['auto_edit', 'Edits'], ['full', 'Full']], st.defaultApproval)),
+      row('Default permissions', 'For new accounts. Safe only reads; Edits changes files and runs build, test and git tools; Full runs anything.', segSet('defaultApproval', [['safe', 'Safe'], ['auto_edit', 'Edits'], ['full', 'Full']], st.defaultApproval)),
       row('Reply style', 'Shorter answers use fewer tokens.', segSet('caveman', [['off', 'Normal'], ['lite', 'Lite'], ['full', 'Short'], ['ultra', 'Ultra']], st.caveman)),
       row('Step detail', 'How much of the work log shows.', segSet('steps', [['default', 'Simple'], ['verbose', 'Full']], st.steps)),
     ].join(''));

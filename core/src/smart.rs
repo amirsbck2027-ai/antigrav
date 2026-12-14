@@ -8,7 +8,7 @@ static HARD: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)\b(refactor|re-?architect|architecture|migrat\w*|debug\w*|root cause|race condition|deadlock|memory leak|security|vulnerab\w*|optimi[sz]\w*|performance|concurren\w*|why (does|is|did)\w*|doesn'?t work|not working|broken|crash\w*|flaky|design (a|the)|from scratch|whole (app|project|codebase)|end[- ]to[- ]end)\b").unwrap()
 });
 static EASY: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)^\s*(what('?s| is| are| does)|where( is|'?s)|which|how do i|rename|typo|fix (the )?typo|add a comment|change (the )?(text|label|color|colour|title)|bump|format|lint|commit|push|run|show|list|explain this line|hi|hello|thanks)\b").unwrap()
+    Regex::new(r"(?i)^\s*(rename|typo|fix (the )?typo|add a comment|change (the )?(text|label|color|colour|title)|bump|format|lint|commit|push|run|show|list|hi|hello|hey|thanks|thank you|ok|okay)\b").unwrap()
 });
 
 /// A thinking level for a request sent on Auto, or None to leave the model's own default.
@@ -24,7 +24,7 @@ pub fn guess_effort(text: &str, allowed: &[String]) -> Option<String> {
     let hard = HARD.find_iter(t).count();
     let want = if hard >= 2 || (hard >= 1 && words > 40) || words > 250 {
         "high"
-    } else if hard == 0 && words <= 25 && (EASY.is_match(t) || words <= 8) && !t.contains("```") {
+    } else if hard == 0 && words <= 12 && EASY.is_match(t) && !t.contains('?') && !t.contains("```") {
         "low"
     } else {
         return None;
@@ -97,7 +97,9 @@ mod tests {
 
     #[test]
     fn effort_guesses() {
-        assert_eq!(guess_effort("what is this file for?", &all()).as_deref(), Some("low"));
+        // Questions keep the model's own default: a real answer needs real thought.
+        assert_eq!(guess_effort("what is this file for?", &all()), None);
+        assert_eq!(guess_effort("commit and push", &all()).as_deref(), Some("low"));
         assert_eq!(guess_effort("fix typo in readme", &all()).as_deref(), Some("low"));
         assert_eq!(guess_effort("The login page crashes and the session refresh is broken, debug it and find the root cause", &all()).as_deref(), Some("high"));
         assert_eq!(guess_effort("add a settings page with a dark mode switch and save it to local storage", &all()), None);

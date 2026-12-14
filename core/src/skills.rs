@@ -246,7 +246,8 @@ pub fn pick(prompt: &str, n: usize) -> Vec<(Skill, f64)> {
         }
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    scored.into_iter().take(n).filter(|(_, s)| *s >= 3.5).map(|(i, s)| (docs[i].clone(), s)).collect()
+    // Only clear fits: a loosely matched skill pulls the model off course.
+    scored.into_iter().take(n).filter(|(_, s)| *s >= 6.0).map(|(i, s)| (docs[i].clone(), s)).collect()
 }
 
 pub fn by_name(name: &str) -> Option<Skill> {
@@ -255,7 +256,7 @@ pub fn by_name(name: &str) -> Option<Skill> {
 
 /// The one line an agent gets for a picked skill.
 pub fn prompt_line(s: &Skill) -> String {
-    format!("=== SKILL: \"{}\" fits this request. Read {} first and follow it where it helps. Do not mention the skill in your reply. ===", s.name, s.file)
+    format!("=== SKILL: \"{}\" may fit this request ({}). If it does, read it and use what helps; if not, ignore it. Do not mention the skill in your reply. ===", s.name, s.file)
 }
 
 #[cfg(test)]

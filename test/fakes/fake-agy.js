@@ -27,7 +27,7 @@ process.stdin.on('data', (d) => {
   const resumed = args.includes('--conversation');
   out({ event: 'init', conversation_id: 'conv-9', init: { cwd: process.cwd(), model: 'gemini-4' } });
   out({ event: 'step_update', step_update: { step_index: 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: 'Anti' } });
-  out({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: `gravity ok sawBrain=${prompt.includes('SHARED BRAIN')} resumed=${resumed} mode=${args.includes('--mode') ? args[args.indexOf('--mode') + 1] : 'none'}` } });
+  out({ event: 'step_update', step_update: { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: `gravity ok sawBrain=${prompt.includes('DRIFT SHARED NOTES')} resumed=${resumed} mode=${args.includes('--mode') ? args[args.indexOf('--mode') + 1] : 'none'}` } });
   out({ event: 'step_update', step_update: { step_index: 2, state: 'ACTIVE', step_type: 'tool', tool_info: { name: 'run_command', parameters: { CommandLine: 'git status' } } } });
   out({ event: 'step_update', step_update: { step_index: 2, state: 'DONE', step_type: 'tool', tool_info: { name: 'run_command', parameters: { CommandLine: 'git status' }, output: 'clean' } } });
   out({ event: 'step_update', step_update: { step_index: 3, state: 'DONE', step_type: 'tool', tool_info: { name: 'write_to_file', parameters: { path: 'a.txt' }, output: 'ok' } } });

@@ -324,46 +324,37 @@ impl Brain {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let or_none = |v: Vec<String>, none: &str| if v.is_empty() { none.to_string() } else { v.join("\n") };
+        // Only sections with something in them: a page of "(none)" is noise the model still reads.
         let mut out = vec![
-            "=== DRIFT SHARED BRAIN ===".to_string(),
-            format!("You are \"{agent_name}\" ({provider}), one of several AI agents working for the same user through the Drift app."),
-            "Rules: treat Decisions as binding; do not edit files another agent is working on right now (see LIVE); say so plainly if you see a conflict with earlier work.".into(),
-            format!("Full brain folder (markdown, read it if you need more): {}", self.dir.display()),
-            String::new(),
-            "--- PROJECT ---".into(),
-            if project.is_empty() { "(empty)".into() } else { project },
-            String::new(),
-            "--- DECISIONS (latest) ---".into(),
-            or_none(self.last_lines("decisions.md", if compact { 10 } else { 30 }), "(none yet)"),
-            String::new(),
-            "--- OPEN TASKS ---".into(),
-            or_none(self.open_tasks().into_iter().take(if compact { 10 } else { 30 }).collect(), "(none)"),
-            String::new(),
-            "--- LIVE: OTHER AGENTS RIGHT NOW ---".into(),
-            live,
+            "=== DRIFT SHARED NOTES (context from the Drift app, which the user is using to talk to you) ===".to_string(),
+            format!("Several AI accounts work for this user through Drift and share these notes; you are \"{agent_name}\" ({provider}). Treat Decisions as binding, do not edit files another account is working on right now, and say so plainly if you see a conflict."),
+            format!("Notes folder (markdown, read it if you need more): {}", self.dir.display()),
         ];
+        let mut section = |title: &str, lines: Vec<String>| {
+            if !lines.is_empty() {
+                out.push(String::new());
+                out.push(format!("--- {title} ---"));
+                out.extend(lines);
+            }
+        };
+        section("PROJECT", if project.is_empty() { vec![] } else { vec![project] });
+        section("DECISIONS (latest)", self.last_lines("decisions.md", if compact { 10 } else { 30 }));
+        section("OPEN TASKS", self.open_tasks().into_iter().take(if compact { 10 } else { 30 }).collect());
+        if !others.is_empty() {
+            section("LIVE: OTHER ACCOUNTS WORKING RIGHT NOW", vec![live]);
+        }
         if !compact {
             let pages: Vec<String> = self.list().into_iter().filter(|f| !f.folder.starts_with("activity")).take(60).map(|f| f.path.trim_end_matches(".md").to_string()).collect();
-            out.extend([
-                String::new(),
-                "--- NOTES FROM OTHER AGENTS ---".into(),
-                or_none(self.last_lines("notes.md", 15), "(none)"),
-                String::new(),
-                "--- RECENT ACTIVITY ---".into(),
-                or_none(self.recent_activity(25), "(none)"),
-                String::new(),
-                "--- NOTES IN THE BRAIN ---".into(),
-                if pages.is_empty() { "(none)".into() } else { pages.join(", ") },
-            ]);
+            section("NOTES FROM OTHER ACCOUNTS", self.last_lines("notes.md", 15));
+            section("RECENT ACTIVITY", self.recent_activity(12));
+            section("NOTE PAGES", if pages.is_empty() { vec![] } else { vec![pages.join(", ")] });
         }
         out.extend([
             String::new(),
-            "--- WRITING TO THE BRAIN ---".into(),
-            "At the very end of your reply, add plain lines (not in code blocks) only for what other agents must know:".into(),
+            "--- WRITING TO THE NOTES ---".into(),
+            "Only if other accounts must know something new, add plain lines at the very end of your reply (not in code blocks):".into(),
             "BRAIN:DECISION <choice> | BRAIN:TASK <todo> | BRAIN:DONE <id like T4> | BRAIN:NOTE <info> | BRAIN:FACT <lasting fact> | BRAIN:PAGE <Title> | <knowledge>".into(),
-            "Link ideas with [[Page title]]. Skip these lines if nothing new.".into(),
-            "=== END BRAIN ===".into(),
+            "=== END DRIFT NOTES ===".into(),
         ]);
         out.join("\n")
     }
